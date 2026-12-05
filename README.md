@@ -1,15 +1,59 @@
 # Companion Tamagotchi
 
-A small creature that lives on a round touch screen. It roams a landscape, the sky shows the real weather and time of day, and it has slow-draining needs (Food, Fun, Love) that nobody has to babysit. Nothing dies.
+**A tiny creature that lives in a world the size of a watch face.**
 
-Runs on the **Waveshare ESP32-S3-Touch-LCD-1.46** (412x412 round touch screen, mic, speaker, motion sensor, battery charging, all on one board). Nothing to wire.
+It wanders a little landscape on a round touch screen. When it rains outside your window, it rains in there too, and out comes a tiny umbrella. The sun and moon cross its sky on your clock. Poke it and it hops. Rub it and hearts float up. Play music and it dances. Leave it alone for a few days and it sulks, but it never dies and it never nags.
 
-## Status
+It runs on one board, the **Waveshare ESP32-S3-Touch-LCD-1.46**: a 412x412 round touch screen, mic, speaker, motion sensor and battery charging, with nothing to wire.
+
+## The story so far
+
+### Where it started: a face
+
+The first sketch was two big eyes on a round screen with three moods and a ring of weather around the edge. It worked, and it was a little boring. A face can only look at you.
+
+### The turn: a world, not a face
+
+So the eyes went, and a small creature in a landscape took their place. The weather stopped being an icon and became the sky. The clock became the sun and the moon. Mood stopped being an expression and became what the creature does.
+
+| Version | What happened |
+|---|---|
+| World v0.1 | One desert, one creature. A sky that runs from dawn to night, ten kinds of weather, and a creature that walks, idles, blinks and goes home to sleep. |
+| World v0.2 | Four scenes and four creatures: dinosaur, sasquatch, axolotl, kitten. It started dancing to music. |
+| World v0.3 | It went online. Set it up from a phone, and it shows your real time and real weather. Leave the city blank and it works out where it is, so it follows you when you travel. |
+
+All of that ran on a hand-wired rig: a Seeed XIAO ESP32S3, a 240x240 round screen and a separate microphone, eleven jumper wires per unit.
+
+### The jump: one board, and touch
+
+Then the whole thing moved to a single board with a bigger screen and a touch panel, and touch changed what the toy could be.
+
+| Version | What happened |
+|---|---|
+| v0.4 | The big one. Booping, petting, calling it over, throwing a ball. Needs, moods, XP, levels and hats. A hop game. Sounds. A personality for every unit, decided by its chip: how lively it is, the weather it loves, and one habit of its own. |
+| v0.4.1 to v0.4.3 | First night on real hardware. Internet requests moved to the background so the picture never freezes, bedtime became 10 pm to 6 am, and the menu got big enough to read at arm's length. |
+| v0.5 | A bigger creature and proper houses: an adobe house, a log cabin, a beach hut on stilts, a brownstone. A Character screen for picking the creature, its colors and its hat on the device. Holiday hats that turn up by the calendar, from New Year to Christmas. |
+| v0.5.1 to v0.5.3 | Honesty about the battery. The board has no fuel gauge, so the percent comes from voltage: shown in steps of 10, hidden while charging, with a counter for time on battery. |
+
+### Where it is now
 
 - Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.3 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
-- Screen, touch, mic, WiFi setup, automatic location and battery charging have been confirmed on a real board.
+- Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed.
+
+## Where it's going
+
+Planned, not built yet:
+
+- **It sleeps inside its house.** At bedtime it walks in and the Zzz drifts out of the house.
+- **Tap the house to go inside.** An interior that fills up with furniture and wall art as it levels up.
+- **Faster needs.** About a week from full to empty, down from two.
+- **A real job for the BOOT button.**
+- **A printed case.** A keychain-style shell with room for the battery.
+- **Updates over WiFi**, so a finished unit never needs a cable again.
+- **Friend waves.** Two companions in different houses saying hello to each other.
+- **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
 ## What it does
 
