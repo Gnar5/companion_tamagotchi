@@ -1,0 +1,3169 @@
+// =====================================================================
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46
+// (v0.4.1: internet requests run in the background, so the picture no longer freezes during them)
+// (v0.4.2: bedtime is 10 pm to 6 am instead of sunset to sunrise; a touch after bedtime keeps it up 10 minutes)
+// (v0.4.3: bigger bold menu on two pages, bigger status card text, battery percent while charging, key v)
+// (v0.5.1: battery shown honestly: LiPo curve in steps of 10, no percent while charging, plug and unplug
+//          noticed within seconds, time-on-battery counter on the status card)
+// (v0.5.3: a full battery off the charger no longer flips between "Charging" and "Battery ..."; the
+//          time-on-battery count survives a brief plug-in)
+// (v0.5.2: knows it is plugged in straight after a restart or an upload; mic dance level 0.65)
+// (v0.5: creature and homes drawn bigger, new adobe house and beach hut, Character screen with color
+//        combos, holiday hats through the year)
+// Same world as v0.3 (four scenes, four creatures, ten weather states,
+// real clock and weather), moved to the all-in-one round touch board, plus
+// touch play, needs, moods, growth, hats, a mini-game, and sounds.
+//
+// Board:   Waveshare ESP32-S3-Touch-LCD-1.46 (412x412 round touch screen)
+//          Tools > Board "ESP32S3 Dev Module"
+//          Flash Size "16MB (128Mb)", PSRAM "OPI PSRAM",
+//          Partition Scheme "16M Flash (3MB APP/9.9MB FATFS)",
+//          USB CDC On Boot "Enabled"
+// Libraries (Tools > Manage Libraries):
+//   - GFX Library for Arduino by Moon On Our Nation (drives the screen)
+//   - LovyanGFX by lovyan03 (only used to draw the picture in memory)
+//   - WiFiManager by tzapu
+//
+// Nothing to wire. Plug a 3.7 V LiPo into the battery socket (check + and -
+// against the board markings first) or run it from USB-C.
+//
+// TOUCH
+//   Tap the creature ....... boop (poke it 5 times fast and it gets grumpy)
+//   Rub the creature ....... petting: hearts, fills the Love meter
+//   Tap the ground ......... it walks over to that spot
+//   Tap the sky ............ time and temperature; tap again for the day count
+//   Swipe left or right .... throw a ball for it to chase
+//   Swipe up ............... status card (Food, Fun, Love, level, battery)
+//   Swipe down ............. close a card, or show the time
+//   Hold for 1 second ...... menu, two pages: Snack, Play / Character, Sound, Setup (swipe or tap More)
+//   Menu > Character ....... pick the creature, a color combo, and a hat, with a live preview
+//   Shake the toy .......... it gets dizzy
+// PWR button: hold 2 s = save and power off (on battery).
+// BOOT button: tap = time (demo: next weather), hold 6 s = setup screen.
+//
+// NEEDS: Food, Fun, and Love drain slowly (about two weeks from full to
+// empty). Charging feeds it, and so does a Snack from the menu. Music it can
+// dance to, the ball, the game, and boops are Fun. Petting is Love. Nothing dies.
+// Care earns XP and levels unlock hats. With no hat picked it wears holiday hats by the calendar:
+// New Year, Valentine's, St. Patrick's, Easter, July 4th, Halloween, Thanksgiving, Christmas.
+// Sound is OFF until you turn it on in the menu.
+//
+// FIRST RUN: the screen shows "Setup". On a phone, join the WiFi network
+// "Companion-Setup" and a page opens: pick the home WiFi, type a city (or
+// leave it blank to find it automatically), a name, a scene, and a creature.
+// No setup within 3 minutes = demo mode (2-minute days, cycling weather).
+//
+// Serial Monitor @115200, type a letter + Enter:
+//   s scene   c creature   m dance   x demo on/off   p setup   r refresh weather
+//   w next weather (demo)  d noon (demo)  n midnight (demo)
+//   b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP
+//   o next color combo   e Character screen   H try on the holiday hats (again to step, wraps to off)
+//   v print the battery reading
+//   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
+//
+// NOT YET RUN ON THE BOARD. If the picture is wrong on first flash:
+//   colors look negative ......... set PANEL_INVERT to 1
+//   red and blue are swapped ..... set SWAP_RED_BLUE to 1
+//   touches land mirrored ........ set TOUCH_FLIP_X or TOUCH_FLIP_Y to 1
+//   picture glitches ............. lower SPI_HZ to 20000000
+// =====================================================================
+
+#include <Arduino_GFX_Library.h>  // screen driver (must come before LovyanGFX)
+#include <LovyanGFX.hpp>          // in-memory drawing canvas only
+#include <Wire.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiManager.h>          // "WiFiManager" by tzapu
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ESP_I2S.h>
+#include <esp_sleep.h>
+#include <time.h>
+
+// ---------- Things you might tune ----------
+#define SPI_HZ          40000000  // screen speed
+#define PANEL_INVERT    0
+#define SWAP_RED_BLUE   0
+#define TOUCH_FLIP_X    0
+#define TOUCH_FLIP_Y    0
+#define VIEW_ZOOM       0         // first-boot picture style: 0 = whole world fills the screen,
+                                  // 1 = exact 2x pixels (crisper, creature bigger, outer edge cropped). Key 'z' swaps it live.
+#define USE_MIC         1         // 0 = ignore the microphone
+#define MIC_DANCE_LEVEL 0.65f     // how loud before it dances (0..1). Raise if talking sets it off.
+#define PET_SCALE       1.4f      // how much bigger the creature is drawn than the original art
+#define HOME_SCALE      1.35f     // same for its home
+#define BEDTIME_HOUR    22        // it goes to bed at 10 pm...
+#define WAKE_HOUR       6         // ...and gets up at 6 am
+#define STAY_UP_MIN     10        // a touch after bedtime keeps it up this many minutes
+#define BRIGHT_DAY      75        // backlight percent when awake
+#define BRIGHT_SLEEP    10        // backlight percent while it sleeps at night
+#define FOOD_PER_DAY    7.0f      // how many points (of 100) each need loses per day
+#define FUN_PER_DAY     8.0f
+#define LOVE_PER_DAY    8.0f
+#define NEED_ASK        90.0f     // below this it starts asking (about a day)
+#define NEED_SAD        76.0f     // below this it looks glum (about three days)
+
+// ---------- Types (kept above all functions for the Arduino preprocessor) ----------
+struct Col { float r, g, b; };
+struct SkyKey { float h; Col top, bot; };
+struct Particle { float x, y, v; };
+struct Cloud { float x, y, s; };
+struct Building { int x, w, h; };
+typedef float (*CurveFn)(int);   // a ground or skyline curve: y for a given x
+
+enum Weather { W_CLEAR, W_CLOUDY, W_RAIN, W_STORM, W_SNOW, W_FOG, W_WIND, W_DUST, W_HOT, W_COLD, W_COUNT };
+const char* WX_NAME[] = { "clear", "cloudy", "rain", "storm", "snow", "fog", "wind", "dust", "hot", "cold" };
+
+enum Scene { SC_DESERT, SC_NORTHWEST, SC_BEACH, SC_CITY, SC_COUNT };
+const char* SCENE_NAME[] = { "desert", "northwest", "beach", "city" };
+
+enum PetKind { PK_DINO, PK_SQUATCH, PK_AXOLOTL, PK_KITTEN, PK_COUNT };
+const char* PET_NAME[] = { "dinosaur", "sasquatch", "axolotl", "kitten" };
+
+enum PetMode { P_IDLE, P_WALK, P_SLEEP, P_HIDE, P_DANCE, P_EAT, P_DIZZY };
+struct Pet { float x; int dir; PetMode mode; float tx; unsigned long nextAt; };
+
+// What a creature needs to know to draw itself this frame
+struct Pose { float cx, gy; int d; float sy, t, ph, bob, f1, f2; bool walking, sleep, dance, blink; };
+// Where its head, neck, and face ended up, so the umbrella, scarf, hat, and Zzz fit any body
+struct Anchor { float hx, top, neck, w, front, fy; };
+
+// A color combo for a creature: its name, four body colors (what each means depends on the creature), and eye color
+struct Pal { const char* name; Col a, b, c, d, eye; };
+#define PAL_COUNT 4
+
+enum Mood { M_SAD, M_GLUM, M_OKAY, M_HAPPY };
+enum Icon { IC_NONE, IC_FOOD, IC_FUN, IC_LOVE, IC_SIGH, IC_BATTERY };
+// The first five are the ones you can pick (HAT_NONE = "holiday hats only"). The rest appear by the calendar.
+enum Hat { HAT_NONE, HAT_FLOWER, HAT_PARTY, HAT_CROWN, HAT_SPINNER, HAT_COUNT,
+           HAT_SANTA = HAT_COUNT, HAT_NEWYEAR, HAT_HEARTS, HAT_SHAMROCK, HAT_BUNNY, HAT_USA, HAT_WITCH, HAT_PILGRIM, HAT_END };
+const char* HAT_NAME[] = { "none", "flower", "party", "crown", "spinner", "santa", "new year", "valentine", "st patrick", "easter", "july 4th", "halloween", "thanksgiving" };
+const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
+const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
+enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF };
+struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK };
+struct Btn { int x, y, w, h; };
+struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
+struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
+struct Obstacle { bool on, scored; float x; };
+struct Note { uint16_t hz, ms; };
+struct TouchState { bool down, wasDown, onPet, stroked, longFired; float x, y, x0, y0, path; unsigned long t0, lastSeen, lastStroke; };
+
+// ---------- Pin map (Waveshare ESP32-S3-Touch-LCD-1.46, all on the board) ----------
+#define LCD_CS       21
+#define LCD_SCK      40
+#define LCD_D0       46
+#define LCD_D1       45
+#define LCD_D2       42
+#define LCD_D3       41
+#define PIN_BL       5    // backlight (PWM)
+#define I2C_SDA      11   // touch, motion sensor, I/O expander
+#define I2C_SCL      10
+#define MIC_SCK      15
+#define MIC_WS       2
+#define MIC_SD       39
+#define SPK_BCK      48
+#define SPK_WS       38
+#define SPK_DOUT     47
+#define PIN_BAT      8    // battery voltage, through a 3:1 divider
+#define PIN_PWR_KEY  6    // PWR button, LOW when pressed
+#define PIN_PWR_HOLD 7    // keep HIGH to stay on when running from the battery
+#define PIN_BTN      0    // BOOT button
+#define EXIO_ADDR    0x20 // I/O expander: bit 0 = touch reset, bit 1 = screen reset
+#define TOUCH_ADDR   0x53
+#define IMU_ADDR     0x6B
+
+#define SPK_RATE     44100 // speaker samples per second
+#define WORLD 240         // the world is drawn at 240x240, exactly like v0.3
+#define OUT_PX   412         // and stretched to the 412x412 screen
+
+Arduino_DataBus* bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCK, LCD_D0, LCD_D1, LCD_D2, LCD_D3);
+Arduino_GFX* panel = new Arduino_SPD2010(bus, GFX_NOT_DEFINED);
+static LGFX_Sprite canvas;         // the 240x240 world, in PSRAM
+uint16_t* cbuf = nullptr;          // direct access to the canvas pixels
+uint16_t* outBuf = nullptr;        // the stretched 412x412 frame, in PSRAM
+uint8_t mapXY[OUT_PX];             // which world column or row each screen pixel shows
+bool viewZoom = VIEW_ZOOM;
+Preferences prefs;
+
+// ---------- Tables ----------
+const SkyKey SKY[] = {
+  {  0.0f, {  8,  10,  34 }, {  22,  26,  64 } },
+  {  5.0f, {  8,  10,  34 }, {  22,  26,  64 } },
+  {  6.5f, { 70,  90, 160 }, { 255, 170, 120 } },   // dawn
+  {  8.0f, { 60, 140, 235 }, { 170, 215, 250 } },   // day
+  { 17.0f, { 60, 140, 235 }, { 170, 215, 250 } },
+  { 18.5f, { 60,  50, 120 }, { 255, 130,  80 } },   // dusk
+  { 20.0f, {  8,  10,  34 }, {  22,  26,  64 } },
+  { 24.0f, {  8,  10,  34 }, {  22,  26,  64 } },
+};
+const int SKY_N = sizeof(SKY) / sizeof(SKY[0]);
+
+const Building CITY[] = { { 4, 26, 70 }, { 32, 22, 98 }, { 56, 30, 60 }, { 88, 24, 116 },
+                          { 114, 30, 82 }, { 146, 22, 128 }, { 170, 30, 68 }, { 202, 28, 94 } };
+const int CITY_N = sizeof(CITY) / sizeof(CITY[0]);
+
+const Col C_WHITE = { 255, 255, 255 };
+const Col C_BLACK = { 0, 0, 0 };
+const Col C_INK   = { 30, 28, 44 };
+
+// Color combos. Dinosaur: body, dark, belly, spikes. Sasquatch: fur, dark fur, face. Axolotl: body, gills, tail fin, cheeks.
+// Kitten: fur, shading, ears and nose, bow.
+const Pal PALS[PK_COUNT][PAL_COUNT] = {
+  { { "Classic",  { 104, 190, 96 },  { 58, 138, 72 },   { 206, 232, 164 }, { 255, 152, 72 },  { 0, 0, 0 } },
+    { "Ocean",    { 96, 164, 232 },  { 56, 108, 184 },  { 204, 228, 250 }, { 255, 214, 96 },  { 0, 0, 0 } },
+    { "Berry",    { 174, 124, 224 }, { 120, 78, 172 },  { 228, 208, 246 }, { 255, 150, 190 }, { 0, 0, 0 } },
+    { "Ember",    { 238, 124, 86 },  { 180, 74, 58 },   { 255, 222, 172 }, { 255, 214, 96 },  { 0, 0, 0 } } },
+  { { "Classic",  { 124, 88, 60 },   { 84, 58, 40 },    { 210, 172, 132 }, { 0, 0, 0 },       { 30, 24, 34 } },
+    { "Yeti",     { 234, 238, 246 }, { 178, 188, 208 }, { 168, 196, 228 }, { 0, 0, 0 },       { 30, 24, 34 } },
+    { "Ginger",   { 200, 114, 58 },  { 144, 74, 36 },   { 238, 194, 154 }, { 0, 0, 0 },       { 30, 24, 34 } },
+    { "Shadow",   { 88, 88, 102 },   { 56, 56, 68 },    { 196, 176, 166 }, { 0, 0, 0 },       { 30, 24, 34 } } },
+  { { "Classic",  { 255, 160, 198 }, { 232, 84, 142 },  { 255, 200, 224 }, { 255, 118, 160 }, { 30, 24, 34 } },
+    { "Golden",   { 255, 216, 124 }, { 240, 150, 62 },  { 255, 236, 184 }, { 255, 168, 112 }, { 30, 24, 34 } },
+    { "Sky",      { 154, 204, 250 }, { 88, 134, 232 },  { 204, 228, 255 }, { 255, 150, 190 }, { 30, 24, 34 } },
+    { "Mint",     { 150, 226, 190 }, { 60, 168, 132 },  { 204, 244, 224 }, { 255, 150, 170 }, { 30, 24, 34 } } },
+  { { "Classic",  { 247, 239, 231 }, { 212, 196, 194 }, { 255, 150, 182 }, { 255, 92, 150 },  { 30, 24, 34 } },
+    { "Ginger",   { 246, 174, 100 }, { 208, 128, 62 },  { 255, 176, 176 }, { 96, 170, 255 },  { 30, 24, 34 } },
+    { "Midnight", { 74, 70, 90 },    { 50, 48, 64 },    { 255, 150, 182 }, { 255, 214, 96 },  { 236, 232, 130 } },
+    { "Smoke",    { 180, 184, 198 }, { 134, 138, 156 }, { 255, 160, 186 }, { 150, 112, 240 }, { 30, 24, 34 } } },
+};
+
+const Btn MENU_BTN[4] = { { 45, 50, 150, 40 }, { 45, 96, 150, 40 },      // two wide buttons
+                          { 38, 142, 79, 40 }, { 123, 142, 79, 40 } };   // and two half-width ones
+const uint16_t LEVEL_XP[] = { 0, 20, 60, 140, 260, 420 };   // XP needed for level 1, 2, 3...
+const int LEVEL_N = sizeof(LEVEL_XP) / sizeof(LEVEL_XP[0]);
+
+// ---------- State: world ----------
+int scene = SC_DESERT;
+int petKind = PK_AXOLOTL;
+uint8_t petPal = 0;                // which color combo
+Weather weather = W_CLEAR;
+bool autoWeather = true, fastClock = true, danceKey = false;
+float dayHour = 9.0f;              // 0..24
+float dayAmt = 1.0f;               // 0 = night, 1 = full day
+float nowS = 0;                    // seconds since boot
+Col skyTop = { 60, 140, 235 }, skyBot = { 170, 215, 250 };
+Col tintCol = { 120, 130, 145 };
+Col snowCol = { 238, 242, 250 };
+float tintAmt = 0, cloudAmt = 0, snowAmt = 0, wetAmt = 0;
+
+const int NPART = 48;
+Particle parts[NPART];
+Cloud clouds[3] = { { 30, 52, 1.0f }, { 130, 38, 1.3f }, { 215, 60, 0.9f } };
+int starX[28], starY[28];
+
+Pet pet = { 120, 1, P_IDLE, 120, 0 };
+unsigned long nextBlinkAt = 0, blinkUntil = 0;
+unsigned long nextWeatherAt = 0, labelUntil = 0;
+unsigned long nextFlashAt = 0, flashUntil = 0;
+char labelBuf[48] = "";
+int boltX = 120;
+unsigned long lastFrame = 0;
+bool btnWas = true;
+unsigned long btnDownAt = 0;
+
+// ---------- State: network, clock, real weather ----------
+#define AP_NAME "Companion-Setup"
+#define FETCH_EVERY_MS   (20UL * 60UL * 1000UL)   // refresh weather every 20 minutes
+#define RETRY_AFTER_MS   (3UL * 60UL * 1000UL)    // try again sooner after a failure
+#define FIRST_RETRY_MS   (30UL * 1000UL)          // and much sooner while we have no weather at all
+WiFiManager wm;
+WiFiManagerParameter pCity("city", "City (leave blank to find it automatically)", "", 40);
+WiFiManagerParameter pOwner("owner", "Your name (optional)", "", 16);
+WiFiManagerParameter pScene, pPet;                // dropdowns, built at runtime
+char sceneHtml[520], petHtml[420];
+bool demoMode = true;              // true = fast clock + cycling weather
+bool userDemo = false;             // demo was switched on by hand (key 'x'), so don't leave it automatically
+bool haveWifi = false;             // WiFi credentials are saved
+bool wifiBusy = false;             // radio is on, waiting to connect
+unsigned long wifiStartedAt = 0, lastFetchTry = 0, fetchInterval = 0;
+bool fetchNow = false, wantPortal = false, paramsChanged = false;
+// Internet work runs on its own task so a slow or failed request never freezes the picture
+volatile uint8_t netJob = 0;       // 0 idle, 1 running, 2 finished ok, 3 finished without weather
+volatile bool wantResolveScene = false, wantTimeAway = false;
+int netFails = 0;                  // failures in a row; each one waits longer before the next try
+bool secureFirst = false;          // remember which kind of request worked last time
+String city = "", region = "", placeName = "", ownerName = "";
+bool locatedThisBoot = false;      // with no city typed in, look up where we are once per power-up
+float lat = 0, lon = 0;
+bool haveLoc = false, haveWx = false, timeOK = false;
+long utcOffset = 0;
+float tempF = 0, windMph = 0, gustMph = 0;
+int wxCode = 0;
+int sceneSel = 0;                  // 0 = match location, 1..4 = desert, northwest, beach, city
+char infoText[48];
+
+// ---------- State: microphone and speaker ----------
+float micLevel = 0;
+unsigned long loudSince = 0, lastLoud = 0, danceUntil = 0;
+I2SClass mic, spk;
+bool micOK = false, spkOK = false;
+int32_t micBuf[256];
+bool soundOn = false;
+QueueHandle_t noteQ = nullptr;
+volatile unsigned long soundBusyUntil = 0;
+
+// ---------- State: touch, motion, power ----------
+TouchState tp = { false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, 0 };
+bool touchOK = false, imuOK = false;
+uint8_t exioOut = 0xFF;
+unsigned long lastTouchAt = 0, lastInfoTapAt = 0;
+unsigned long joltAt[3] = { 0, 0, 0 };
+unsigned long lastShakeAt = 0, shakeTimes[3] = { 0, 0, 0 };
+float vbat = 0;
+int batPct = 100;
+bool batPresent = false, charging = false, batSeenOk = false;
+float lastBatV = 0;                // the previous reading, to spot the jump when USB is plugged in or pulled
+unsigned long batSettleUntil = 0, fullSince = 0, nextRunSaveAt = 0, stateSince = 0, chargeStartedAt = 0;
+bool hostWas = false;              // a computer was on the USB port at the last check
+float runMin = 0;                  // minutes on the battery since it was last unplugged
+uint16_t lastRunMin = 0;           // how long the previous stretch on the battery lasted
+float vbatHist[4] = { 0, 0, 0, 0 };
+unsigned long nextBatAt = 0, nextBatHistAt = 0, lowBatSince = 0;
+float blNow = 0;
+bool pwrArmed = false;
+unsigned long pwrDownAt = 0;
+
+// ---------- State: care, mood, growth ----------
+float needFood = 82, needFun = 82, needLove = 82;
+float xpF = 0;                     // experience points (fractional so small acts add up)
+int level = 1;
+uint8_t hatSel = HAT_NONE;
+int hatPreview = 0;                // serial key H: try on the holiday hats
+uint16_t bestScore = 0;
+uint8_t gameXpToday = 0;
+int lastDayOfYear = -1, greetedDay = -1;
+uint32_t bornEpoch = 0, lastSeenEpoch = 0;
+bool offlineApplied = false;
+Mood mood = M_OKAY;
+float pep = 1.0f;                  // personality: how lively this particular unit is
+Weather favWeather = W_CLEAR;      // personality: the weather it loves
+int quirk = 0;                     // personality: 0 hops, 1 spins, 2 looks around
+unsigned long nextSaveAt = 0, nextBubbleAt = 0, bubbleUntil = 0, nextQuirkAt = 0, quirkUntil = 0;
+unsigned long nextChargeSnackAt = 0, nextJoyAt = 0;
+Icon bubbleIcon = IC_NONE;
+
+// ---------- State: reactions and toys ----------
+Fx fx[28];
+Treat treat = { false, false, false, 0, 0, 0, 0 };
+Ball ball = { false, 0, 0, 0, 0, 0 };
+float petLift = 0;                 // how far off the ground it is (hops, jumps)
+float hopT = -1;                   // 0..1 through a hop, -1 = not hopping
+float hopHeight = 10;
+unsigned long eatUntil = 0, dizzyUntil = 0, grumpyUntil = 0, awakeUntil = 0, gotoUntil = 0;
+float gotoX = 120;
+unsigned long pokeAt[5] = { 0, 0, 0, 0, 0 };
+UiMode ui = UI_WORLD;
+int menuPage = 0;                  // the menu has two pages
+unsigned long uiUntil = 0;
+
+// ---------- State: the hop game ----------
+bool gameOn = false;
+int gameScore = 0, gameLives = 3;
+float gameSpeed = 80, jumpV = 0;
+Obstacle obst[3] = { { false, false, 0 }, { false, false, 0 }, { false, false, 0 } };
+unsigned long nextObstAt = 0, gameOverAt = 0, hurtUntil = 0;
+
+// ---------- Color helpers ----------
+static inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+static inline float clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+static inline float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static inline float smooth(float a, float b, float v) {
+  float t = clamp01((v - a) / (b - a));
+  return t * t * (3 - 2 * t);
+}
+static inline Col blend(Col a, Col b, float t) {
+  return { lerpf(a.r, b.r, t), lerpf(a.g, b.g, t), lerpf(a.b, b.b, t) };
+}
+static inline uint16_t c565(Col c) {
+  return canvas.color565((uint8_t)(clamp01(c.r / 255.0f) * 255),
+                         (uint8_t)(clamp01(c.g / 255.0f) * 255),
+                         (uint8_t)(clamp01(c.b / 255.0f) * 255));
+}
+// Dim a daytime color for night (blue channel survives longest)
+static inline Col lit(Col c, float d) {
+  return { c.r * (0.28f + 0.72f * d), c.g * (0.34f + 0.66f * d), c.b * (0.50f + 0.50f * d) };
+}
+static inline Col lite(Col c) { return lit(c, dayAmt); }                       // scenery in the current light
+static inline Col snowy(Col c, float k) { return blend(c, snowCol, snowAmt * k); }
+static inline Col skyAt(float y) { return blend(skyTop, skyBot, clamp01(y / 190.0f)); }
+static inline int ri(float v) { return (int)lroundf(v); }
+static inline int atLeast1(float v) { int i = (int)lroundf(v); return i < 1 ? 1 : i; }
+
+// ---------- Drawing helpers (same names as the World Lab) ----------
+// Anything drawn between scaleOn() and scaleOff() is enlarged around one fixed point. The creature
+// (around its feet) and its home (around its doorstep) use this, so they can be bigger than the
+// art was first drawn without redrawing any of it.
+bool xfOn = false;
+float xfS = 1, xfX = 0, xfY = 0;
+static inline void scaleOn(float x, float y, float s) { xfOn = true; xfX = x; xfY = y; xfS = s; }
+static inline void scaleOff() { xfOn = false; }
+static inline float wX(float x) { return xfOn ? xfX + (x - xfX) * xfS : x; }
+static inline float wY(float y) { return xfOn ? xfY + (y - xfY) * xfS : y; }
+static inline float wS(float v) { return xfOn ? v * xfS : v; }
+
+static inline void fRect(float x, float y, float w, float h, Col c) {
+  if (w < 0) { x += w; w = -w; }
+  if (!xfOn) { canvas.fillRect(ri(x), ri(y), atLeast1(w), atLeast1(h), c565(c)); return; }
+  int x0 = ri(wX(x)), y0 = ri(wY(y)), x1 = ri(wX(x + w)), y1 = ri(wY(y + h));   // edges, so neighbors still meet
+  canvas.fillRect(x0, y0, x1 > x0 ? x1 - x0 : 1, y1 > y0 ? y1 - y0 : 1, c565(c));
+}
+static inline void fCirc(float x, float y, float r, Col c) { canvas.fillCircle(ri(wX(x)), ri(wY(y)), atLeast1(wS(r)), c565(c)); }
+static inline void oCirc(float x, float y, float r, Col c) { canvas.drawCircle(ri(wX(x)), ri(wY(y)), atLeast1(wS(r)), c565(c)); }
+static inline void fEll(float x, float y, float rx, float ry, Col c) { canvas.fillEllipse(ri(wX(x)), ri(wY(y)), atLeast1(wS(rx)), atLeast1(wS(ry)), c565(c)); }
+static inline void fRR(float x, float y, float w, float h, float r, Col c) {
+  if (!xfOn) { canvas.fillRoundRect(ri(x), ri(y), atLeast1(w), atLeast1(h), atLeast1(r), c565(c)); return; }
+  int x0 = ri(wX(x)), y0 = ri(wY(y)), x1 = ri(wX(x + w)), y1 = ri(wY(y + h));
+  int rw = x1 > x0 ? x1 - x0 : 1, rh = y1 > y0 ? y1 - y0 : 1, rr = atLeast1(wS(r));
+  if (rr > rw / 2) rr = rw / 2;
+  if (rr > rh / 2) rr = rh / 2;
+  canvas.fillRoundRect(x0, y0, rw, rh, rr, c565(c));
+}
+static inline void fTri(float x1, float y1, float x2, float y2, float x3, float y3, Col c) {
+  canvas.fillTriangle(ri(wX(x1)), ri(wY(y1)), ri(wX(x2)), ri(wY(y2)), ri(wX(x3)), ri(wY(y3)), c565(c));
+}
+static inline void fArc(float x, float y, float r0, float r1, float a0, float a1, Col c) {
+  canvas.fillArc(ri(wX(x)), ri(wY(y)), ri(wS(r0)), ri(wS(r1)), a0, a1, c565(c));
+}
+static inline void dot(float x, float y, Col c) { fRect(ri(x), ri(y), 1, 1, c); }             // one art pixel
+static inline void ln(float x1, float y1, float x2, float y2, Col c) {
+  uint16_t k = c565(c);
+  int ax = ri(wX(x1)), ay = ri(wY(y1)), bx = ri(wX(x2)), by = ri(wY(y2));
+  canvas.drawLine(ax, ay, bx, by, k);
+  if (xfOn && xfS >= 1.3f) canvas.drawLine(ax, ay + 1, bx, by + 1, k);                        // keep thin lines visible when enlarged
+}
+static inline void lnThick(float x1, float y1, float x2, float y2, Col c) {
+  uint16_t k = c565(c);
+  int ax = ri(wX(x1)), ay = ri(wY(y1)), bx = ri(wX(x2)), by = ri(wY(y2));
+  int extra = xfOn ? ri(xfS) : 1;
+  canvas.drawLine(ax, ay, bx, by, k);
+  for (int o = 1; o <= extra; o++) {
+    canvas.drawLine(ax + o, ay, bx + o, by, k);
+    canvas.drawLine(ax, ay + o, bx, by + o, k);
+  }
+}
+// Fill everything below a curve y = fn(x)
+void band(CurveFn fn, Col c) {
+  uint16_t k = c565(c);
+  for (int x = 0; x < WORLD; x++) {
+    int y = (int)fn(x);
+    if (y < 0) y = 0;
+    if (y < WORLD) canvas.drawFastVLine(x, y, WORLD - y, k);
+  }
+}
+static inline float hash3(int a, int b, int c) {
+  uint32_t h = (uint32_t)a * 374761393u + (uint32_t)b * 668265263u + (uint32_t)c * 2147483647u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  return ((h ^ (h >> 16)) & 0xFFFFFF) / 16777215.0f;
+}
+// See-through paint, straight into the canvas memory (pixels are stored high byte first).
+// amount is 0..255. Used for fog and for dimming the world behind a menu.
+static inline void blendPx(int x, int y, int r, int g, int b, int amount) {
+  if (x < 0 || y < 0 || x >= WORLD || y >= WORLD || !cbuf) return;
+  uint16_t* p = cbuf + y * WORLD + x;
+  uint16_t v = (uint16_t)((*p >> 8) | (*p << 8));
+  int pr = (v >> 11) << 3, pg = ((v >> 5) & 63) << 2, pb = (v & 31) << 3;
+  pr += ((r - pr) * amount) >> 8;
+  pg += ((g - pg) * amount) >> 8;
+  pb += ((b - pb) * amount) >> 8;
+  v = (uint16_t)(((pr >> 3) << 11) | ((pg >> 2) << 5) | (pb >> 3));
+  *p = (uint16_t)((v >> 8) | (v << 8));
+}
+void dimWorld(int amount) {
+  for (int y = 0; y < WORLD; y++) for (int x = 0; x < WORLD; x++) blendPx(x, y, 10, 12, 28, amount);
+}
+void drawHeart(float x, float y, float s, Col c) {
+  fCirc(x - s * 0.5f, y - s * 0.25f, s * 0.6f, c);
+  fCirc(x + s * 0.5f, y - s * 0.25f, s * 0.6f, c);
+  fTri(x - s * 1.05f, y, x + s * 1.05f, y, x, y + s * 1.2f, c);
+}
+void drawStar(float x, float y, float s, Col c) {
+  fRect(x - s, y - 0.5f, s * 2 + 1, 1, c);
+  fRect(x - 0.5f, y - s, 1, s * 2 + 1, c);
+  dot(ri(x) - 1, ri(y) - 1, c); dot(ri(x) + 1, ri(y) - 1, c);
+  dot(ri(x) - 1, ri(y) + 1, c); dot(ri(x) + 1, ri(y) + 1, c);
+}
+void drawCookie(float x, float y, float r) {
+  fCirc(x, y, r, { 196, 138, 78 });
+  dot(x - r * 0.4f, y - r * 0.3f, { 90, 52, 30 });
+  dot(x + r * 0.4f, y, { 90, 52, 30 });
+  dot(x - r * 0.1f, y + r * 0.5f, { 90, 52, 30 });
+}
+void drawNote(float x, float y, Col c) {
+  fCirc(x, y, 2, c);
+  fRect(x + 1, y - 7, 1, 7, c);
+  fRect(x + 1, y - 7, 4, 2, c);
+}
+
+// ---------- Scene geometry ----------
+float groundY(float x) {
+  switch (scene) {
+    case SC_NORTHWEST: return 176 + 4 * sinf(x * 0.028f + 0.6f) + 2 * sinf(x * 0.07f);
+    case SC_BEACH:     return 186 + 3 * sinf(x * 0.022f + 0.5f) - x * 0.02f;
+    case SC_CITY:      return 180;
+    default:           return 172 + 7 * sinf(x * 0.030f) + 3 * sinf(x * 0.075f + 1.0f);
+  }
+}
+static float groundFn(int x) { return groundY((float)x); }
+float homeX() { return 132; }                 // where it sleeps: on the doorstep, left of the house
+float houseX() { return scene == SC_CITY ? 180 : 178; }
+float roamMin() { return scene == SC_BEACH ? 70 : (scene == SC_CITY ? 72 : (scene == SC_NORTHWEST ? 50 : 45)); }
+float roamMax() { return scene == SC_CITY ? 198 : 196; }
+
+static float desertHillFn(int x) { return 150 - 18 * sinf(x * 0.020f + 0.5f) - 8 * sinf(x * 0.050f + 2.0f); }
+static float treeLineFn(int x)   { int s = x % 12; return 152 - 6 * sinf(x * 0.025f + 1.0f) - (s < 6 ? s : 12 - s) * 1.8f; }
+static float riverFn(int x)      { return 206 + 4 * sinf(x * 0.03f + 1.0f); }
+
+// ---------- Scenes: far layer ----------
+void sceneBack() {
+  switch (scene) {
+    case SC_DESERT: {
+      Col hill = blend(lite({ 150, 96, 120 }), tintCol, tintAmt * 0.6f);
+      band(desertHillFn, snowy(hill, 0.5f));
+      break;
+    }
+    case SC_NORTHWEST: {
+      Col rock = blend(lite({ 112, 122, 150 }), tintCol, tintAmt * 0.6f);
+      Col cap = lite({ 240, 244, 252 });
+      fTri(40, 190, 138, 62, 236, 190, rock);
+      fTri(170, 190, 214, 104, 258, 190, blend(rock, C_BLACK, 0.12f));
+      fTri(118, 88, 138, 62, 158, 88, cap);
+      fTri(118, 88, 128, 98, 138, 86, cap);
+      fTri(138, 86, 148, 99, 158, 88, cap);
+      Col far = snowy(blend(lite({ 44, 92, 70 }), tintCol, tintAmt * 0.4f), 0.35f);
+      band(treeLineFn, far);
+      break;
+    }
+    case SC_BEACH: {
+      fEll(64, 142, 26, 9, blend(lite({ 70, 120, 96 }), tintCol, tintAmt * 0.5f));
+      Col sea = blend(lite({ 36, 128, 190 }), tintCol, tintAmt * 0.35f);
+      fRect(0, 142, 240, 98, sea);
+      fRect(0, 142, 240, 2, blend(sea, C_WHITE, 0.35f));
+      Col foam = blend(sea, C_WHITE, 0.6f);
+      for (int r = 0; r < 3; r++) {
+        float y = 153 + r * 9 + sinf(nowS * 1.2f + r) * 2;
+        for (int i = 0; i < 9; i++) {
+          float x = fmodf(i * 34 + nowS * (8 + r * 5), 300.0f) - 30;
+          fRect(x, y, 8 + r * 3, 2, foam);
+        }
+      }
+      break;
+    }
+    case SC_CITY: {
+      float night = 1.0f - dayAmt;
+      for (int bi = 0; bi < CITY_N; bi++) {
+        int x = CITY[bi].x, w = CITY[bi].w, h = CITY[bi].h, y = 180 - h;
+        Col base = (bi % 2) ? Col{ 92, 104, 136 } : Col{ 72, 84, 118 };
+        Col wall = blend(lite(base), tintCol, tintAmt * 0.5f);
+        fRect(x, y, w, h, wall);
+        if (bi == 5) {
+          fRect(x + w / 2 - 1, y - 14, 2, 14, wall);
+          fCirc(x + w / 2, y - 14, 2, night > 0.5f ? Col{ 255, 80, 80 } : wall);
+        }
+        for (int r = 0; r * 9 + 6 < h - 4; r++) {
+          for (int c = 0; c * 7 + 4 < w - 3; c++) {
+            bool on = hash3(bi, r, c) < 0.25f + night * 0.4f;
+            Col glass;
+            if (night > 0.4f) glass = on ? Col{ 255, 214, 120 } : blend(wall, C_BLACK, 0.25f);
+            else glass = blend(wall, { 200, 225, 250 }, on ? 0.5f : 0.22f);
+            fRect(x + 4 + c * 7, y + 6 + r * 9, 4, 5, glass);
+          }
+        }
+        if (snowAmt > 0.3f) fRect(x, y - 2, w, 3, snowCol);
+      }
+      break;
+    }
+  }
+}
+
+// ---------- Scenes: props on the ground ----------
+void drawTree(float X, float h) {
+  float gy = groundY(X);
+  Col dark = lite({ 34, 96, 62 }), trunk = lite({ 92, 62, 44 });
+  fRect(X - 2, gy - 8, 4, 10, trunk);
+  for (int i = 0; i < 3; i++) {
+    float w = 15 - i * 3.5f, y = gy - 6 - i * (h / 3.4f);
+    fTri(X - w, y, X, y - h / 2.2f, X + w, y, dark);
+    if (snowAmt > 0.3f) fTri(X - w * 0.45f, y - h / 4.4f, X, y - h / 2.2f, X + w * 0.45f, y - h / 4.4f, snowCol);
+  }
+}
+
+void sceneProps() {
+  switch (scene) {
+    case SC_DESERT: {
+      float X = 58, gy = groundY(X);
+      Col green = lite({ 70, 150, 84 });
+      fRR(X - 5, gy - 44, 10, 47, 5, green);
+      fRR(X - 17, gy - 30, 14, 6, 3, green);
+      fRR(X - 17, gy - 41, 6, 16, 3, green);
+      fRR(X + 3, gy - 22, 14, 6, 3, green);
+      fRR(X + 11, gy - 35, 6, 18, 3, green);
+      if (snowAmt > 0.3f) {
+        fRR(X - 5, gy - 46, 10, 5, 2, snowCol);
+        fRR(X - 17, gy - 43, 6, 4, 2, snowCol);
+        fRR(X + 11, gy - 37, 6, 4, 2, snowCol);
+      }
+      // Home: a little adobe house with a second story, roof beams, a wooden door and lit windows
+      float H = houseX(), hy = groundY(H);
+      Col adobe = lite({ 204, 136, 92 }), shade = lite({ 168, 104, 70 }), wood = lite({ 96, 58, 40 }), trim = lite({ 64, 170, 168 });
+      Col glow = blend(lite({ 110, 150, 180 }), { 255, 214, 110 }, 1.0f - dayAmt);
+      scaleOn(H, hy + 2, HOME_SCALE);
+      fRR(H - 12, hy - 37, 22, 18, 3, shade);                 // upper room, set back
+      fRect(H - 5, hy - 32, 7, 7, trim); fRect(H - 4, hy - 31, 5, 5, glow);
+      fRR(H - 21, hy - 23, 42, 29, 4, adobe);                 // main room
+      fRect(H - 21, hy - 19, 42, 2, shade);                   // roof line
+      for (int i = 0; i < 6; i++) fCirc(H - 16 + i * 6.5f, hy - 15, 1.3f, wood);   // beam ends
+      fRR(H - 6, hy - 11, 11, 16, 4, wood);                   // door
+      dot(H + 2, hy - 3, lite({ 230, 190, 110 }));
+      fRect(H + 9, hy - 11, 9, 9, trim); fRect(H + 10, hy - 10, 7, 7, glow);       // window
+      fRect(H + 13, hy - 10, 1, 7, trim);
+      fRect(H - 19, hy - 9, 8, 8, trim); fRect(H - 18, hy - 8, 6, 6, glow);
+      if (snowAmt > 0.3f) { fRR(H - 21, hy - 25, 42, 5, 2, snowCol); fRR(H - 12, hy - 39, 22, 5, 2, snowCol); }
+      scaleOff();
+      break;
+    }
+    case SC_NORTHWEST: {
+      drawTree(38, 44); drawTree(66, 34); drawTree(212, 30);
+      // Home: a log cabin with a chimney
+      float H = houseX(), hy = groundY(H);
+      Col logs = lite({ 150, 98, 62 }), dark = lite({ 108, 60, 48 });
+      scaleOn(H, hy + 2, HOME_SCALE);
+      fRect(H + 8, hy - 34, 5, 12, lite({ 120, 112, 110 }));                       // chimney
+      fRect(H - 16, hy - 17, 32, 20, logs);
+      for (int i = 0; i < 4; i++) fRect(H - 16, hy - 13 + i * 5, 32, 1, dark);     // log lines
+      fTri(H - 20, hy - 16, H, hy - 34, H + 20, hy - 16, snowAmt > 0.3f ? snowCol : dark);
+      fRect(H - 5, hy - 11, 9, 14, lite({ 70, 42, 32 }));                          // door
+      dot(H + 2, hy - 4, lite({ 230, 190, 110 }));
+      fRect(H + 6, hy - 12, 7, 7, lite({ 70, 42, 32 }));
+      fRect(H + 7, hy - 11, 5, 5, blend(lite({ 110, 150, 180 }), { 255, 214, 110 }, 1.0f - dayAmt));
+      scaleOff();
+      break;
+    }
+    case SC_BEACH: {
+      // Shore foam along the sand line
+      float surge = (sinf(nowS * 1.4f) + 1) * 2;
+      uint16_t foam = c565(blend(lite(C_WHITE), tintCol, 0.1f));
+      for (int x = 0; x < WORLD; x++) {
+        int y = ri(groundY(x) - 2 - surge + sinf(x * 0.2f + nowS * 2));
+        canvas.drawFastVLine(x, y, 3, foam);
+      }
+      // Palm
+      float X = 44, gy = groundY(X);
+      Col trunk = lite({ 150, 110, 70 }), leaf = lite({ 48, 150, 84 });
+      bool gusty = (weather == W_WIND || weather == W_STORM);
+      float sway = sinf(nowS * (gusty ? 5.0f : 1.2f)) * (gusty ? 4.0f : 1.5f);
+      float tx = X, ty = gy + 2;
+      for (int i = 0; i < 9; i++) { fRR(tx - 3, ty - 6, 6, 7, 2, trunk); tx += 1.2f + sway * 0.06f * i; ty -= 5.4f; }
+      const float fronds[] = { -2.7f, -2.1f, -1.2f, -0.5f, 0.1f };
+      for (int i = 0; i < 5; i++) {
+        float a = fronds[i];
+        float ex = tx + cosf(a) * 24 + sway, ey = ty + sinf(a) * 15 + 6;
+        fTri(tx, ty - 3, ex, ey, tx + cosf(a) * 9, ty + 4 + sinf(a) * 3, leaf);
+      }
+      fCirc(tx, ty, 3, lite({ 120, 84, 56 }));
+      // Home: a striped beach hut on stilts
+      float H = houseX(), hy = groundY(H);
+      Col wood = lite({ 176, 132, 88 }), wall = lite({ 250, 242, 226 }), stripe = lite({ 110, 196, 228 });
+      scaleOn(H, hy + 2, HOME_SCALE);
+      fRect(H - 13, hy - 6, 2, 9, wood); fRect(H + 11, hy - 6, 2, 9, wood);        // stilts
+      fRect(H - 17, hy - 8, 34, 3, wood);                                          // deck
+      fRect(H - 14, hy - 27, 28, 19, wall);
+      for (int i = 0; i < 4; i++) fRect(H - 14 + i * 8, hy - 27, 4, 19, stripe);
+      fTri(H - 19, hy - 26, H, hy - 41, H + 19, hy - 26, snowAmt > 0.3f ? snowCol : lite({ 240, 96, 96 }));
+      fRect(H - 4, hy - 21, 9, 13, lite({ 84, 140, 184 }));                        // door
+      dot(H + 3, hy - 15, lite({ 250, 230, 150 }));
+      fCirc(H + 9, hy - 18, 3, lite({ 255, 150, 60 })); fCirc(H + 9, hy - 18, 1.2f, wall);   // life ring
+      scaleOff();
+      break;
+    }
+    case SC_CITY: {
+      float X = 52, gy = 180;
+      Col metal = lite({ 60, 64, 78 });
+      fRect(X - 1, gy - 44, 3, 44, metal);
+      fRect(X - 1, gy - 44, 12, 2, metal);
+      bool lampOn = dayAmt < 0.5f;
+      if (lampOn) fCirc(X + 11, gy - 40, 7, blend(skyAt(gy - 40), { 255, 220, 130 }, 0.3f));
+      fCirc(X + 11, gy - 41, 4, lampOn ? Col{ 255, 232, 160 } : lite({ 210, 214, 224 }));
+      float H = houseX();
+      scaleOn(H, gy, HOME_SCALE * 0.9f);                                           // the brownstone is already tall
+      fRect(H - 20, gy - 50, 40, 50, lite({ 156, 84, 72 }));
+      fRect(H - 20, gy - 52, 40, 4, snowAmt > 0.3f ? snowCol : lite({ 112, 58, 52 }));
+      fRect(H - 6, gy - 20, 12, 20, lite({ 70, 44, 40 }));
+      fRect(H - 10, gy - 27, 20, 7, lite({ 255, 120, 150 }));
+      Col win = blend(lite({ 190, 215, 240 }), { 255, 214, 110 }, 1.0f - dayAmt);
+      fRect(H - 15, gy - 44, 9, 11, win);
+      fRect(H + 6, gy - 44, 9, 11, win);
+      fRect(H - 9, gy - 2, 18, 3, lite({ 200, 200, 208 }));
+      scaleOff();
+      break;
+    }
+  }
+}
+
+// ---------- Scenes: things in front of the creature ----------
+void sceneFront() {
+  if (scene == SC_NORTHWEST) {
+    bool frozen = (weather == W_COLD || snowAmt > 0.6f);
+    Col water = frozen ? lite({ 186, 214, 236 }) : lite({ 58, 132, 196 });
+    band(riverFn, water);
+    Col hi = blend(water, C_WHITE, 0.45f);
+    for (int i = 0; i < 7; i++) {
+      float x = fmodf(i * 41 + nowS * 14, 280.0f) - 20;
+      fRect(x, riverFn((int)x) + 5 + (i % 3) * 5, 12, 2, hi);
+    }
+  } else if (scene == SC_CITY) {
+    Col road = blend(lite({ 62, 64, 76 }), lite({ 34, 36, 46 }), wetAmt * 0.5f);
+    fRect(0, 198, 240, 42, snowy(road, 0.55f));
+    fRect(0, 196, 240, 3, lite({ 120, 122, 134 }));
+    for (int x = 30; x < 220; x += 34) fRect(x, 214, 16, 3, lite({ 240, 206, 96 }));
+  }
+}
+
+// ---------- Creatures ----------
+static inline Col bodyTint(Col c) {
+  if (weather == W_HOT) return blend(c, { 255, 120, 90 }, 0.22f);
+  if (weather == W_COLD || weather == W_SNOW) return blend(c, { 150, 190, 255 }, 0.2f);
+  return c;
+}
+static inline Col pc(Col c) { return lit(bodyTint(c), fmaxf(dayAmt, 0.45f)); }
+static inline Col gear(Col c) { return lit(c, fmaxf(dayAmt, 0.5f)); }           // hats and toys
+
+void drawEye(float x, float y, float r, int d, bool closed) {
+  if (closed) { fRect(x - r, y, r * 2, 1, C_BLACK); return; }
+  fCirc(x, y, r, C_WHITE);
+  fCirc(x + d * r * 0.35f, y, r * 0.5f, C_BLACK);
+}
+void drawDot(float x, float y, float r, bool closed) {
+  Col eye = PALS[petKind][petPal].eye;
+  if (closed) { fRect(x - r, y, r * 2, 1, eye); return; }
+  fCirc(x, y, r, eye);
+  dot(ri(x) - 1, ri(y) - 1, (eye.r > 128) ? C_INK : C_WHITE);       // the glint
+}
+
+Anchor drawDino(const Pose& P) {
+  float cx = P.cx, gy = P.gy, sy = P.sy; int d = P.d;
+  bool shut = P.blink || P.sleep;
+  const Pal& L = PALS[PK_DINO][petPal];
+  Col B = pc(L.a), D = pc(L.b), belly = pc(L.c), spike = pc(L.d);
+  float by = gy - 12 * sy - P.bob;
+  fTri(cx - d * 7, by - 3 * sy, cx - d * 27, by + 8 * sy, cx - d * 5, by + 9 * sy, B);
+  if (!P.sleep) { fEll(cx - 5, gy - 2 - P.f1, 4.5f, 2.8f, D); fEll(cx + 5, gy - 2 - P.f2, 4.5f, 2.8f, D); }
+  for (int i = 0; i < 3; i++) {
+    float sx = cx - d * (9 - i * 6), s0 = by - (i == 1 ? 10 : 8) * sy;
+    fTri(sx - 3, s0 + 3, sx, s0 - 5 * sy, sx + 3, s0 + 3, spike);
+  }
+  fEll(cx, by, 12, 10 * sy, B);
+  fEll(cx + d * 3, by + 3 * sy, 7, 6 * sy, belly);
+  float hx = cx + d * (P.sleep ? 13 : 10), hy = by - (P.sleep ? 2 : 10) * sy;
+  fCirc(hx, hy, 7, B);
+  fEll(hx + d * 5, hy + 2, 5, 4, B);
+  drawEye(hx + d * 2, hy - 1.5f, 2.6f, d, shut);
+  dot(hx + d * 8, hy + 1, D);
+  if (!P.sleep) fRect(cx + d * 7, by - 1, d * 5, 2, D);
+  return { hx, hy - 8, by - 7 * sy, 11, hx + d * 11, hy + 2 };
+}
+
+Anchor drawSquatch(const Pose& P) {
+  float cx = P.cx, gy = P.gy; int d = P.d;
+  bool shut = P.blink || P.sleep;
+  const Pal& L = PALS[PK_SQUATCH][petPal];
+  Col Fur = pc(L.a), Dk = pc(L.b), face = pc(L.c);
+  if (P.sleep) {
+    fEll(cx, gy - 8, 17, 9, Fur);
+    float hx = cx + d * 13;
+    fCirc(hx, gy - 9, 8, Fur);
+    fEll(hx + d * 2, gy - 8, 5, 4, face);
+    drawDot(hx + d * 0.5f, gy - 9, 1.2f, true);
+    drawDot(hx + d * 4, gy - 9, 1.2f, true);
+    return { hx, gy - 18, gy - 8, 12, hx + d * 10, gy - 8 };
+  }
+  float H = 33 * P.sy, top = gy - H - P.bob;
+  float sw = (P.walking || P.dance) ? sinf(P.ph) * 3.5f : 0;
+  fEll(cx - 5 + d, gy - 2 - P.f1, 6.5f, 3, Dk);
+  fEll(cx + 5 + d, gy - 2 - P.f2, 6.5f, 3, Dk);
+  fRR(cx - 14, top + 11 + sw, 6, P.dance ? 9 : 16, 3, Dk);
+  fRR(cx + 8, top + 11 - sw, 6, P.dance ? 9 : 16, 3, Dk);
+  fRR(cx - 10, top, 20, H - 2, 9, Fur);
+  for (int i = 0; i < 4; i++) fTri(cx - 10 + i * 5, gy - 5, cx - 7.5f + i * 5, gy - 0.5f, cx - 5 + i * 5, gy - 5, Fur);
+  fTri(cx - 10, top + 12, cx - 13, top + 17, cx - 10, top + 19, Fur);
+  fTri(cx + 10, top + 14, cx + 13, top + 19, cx + 10, top + 21, Fur);
+  float fx0 = cx + d * 2;
+  fEll(fx0, top + 10, 6.5f, 5.5f, face);
+  fRect(fx0 - 5.5f, top + 6, 11, 2, Dk);
+  drawDot(fx0 - 2.6f, top + 9.5f, 1.3f, shut);
+  drawDot(fx0 + 2.6f, top + 9.5f, 1.3f, shut);
+  fRect(fx0 - 1.5f, top + 13, 3, 1, Dk);
+  return { cx, top - 1, top + 17, 10, cx + d * 14, top + 11 };
+}
+
+Anchor drawAxolotl(const Pose& P) {
+  float cx = P.cx, gy = P.gy, sy = P.sy; int d = P.d;
+  bool shut = P.blink || P.sleep;
+  const Pal& L = PALS[PK_AXOLOTL][petPal];
+  Col B = pc(L.a), G = pc(L.b), fin = pc(L.c), cheek = pc(L.d);
+  float by = gy - 9 * sy - P.bob, tw = sinf(P.t * 3) * 2;
+  fTri(cx - d * 8, by - 6 * sy, cx - d * 28, by + 1 + tw, cx - d * 8, by + 7 * sy, fin);
+  fTri(cx - d * 8, by - 3 * sy, cx - d * 23, by + 1 + tw, cx - d * 8, by + 5 * sy, B);
+  if (!P.sleep) { fEll(cx - d * 7, gy - 1 - P.f1, 3, 2, G); fEll(cx + d * 2, gy - 1 - P.f2, 3, 2, G); }
+  fEll(cx - d * 2, by + 1, 12, 7 * sy, B);
+  float hx = cx + d * 8, hy = by - 4 * sy;
+  for (int s = -1; s <= 1; s += 2) {
+    for (int i = 0; i < 3; i++) {
+      float a = (-90 + s * (40 + i * 27)) * PI / 180.0f + sinf(P.t * 2 + i) * 0.08f;
+      float x1 = hx + cosf(a) * 7, y1 = hy + sinf(a) * 6 * sy;
+      float x2 = hx + cosf(a) * 15.5f, y2 = hy + sinf(a) * 12 * sy;
+      lnThick(x1, y1, x2, y2, G);
+      fCirc(x2, y2, 2, G);
+    }
+  }
+  fEll(hx, hy, 10, 8 * sy, B);
+  drawDot(hx - 5 + d, hy - 1, 1.6f, shut);
+  drawDot(hx + 5 + d, hy - 1, 1.6f, shut);
+  fCirc(hx - 6.5f + d, hy + 3 * sy, 1.7f, cheek);
+  fCirc(hx + 6.5f + d, hy + 3 * sy, 1.7f, cheek);
+  // smile
+  Col mouth = blend(G, C_BLACK, 0.45f);
+  int mx = ri(hx + d), my = ri(hy + 3 * sy);
+  dot(mx - 2, my, mouth); dot(mx + 2, my, mouth);
+  fRect(mx - 1, my + 1, 3, 1, mouth);
+  return { hx, hy - 9 * sy - 3, by - 2 * sy, 11, hx + d * 12, hy + 1 };
+}
+
+Anchor drawKitten(const Pose& P) {
+  float cx = P.cx, gy = P.gy, sy = P.sy; int d = P.d;
+  bool shut = P.blink || P.sleep;
+  const Pal& L = PALS[PK_KITTEN][petPal];
+  Col B = pc(L.a), Sh = pc(L.b), pink = pc(L.c), bow = pc(L.d);
+  float by = gy - 11 * sy - P.bob;
+  for (int i = 0; i < 6; i++) {
+    fCirc(cx - d * (9 + i * 2.3f), by + 5 * sy - i * i * 0.55f * sy + sinf(P.t * 3 + i * 0.5f) * i * 0.5f, 2.4f, i > 3 ? Sh : B);
+  }
+  if (!P.sleep) { fEll(cx - 5, gy - 2 - P.f1, 3.8f, 2.6f, Sh); fEll(cx + 5, gy - 2 - P.f2, 3.8f, 2.6f, Sh); }
+  fEll(cx, by + 1, 10, 9 * sy, B);
+  float hx = cx + d * (P.sleep ? 9 : 4), hy = by - (P.sleep ? 4 : 11) * sy;
+  fTri(hx - 9, hy - 2, hx - 7.5f, hy - 13, hx - 1, hy - 7, B);
+  fTri(hx + 9, hy - 2, hx + 7.5f, hy - 13, hx + 1, hy - 7, B);
+  fTri(hx - 7.6f, hy - 5, hx - 7, hy - 10.5f, hx - 3.6f, hy - 7.2f, pink);
+  fTri(hx + 7.6f, hy - 5, hx + 7, hy - 10.5f, hx + 3.6f, hy - 7.2f, pink);
+  fEll(hx, hy, 9.5f, 8.2f, B);
+  drawDot(hx - 4 + d, hy - 0.5f, 1.9f, shut);
+  drawDot(hx + 4 + d, hy - 0.5f, 1.9f, shut);
+  fTri(hx + d - 1.3f, hy + 2.4f, hx + d + 1.3f, hy + 2.4f, hx + d, hy + 4, pink);
+  for (int s = -1; s <= 1; s += 2) {
+    ln(hx + s * 6, hy + 3, hx + s * 12, hy + 2, Sh);
+    ln(hx + s * 6, hy + 4, hx + s * 12, hy + 5, Sh);
+  }
+  float bx = hx - d * 5.5f, bY = hy - 8.5f;
+  fTri(bx, bY, bx - 5.5f, bY - 3.5f, bx - 5.5f, bY + 3.5f, bow);
+  fTri(bx, bY, bx + 5.5f, bY - 3.5f, bx + 5.5f, bY + 3.5f, bow);
+  fCirc(bx, bY, 1.8f, blend(bow, C_WHITE, 0.4f));
+  return { hx, hy - 14, by - 7 * sy, 9, hx + d * 12, hy + 2 };
+}
+
+// ---------- Clock helpers ----------
+// Local date, once the clock is set. mon 1..12, mday 1..31, yday 0..365, hour 0..23.
+bool localDate(int& mon, int& mday, int& yday, int& hour) {
+  if (!timeOK || demoMode) return false;
+  time_t local = time(nullptr) + utcOffset;
+  struct tm t;
+  gmtime_r(&local, &t);
+  mon = t.tm_mon + 1; mday = t.tm_mday; yday = t.tm_yday; hour = t.tm_hour;
+  return true;
+}
+
+// Which holiday hat the calendar calls for right now, or HAT_NONE. *theDay is set on the holiday itself.
+// New Year (Dec 30 - Jan 1), Valentine's (Feb 12-14), St. Patrick's (Mar 15-17), Easter (Fri-Sun),
+// July 4th (Jul 2-4), Halloween (Oct 24-31), Thanksgiving (Mon-Thu), Christmas (Dec 1-26).
+int holidayHat(bool* theDay) {
+  if (theDay) *theDay = false;
+  if (!timeOK || demoMode) return HAT_NONE;
+  time_t local = time(nullptr) + utcOffset;
+  struct tm t;
+  gmtime_r(&local, &t);
+  int mon = t.tm_mon + 1, d = t.tm_mday, year = t.tm_year + 1900;
+  int hat = HAT_NONE; bool day = false;
+  if ((mon == 12 && d >= 30) || (mon == 1 && d == 1)) { hat = HAT_NEWYEAR; day = (mon == 1); }
+  else if (mon == 2 && d >= 12 && d <= 14) { hat = HAT_HEARTS; day = (d == 14); }
+  else if (mon == 3 && d >= 15 && d <= 17) { hat = HAT_SHAMROCK; day = (d == 17); }
+  else if (mon == 7 && d >= 2 && d <= 4) { hat = HAT_USA; day = (d == 4); }
+  else if (mon == 10 && d >= 24) { hat = HAT_WITCH; day = (d == 31); }
+  else if (mon == 12 && d <= 26) { hat = HAT_SANTA; day = (d == 25); }
+  else if (mon == 11) {                                   // Thanksgiving: the fourth Thursday of November
+    int nov1 = ((t.tm_wday - (d - 1)) % 7 + 7) % 7;       // weekday of November 1st (0 = Sunday)
+    int thanks = 1 + (4 - nov1 + 7) % 7 + 21;
+    if (d >= thanks - 3 && d <= thanks) { hat = HAT_PILGRIM; day = (d == thanks); }
+  } else if (mon == 3 || mon == 4) {                      // Easter Sunday moves every year
+    int a = year % 19, b = year / 100, c = year % 100, e = b % 4, f = (b + 8) / 25, g = (b - f + 1) / 3;
+    int h = (19 * a + b - b / 4 - g + 15) % 30, k = c % 4, l = (32 + 2 * e + 2 * (c / 4) - h - k) % 7, m = (a + 11 * h + 22 * l) / 451;
+    int em = (h + l - 7 * m + 114) / 31, ed = (h + l - 7 * m + 114) % 31 + 1;
+    bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    int easterY = (em == 3 ? 59 : 90) + (leap ? 1 : 0) + ed - 1;    // as a day of the year
+    if (t.tm_yday >= easterY - 2 && t.tm_yday <= easterY) { hat = HAT_BUNNY; day = (t.tm_yday == easterY); }
+  }
+  if (theDay) *theDay = day;
+  return hat;
+}
+
+// ---------- Labels (the line of text near the bottom) ----------
+void showLabelFor(const char* text, unsigned long ms) {
+  strlcpy(labelBuf, text, sizeof(labelBuf));
+  labelUntil = millis() + ms;
+}
+void showLabel(const char* text) { showLabelFor(text, 2200); }
+
+void drawLabel(unsigned long now) {
+  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK) return;       // the Character screen has no room for it
+  canvas.setFont(&fonts::Font2);
+  if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
+  canvas.setTextDatum(middle_center);
+  int w = canvas.textWidth(labelBuf) + 14;
+  fRR(120 - w / 2, 187, w, 19, 9, { 16, 20, 40 });
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(labelBuf, 120, 196);
+}
+
+// ---------- Little effects: hearts, stars, crumbs, confetti, puffs ----------
+void spawnFx(uint8_t kind, float x, float y, float vx, float vy, float span, Col c) {
+  for (int i = 0; i < 28; i++) {
+    if (fx[i].on) continue;
+    fx[i] = { true, kind, x, y, vx, vy, 0, span, c };
+    return;
+  }
+}
+void burst(uint8_t kind, float x, float y, int n, Col c) {
+  for (int i = 0; i < n; i++) {
+    float a = random(0, 628) / 100.0f, s = random(25, 70);
+    spawnFx(kind, x, y, cosf(a) * s, sinf(a) * s - 30, 0.7f + random(0, 50) / 100.0f, c);
+  }
+}
+void confetti(float x, float y) {
+  const Col cols[4] = { { 255, 92, 150 }, { 255, 214, 96 }, { 96, 200, 255 }, { 140, 230, 140 } };
+  for (int i = 0; i < 18; i++) {
+    float a = random(0, 628) / 100.0f, s = random(40, 110);
+    spawnFx(FX_CONFETTI, x, y, cosf(a) * s, sinf(a) * s - 60, 1.0f + random(0, 60) / 100.0f, cols[i % 4]);
+  }
+}
+void updateFx(float dt) {
+  for (int i = 0; i < 28; i++) {
+    Fx& f = fx[i];
+    if (!f.on) continue;
+    f.life += dt;
+    if (f.life >= f.span) { f.on = false; continue; }
+    if (f.kind == FX_CRUMB || f.kind == FX_CONFETTI) f.vy += 220 * dt;
+    f.x += f.vx * dt; f.y += f.vy * dt;
+    float k = 1.0f - f.life / f.span;          // 1 = fresh, 0 = gone
+    switch (f.kind) {
+      case FX_HEART:    drawHeart(f.x + sinf(f.life * 6) * 2, f.y, 2.2f + 3.0f * k, f.c); break;
+      case FX_STAR:     drawStar(f.x, f.y, 1.5f + 2.5f * k, f.c); break;
+      case FX_CRUMB:    fRect(f.x, f.y, 2, 2, f.c); break;
+      case FX_CONFETTI: fRect(f.x, f.y, 3, 2, f.c); break;
+      default:          fCirc(f.x, f.y, 1 + 4 * (1 - k), blend(f.c, skyAt(f.y), 1 - k)); break;
+    }
+  }
+}
+
+// ---------- Hats and thought bubbles ----------
+int hatNow() {
+  if (hatPreview) return hatPreview;
+  if (hatSel != HAT_NONE) return hatSel;
+  return holidayHat(nullptr);                // nothing picked: wear the holiday hat when there is one
+}
+
+void drawHat(const Anchor& A, int d, int hat) {
+  float x = A.hx, y = A.top;
+  switch (hat) {
+    case HAT_FLOWER: {
+      float fx0 = x - d * 5, fy0 = y + 1;
+      for (int i = 0; i < 5; i++) {
+        float a = i * 1.2566f + 0.3f;
+        fCirc(fx0 + cosf(a) * 3, fy0 + sinf(a) * 3, 2, gear({ 255, 150, 190 }));
+      }
+      fCirc(fx0, fy0, 1.6f, gear({ 255, 220, 90 }));
+      break;
+    }
+    case HAT_PARTY: {
+      Col body = gear({ 150, 110, 240 });
+      fTri(x - 6, y + 2, x + 6, y + 2, x + d, y - 13, body);
+      fRect(x - 4, y - 2, 8, 2, gear({ 255, 214, 96 }));
+      fRect(x - 2, y - 7, 5, 2, gear({ 255, 214, 96 }));
+      fCirc(x + d, y - 13, 2, gear(C_WHITE));
+      break;
+    }
+    case HAT_CROWN: {
+      Col gold = gear({ 255, 204, 64 });
+      fRect(x - 6, y - 2, 13, 5, gold);
+      fTri(x - 6, y - 2, x - 6, y - 8, x - 2, y - 2, gold);
+      fTri(x - 3, y - 2, x, y - 9, x + 3, y - 2, gold);
+      fTri(x + 2, y - 2, x + 6, y - 8, x + 6, y - 2, gold);
+      fRect(x - 1, y, 2, 2, gear({ 230, 60, 80 }));
+      break;
+    }
+    case HAT_SPINNER: {
+      fRR(x - 6, y - 1, 12, 5, 2, gear({ 70, 130, 235 }));
+      fRect(x - 6, y + 2, 12, 2, gear({ 255, 214, 96 }));
+      fRect(x - 0.5f, y - 6, 1, 5, gear({ 60, 60, 70 }));
+      float w = 2 + 6 * fabsf(cosf(nowS * 11));
+      fRect(x - w, y - 7, w * 2, 2, gear({ 240, 70, 70 }));
+      break;
+    }
+    case HAT_SANTA: {
+      Col red = gear({ 226, 52, 52 }), white = gear({ 250, 250, 250 });
+      fTri(x - 7, y + 2, x + 7, y + 2, x - d * 3, y - 11, red);
+      fTri(x - d * 3, y - 11, x - d * 11, y - 4, x - d, y - 5, red);
+      fCirc(x - d * 11, y - 3, 2.6f, white);
+      fRR(x - 8, y, 16, 4, 2, white);
+      break;
+    }
+    case HAT_NEWYEAR: {                       // gold party cone with a star on top
+      fTri(x - 6, y + 2, x + 6, y + 2, x + d, y - 14, gear({ 255, 204, 64 }));
+      fRect(x - 4, y - 2, 8, 2, gear(C_WHITE));
+      fRect(x - 2, y - 7, 5, 2, gear(C_WHITE));
+      drawStar(x + d, y - 16, 2.5f, gear({ 255, 250, 200 }));
+      break;
+    }
+    case HAT_HEARTS: {                        // Valentine's: two hearts bobbing on a headband
+      Col red = gear({ 236, 64, 100 });
+      float bob = sinf(nowS * 6) * 1.2f;
+      fRect(x - 6, y, 12, 2, red);
+      ln(x - 4, y, x - 6, y - 8 + bob, gear({ 70, 60, 80 }));
+      ln(x + 4, y, x + 6, y - 8 - bob, gear({ 70, 60, 80 }));
+      drawHeart(x - 6, y - 10 + bob, 3, red);
+      drawHeart(x + 6, y - 10 - bob, 3, red);
+      break;
+    }
+    case HAT_SHAMROCK: {                      // St. Patrick's: green top hat with a buckle
+      Col green = gear({ 44, 160, 78 });
+      fRect(x - 9, y, 18, 3, green);
+      fRect(x - 6, y - 11, 12, 12, green);
+      fRect(x - 6, y - 4, 12, 3, gear({ 22, 64, 36 }));
+      fRect(x - 2, y - 5, 4, 5, gear({ 255, 204, 64 }));
+      fRect(x - 1, y - 4, 2, 3, gear({ 22, 64, 36 }));
+      break;
+    }
+    case HAT_BUNNY: {                         // Easter: bunny ears
+      Col white = gear({ 250, 250, 250 }), pink = gear({ 255, 170, 196 });
+      fEll(x - 4, y - 8, 2.6f, 8, white); fEll(x + 4, y - 8, 2.6f, 8, white);
+      fEll(x - 4, y - 8, 1.1f, 5.5f, pink); fEll(x + 4, y - 8, 1.1f, 5.5f, pink);
+      fRect(x - 6, y, 12, 2, white);
+      break;
+    }
+    case HAT_USA: {                           // July 4th: stars and stripes top hat
+      Col white = gear({ 250, 250, 250 }), red = gear({ 226, 52, 52 }), blue = gear({ 50, 90, 200 });
+      fRect(x - 9, y, 18, 3, white);
+      fRect(x - 6, y - 12, 12, 12, white);
+      for (int i = 0; i < 3; i++) fRect(x - 5 + i * 4, y - 12, 2, 8, red);
+      fRect(x - 6, y - 4, 12, 4, blue);
+      for (int i = 0; i < 3; i++) dot(x - 4 + i * 4, y - 3, white);
+      break;
+    }
+    case HAT_WITCH: {                         // Halloween: witch hat
+      Col dark = gear({ 58, 44, 84 });
+      fEll(x, y + 1, 11, 2.5f, dark);
+      fTri(x - 7, y, x + 7, y, x - d * 2, y - 16, dark);
+      fTri(x - d * 2, y - 16, x - d * 8, y - 12, x - d, y - 11, dark);
+      fRect(x - 6, y - 3, 12, 3, gear({ 255, 140, 40 }));
+      break;
+    }
+    case HAT_PILGRIM: {                       // Thanksgiving: pilgrim hat
+      Col dark = gear({ 44, 44, 54 });
+      fRect(x - 9, y, 18, 3, dark);
+      fRect(x - 5, y - 11, 10, 12, dark);
+      fRect(x - 5, y - 4, 10, 3, gear({ 250, 250, 250 }));
+      fRect(x - 2, y - 5, 4, 5, gear({ 255, 204, 64 }));
+      fRect(x - 1, y - 4, 2, 3, dark);
+      break;
+    }
+    default: break;
+  }
+}
+
+void drawIcon(Icon ic, float x, float y) {
+  switch (ic) {
+    case IC_FOOD: drawCookie(x, y, 5); break;
+    case IC_FUN:  fCirc(x, y, 5, { 240, 70, 70 }); fRect(x - 5, y - 1, 11, 2, C_WHITE); break;   // the ball
+    case IC_LOVE: drawHeart(x, y - 1, 4, { 236, 64, 100 }); break;
+    case IC_SIGH: fCirc(x - 5, y, 1.5f, C_INK); fCirc(x, y, 1.5f, C_INK); fCirc(x + 5, y, 1.5f, C_INK); break;
+    case IC_BATTERY:
+      fRect(x - 7, y - 4, 13, 8, C_INK); fRect(x + 6, y - 2, 2, 4, C_INK);
+      fRect(x - 6, y - 3, 11, 6, C_WHITE); fRect(x - 6, y - 3, 3, 6, { 230, 60, 60 });
+      break;
+    default: break;
+  }
+}
+
+void drawBubble(const Anchor& A, int d, Icon ic) {
+  float bx = A.hx + d * 18, by = A.top - 22;
+  if (xfOn) {                                   // keep it on the glass after enlarging
+    bx = clampf(bx, xfX + (44 - xfX) / xfS, xfX + (196 - xfX) / xfS);
+    by = fmaxf(by, xfY + (40 - xfY) / xfS);
+  } else { bx = clampf(bx, 44, 196); by = fmaxf(by, 40); }
+  Col paper = { 250, 250, 252 };
+  fCirc(A.hx + d * 6, A.top - 5, 2, paper);
+  fCirc(A.hx + d * 11, A.top - 10, 3, paper);
+  fEll(bx, by, 14, 11, paper);
+  drawIcon(ic, bx, by);
+}
+
+// ---------- The creature ----------
+bool petAsleep() { return pet.mode == P_SLEEP; }
+float petMidY() { return groundY(pet.x) - (petKind == PK_SQUATCH ? 17 : 11) * PET_SCALE - petLift; }
+float petTopY() { return groundY(pet.x) - (petKind == PK_SQUATCH ? 36 : 27) * PET_SCALE - petLift; }   // just above its head
+bool nearPet(float x, float y, float r) { return hypotf(x - pet.x, y - petMidY()) < r; }
+
+Anchor drawCreature(const Pose& P) {
+  switch (petKind) {
+    case PK_DINO:    return drawDino(P);
+    case PK_SQUATCH: return drawSquatch(P);
+    case PK_KITTEN:  return drawKitten(P);
+    default:         return drawAxolotl(P);
+  }
+}
+
+void drawPet(unsigned long now) {
+  bool sleep = (pet.mode == P_SLEEP), dance = (pet.mode == P_DANCE), walking = (pet.mode == P_WALK);
+  bool eat = (pet.mode == P_EAT), dizzy = (pet.mode == P_DIZZY), grumpy = (now < grumpyUntil);
+  bool slow = (petKind == PK_SQUATCH);
+  float x = pet.x;
+  if (pet.mode == P_HIDE || weather == W_COLD) x += (random(3) - 1);   // shiver
+  if (dance) x += sinf(nowS * 4) * 4;
+  if (dizzy) x += sinf(nowS * 9) * 3;                                  // wobble
+  float ph = nowS * (slow ? 7.0f : 10.0f) * (dance ? 0.8f : 1.0f);
+  if (gameOn) ph = nowS * 14;                                          // running
+
+  Pose P;
+  P.cx = x + ((weather == W_WIND && !sleep) ? -2 : 0);
+  P.gy = groundY(x) - petLift;
+  P.d = pet.dir;
+  if (now < quirkUntil && quirk == 1 && !sleep) P.d = sinf(nowS * 14) > 0 ? 1 : -1;   // a quick spin
+  P.sy = sleep ? 0.62f : ((mood <= M_GLUM && !dance && !gameOn) ? 0.92f : 1.0f);      // droops a little when glum
+  P.t = nowS; P.ph = ph;
+  P.walking = walking; P.sleep = sleep; P.dance = dance;
+  P.blink = now < blinkUntil || dizzy || grumpy;
+  P.bob = sleep ? 0 : dance ? fabsf(sinf(nowS * 8)) * 5 : eat ? fabsf(sinf(nowS * 11)) * 2.5f
+        : walking ? fabsf(sinf(ph)) * 3 : sinf(nowS * 2) * 1.2f;
+  bool steps = (walking || dance) && petLift < 1;
+  P.f1 = steps ? fmaxf(0.0f, sinf(ph)) * 3 : 0;
+  P.f2 = steps ? fmaxf(0.0f, sinf(ph + PI)) * 3 : 0;
+
+  scaleOn(P.cx, P.gy, PET_SCALE);                                      // enlarge it around its feet
+  Anchor A = drawCreature(P);
+  drawHat(A, P.d, hatNow());
+
+  if (sleep) {
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(middle_center);
+    for (int i = 0; i < 3; i++) {
+      float p = fmodf(nowS * 0.3f + i / 3.0f, 1.0f);
+      uint8_t c = (uint8_t)(220 * sinf(p * PI));
+      canvas.setTextColor(canvas.color565(c, c, 255));
+      canvas.drawString("z", ri(wX(A.hx + 10 + p * 14)), ri(wY(A.top - 4 - p * 24)));
+    }
+    if (now < bubbleUntil) drawBubble(A, -P.d, bubbleIcon);            // a dream
+    scaleOff();
+    return;
+  }
+  if (dance) {
+    for (int i = 0; i < 2; i++) {
+      float p = fmodf(nowS * 0.5f + i / 2.0f, 1.0f);
+      float nx = A.hx + (i ? 16 : -16) + sinf(p * 6) * 3, ny = A.top - 2 - p * 22;
+      drawNote(nx, ny, blend(skyAt(ny), C_WHITE, sinf(p * PI)));
+    }
+  }
+  if (weather == W_RAIN) {                                             // umbrella
+    fRect(A.hx - 1, A.top - 6, 2, A.neck - A.top + 6, { 60, 40, 40 });
+    fArc(A.hx, A.top - 4, 0, 17, 180, 360, { 230, 70, 70 });
+  }
+  if (weather == W_COLD || weather == W_SNOW) {                        // scarf
+    Col red = { 225, 60, 60 };
+    fRect(P.cx - A.w, A.neck, A.w * 2, 3, red);
+    fRect(P.cx - P.d * (A.w - 3) - 1.5f, A.neck + 1, 3, 7, red);
+  }
+  if (weather == W_COLD) {                                             // breath puff
+    float p = fmodf(nowS * 0.6f, 1.0f);
+    if (p < 0.6f) oCirc(A.front + P.d * p * 12, A.fy - p * 8, 2 + (int)(p * 5), { 225, 235, 245 });
+  }
+  if (weather == W_HOT) {                                              // sweat drop
+    float p = fmodf(nowS * 0.8f, 1.0f);
+    fCirc(A.hx - P.d * 12, A.top + 6 + p * 12, 2, { 120, 200, 255 });
+  }
+  if (eat && random(100) < 22) {                                       // crumbs
+    spawnFx(FX_CRUMB, wX(A.front), wY(A.fy + 2), P.d * random(5, 30), -random(10, 50), 0.5f, { 196, 138, 78 });
+  }
+  if (dizzy) {                                                         // stars circling its head
+    for (int i = 0; i < 3; i++) {
+      float a = nowS * 5 + i * 2.094f;
+      drawStar(A.hx + cosf(a) * 11, A.top - 5 + sinf(a) * 3, 2, { 255, 226, 110 });
+    }
+  } else if (grumpy) {                                                 // a little storm cloud
+    Col dark = { 70, 72, 90 };
+    float gx = A.hx - P.d * 2, gy = A.top - 10 + sinf(nowS * 5) * 1.5f;
+    fCirc(gx - 4, gy, 3.5f, dark); fCirc(gx + 1, gy - 2, 4.5f, dark); fCirc(gx + 6, gy, 3.5f, dark);
+  } else if (now < bubbleUntil && !gameOn) {
+    drawBubble(A, P.d, bubbleIcon);
+  }
+  scaleOff();
+}
+
+// ---------- Weather + sky ----------
+void scatterParticles() {
+  for (int i = 0; i < NPART; i++) {
+    parts[i].x = random(0, 250);
+    parts[i].y = random(0, 215);
+    parts[i].v = random(60, 141) / 100.0f;
+  }
+}
+
+void setWeather(Weather w) {
+  weather = w;
+  scatterParticles();
+  nextFlashAt = millis() + 1200;
+  showLabel(WX_NAME[w]);
+  Serial.printf("Weather -> %s\n", WX_NAME[w]);
+}
+
+void setScene(int s) {
+  scene = s % SC_COUNT;
+  sceneSel = scene + 1;                    // picking by hand turns off "match my location"
+  prefs.putUChar("sceneSel", (uint8_t)sceneSel);
+  pet.x = 120; pet.mode = P_IDLE; pet.nextAt = 0;
+  snowAmt = 0; wetAmt = 0;
+  prefs.putUChar("scene", (uint8_t)scene);
+  showLabel(SCENE_NAME[scene]);
+  Serial.printf("Scene -> %s\n", SCENE_NAME[scene]);
+}
+
+void setPet(int k) {
+  petKind = k % PK_COUNT;
+  prefs.putUChar("pet", (uint8_t)petKind);
+  showLabel(PET_NAME[petKind]);
+  Serial.printf("Creature -> %s\n", PET_NAME[petKind]);
+}
+
+void updateSky(float dt) {
+  for (int i = 0; i < SKY_N - 1; i++) {
+    if (dayHour >= SKY[i].h && dayHour <= SKY[i + 1].h) {
+      float t = (dayHour - SKY[i].h) / (SKY[i + 1].h - SKY[i].h);
+      skyTop = blend(SKY[i].top, SKY[i + 1].top, t);
+      skyBot = blend(SKY[i].bot, SKY[i + 1].bot, t);
+      break;
+    }
+  }
+  dayAmt = smooth(5.5f, 7.5f, dayHour) * (1.0f - smooth(17.5f, 19.5f, dayHour));
+
+  Col tc = { 120, 130, 145 }; float ta = 0, ca = 0;
+  switch (weather) {
+    case W_CLOUDY: ta = 0.45f; ca = 1; break;
+    case W_RAIN:   ta = 0.65f; ca = 1; tc = { 95, 105, 125 }; break;
+    case W_STORM:  ta = 0.80f; ca = 1; tc = { 60, 64, 82 }; break;
+    case W_SNOW:   ta = 0.55f; ca = 1; tc = { 200, 205, 215 }; break;
+    case W_FOG:    ta = 0.60f; tc = { 190, 195, 200 }; break;
+    case W_WIND:   ta = 0.10f; break;
+    case W_DUST:   ta = 0.70f; tc = { 205, 160, 100 }; break;
+    case W_HOT:    ta = 0.22f; tc = { 255, 200, 120 }; break;
+    case W_COLD:   ta = 0.25f; tc = { 170, 200, 235 }; break;
+    default: break;
+  }
+  tc = lit(tc, dayAmt);
+  tintCol  = blend(tintCol, tc, 0.05f);
+  tintAmt  = lerpf(tintAmt, ta, 0.05f);
+  cloudAmt = lerpf(cloudAmt, ca, 0.04f);
+  skyTop = blend(skyTop, tintCol, tintAmt);
+  skyBot = blend(skyBot, tintCol, tintAmt * 0.85f);
+
+  snowAmt = clamp01(snowAmt + (weather == W_SNOW ? dt / 8.0f : -dt / 10.0f));
+  bool raining = (weather == W_RAIN || weather == W_STORM);
+  wetAmt = clamp01(wetAmt + (raining ? dt / 4.0f : -dt / 12.0f));
+  snowCol = lit({ 238, 242, 250 }, dayAmt);
+}
+
+void drawSky(unsigned long now) {
+  bool flash = now < flashUntil;
+  for (int y = 0; y < WORLD; y += 4) {
+    Col c = skyAt(y);
+    if (flash) c = blend(c, C_WHITE, 0.55f);
+    canvas.fillRect(0, y, WORLD, 4, c565(c));
+  }
+  float starVis = (1.0f - dayAmt) * (1.0f - cloudAmt);
+  if (starVis > 0.05f) {
+    for (int i = 0; i < 28; i++) {
+      float tw = starVis * (0.55f + 0.45f * sinf(nowS * 2.0f + i * 1.7f));
+      canvas.drawPixel(starX[i], starY[i], c565(blend(skyAt(starY[i]), { 255, 255, 240 }, tw)));
+    }
+  }
+  // Sun (6:00-18:00) and moon (18:00-6:00) ride the same arc
+  float sunP = (dayHour - 6.0f) / 12.0f;
+  if (sunP > -0.05f && sunP < 1.05f && cloudAmt < 0.6f) {
+    float sx = 120 - 105 * cosf(sunP * PI), sy = 158 - 120 * sinf(sunP * PI);
+    float r = (weather == W_HOT) ? 20 : 14;
+    if (weather == W_HOT) fCirc(sx, sy, r + 5, blend(skyAt(sy), { 255, 190, 80 }, 0.5f));
+    fCirc(sx, sy, r, { 255, 222, 96 });
+  }
+  if ((dayHour >= 18.0f || dayHour <= 6.0f) && cloudAmt < 0.6f) {
+    float moonP = (dayHour >= 18.0f ? dayHour - 18.0f : dayHour + 6.0f) / 12.0f;
+    float mx = 120 - 105 * cosf(moonP * PI), my = 158 - 120 * sinf(moonP * PI);
+    fCirc(mx, my, 11, { 236, 236, 214 });
+    fCirc(mx + 5, my - 3, 9, skyAt(my));   // carve a crescent
+  }
+}
+
+void drawClouds(float dt) {
+  if (cloudAmt < 0.03f) return;
+  bool dark = (weather == W_RAIN || weather == W_STORM);
+  Col cc = dark ? Col{ 92, 98, 116 } : Col{ 238, 240, 246 };
+  Col col = lit(cc, fmaxf(dayAmt, 0.25f));
+  float drift = (weather == W_STORM) ? 22 : 7;
+  for (int i = 0; i < 3; i++) {
+    clouds[i].x += drift * dt;
+    if (clouds[i].x > 290) clouds[i].x = -50;
+    float x = clouds[i].x, y = clouds[i].y - (1.0f - cloudAmt) * 100, s = clouds[i].s;
+    fCirc(x - 16 * s, y + 4 * s, 12 * s, col);
+    fCirc(x, y - 4 * s, 17 * s, col);
+    fCirc(x + 18 * s, y + 3 * s, 13 * s, col);
+    fRR(x - 28 * s, y + 4 * s, 58 * s, 13 * s, 6 * s, col);
+  }
+}
+
+void drawLightning(unsigned long now) {
+  if (weather != W_STORM) return;
+  if (now > nextFlashAt) {
+    flashUntil = now + 130;
+    nextFlashAt = now + random(2500, 7000);
+    boltX = random(50, 190);
+  }
+  if (now < flashUntil) {
+    int x = boltX, y = 48;
+    for (int i = 0; i < 5; i++) {
+      int nx = x + ((i % 2) ? -10 : 13), ny = y + 22;
+      canvas.drawLine(x, y, nx, ny, TFT_WHITE);
+      canvas.drawLine(x + 1, y, nx + 1, ny, TFT_WHITE);
+      x = nx; y = ny;
+    }
+  }
+}
+
+void drawGround() {
+  Col ground, wet;
+  switch (scene) {
+    case SC_NORTHWEST: ground = { 92, 150, 84 };   wet = { 58, 104, 62 };   break;
+    case SC_BEACH:     ground = { 236, 212, 160 }; wet = { 176, 150, 112 }; break;
+    case SC_CITY:      ground = { 156, 158, 168 }; wet = { 96, 100, 114 };  break;
+    default:           ground = { 214, 168, 104 }; wet = { 120, 90, 60 };   break;
+  }
+  Col c = lite(ground);
+  c = blend(c, lite(wet), wetAmt * 0.45f);
+  c = blend(c, snowCol, snowAmt * 0.9f);
+  band(groundFn, c);
+}
+
+void drawParticles(float dt) {
+  float t = nowS;
+  switch (weather) {
+    case W_RAIN:
+    case W_STORM: {
+      uint16_t c = c565({ 170, 200, 255 });
+      float fall = (weather == W_STORM) ? 520 : 400;
+      for (int i = 0; i < NPART; i++) {
+        Particle& p = parts[i];
+        p.y += fall * p.v * dt; p.x -= 70 * dt;
+        if (p.y > 215) { p.y = random(-30, 0); p.x = random(0, 270); }
+        canvas.drawLine((int)p.x, (int)p.y, (int)p.x + 2, (int)p.y - 7, c);
+      }
+      break;
+    }
+    case W_SNOW: {
+      for (int i = 0; i < NPART; i++) {
+        Particle& p = parts[i];
+        p.y += 38 * p.v * dt; p.x += sinf(t * 1.3f + i) * 14 * dt;
+        if (p.y > 215) { p.y = random(-20, 0); p.x = random(0, 240); }
+        canvas.fillCircle((int)p.x, (int)p.y, (i % 3 == 0) ? 2 : 1, TFT_WHITE);
+      }
+      break;
+    }
+    case W_WIND: {
+      uint16_t c = c565({ 235, 240, 245 });
+      for (int i = 0; i < 14; i++) {
+        Particle& p = parts[i];
+        p.x += 240 * p.v * dt;
+        if (p.x > 260) { p.x = random(-60, -10); p.y = random(30, 200); }
+        canvas.drawFastHLine((int)p.x, (int)(p.y + sinf(t * 3 + i) * 3), 16, c);
+      }
+      break;
+    }
+    case W_DUST: {
+      uint16_t c = c565(lit({ 232, 196, 140 }, fmaxf(dayAmt, 0.4f)));
+      for (int i = 0; i < NPART; i++) {
+        Particle& p = parts[i];
+        p.x += 150 * p.v * dt; p.y += sinf(t * 2 + i) * 10 * dt;
+        if (p.x > 250) { p.x = random(-30, 0); p.y = random(40, 210); }
+        canvas.fillRect((int)p.x, (int)p.y, (i % 4 == 0) ? 3 : 2, 2, c);
+      }
+      break;
+    }
+    case W_FOG: {
+      // Soft drifting fog banks, see-through, thick in the middle and thin at the edges.
+      // (v0.3 used a dot pattern here; on this screen the picture is stretched, which would turn dots into stripes.)
+      Col fc = lit({ 214, 218, 224 }, fmaxf(dayAmt, 0.3f));
+      int fr = (int)fc.r, fg = (int)fc.g, fb = (int)fc.b;
+      for (int i = 0; i < 6; i++) {
+        int rx = 52 + (i * 13) % 26;
+        int ry = 14 + (i * 7) % 10;
+        float speed = 5.0f + (i % 3) * 3.0f;
+        int bx = (int)fmodf(i * 67.0f + t * speed, 360.0f) - 60;
+        int by = 122 + (i * 29) % 78 + (int)(sinf(t * 0.5f + i) * 3);
+        for (int dy = -ry; dy <= ry; dy++) {
+          int py = by + dy;
+          if (py < 0 || py >= WORLD) continue;
+          float fy = (float)dy / ry;
+          for (int dx = -rx; dx <= rx; dx++) {
+            int px = bx + dx;
+            if (px < 0 || px >= WORLD) continue;
+            float fxn = (float)dx / rx;
+            float a = (1.0f - (fxn * fxn + fy * fy)) * 0.62f;
+            if (a <= 0) continue;
+            blendPx(px, py, fr, fg, fb, (int)(a * 255));
+          }
+        }
+      }
+      break;
+    }
+    case W_HOT: {
+      uint16_t c = c565({ 255, 236, 190 });
+      for (int row = 0; row < 3; row++) {
+        int y0 = 150 + row * 7;
+        for (int x = 24; x < 216; x += 2)
+          canvas.drawPixel(x, y0 + (int)(sinf(x * 0.15f + t * 4.0f + row) * 2), c);
+      }
+      break;
+    }
+    default: break;
+  }
+}
+
+// ---------- Sound (off until switched on in the menu) ----------
+void beep(uint16_t hz, uint16_t ms) {
+  if (!soundOn || !spkOK || !noteQ) return;
+  Note n = { hz, ms };
+  if (xQueueSend(noteQ, &n, 0) == pdTRUE) {
+    unsigned long base = millis();
+    if (soundBusyUntil > base) base = soundBusyUntil;
+    soundBusyUntil = base + ms + 150;       // the mic ignores our own noises
+  }
+}
+void sfxBoop()   { beep(880, 45); beep(1320, 70); }
+void sfxPurr()   { beep(660, 40); beep(784, 40); beep(660, 40); beep(784, 60); }
+void sfxMunch()  { for (int i = 0; i < 4; i++) { beep(240, 45); beep(0, 90); } }
+void sfxJingle() { beep(523, 90); beep(659, 90); beep(784, 90); beep(1047, 180); }
+void sfxJump()   { beep(620, 35); beep(830, 45); }
+void sfxPoint()  { beep(1175, 50); }
+void sfxHit()    { beep(196, 90); beep(147, 160); }
+void sfxYawn()   { beep(620, 90); beep(520, 90); beep(415, 140); }
+void sfxGrump()  { beep(196, 120); beep(165, 200); }
+void sfxDizzy()  { beep(988, 60); beep(784, 60); beep(587, 60); beep(440, 60); beep(330, 110); }
+void sfxCatch()  { beep(784, 50); beep(1047, 90); }
+
+// Runs on its own so a sound never makes the picture stutter
+void soundTask(void* arg) {
+  (void)arg;
+  static int16_t buf[512];                  // 256 stereo samples
+  float phase = 0;
+  for (;;) {
+    Note n;
+    if (xQueueReceive(noteQ, &n, portMAX_DELAY) != pdTRUE) continue;
+    int total = (int)n.ms * SPK_RATE / 1000, done = 0;
+    float step = 6.2832f * n.hz / SPK_RATE;
+    while (done < total) {
+      int cnt = total - done;
+      if (cnt > 256) cnt = 256;
+      for (int i = 0; i < cnt; i++) {
+        int k = done + i;
+        float env = 1.0f;                   // short fade in and out so notes do not click
+        if (k < 130) env = k / 130.0f;
+        if (total - k < 130) env = (total - k) / 130.0f;
+        int16_t s = n.hz ? (int16_t)(sinf(phase) * 7000.0f * env) : 0;
+        phase += step;
+        if (phase > 6.2832f) phase -= 6.2832f;
+        buf[i * 2] = s; buf[i * 2 + 1] = s;
+      }
+      spk.write((uint8_t*)buf, (size_t)cnt * 4);
+      done += cnt;
+    }
+    if (uxQueueMessagesWaiting(noteQ) == 0) {   // finish on silence
+      memset(buf, 0, sizeof(buf));
+      spk.write((uint8_t*)buf, sizeof(buf));
+      spk.write((uint8_t*)buf, sizeof(buf));
+    }
+  }
+}
+
+// ---------- Care: needs, XP, levels ----------
+void saveCare() {
+  prefs.putFloat("food", needFood);
+  prefs.putFloat("fun", needFun);
+  prefs.putFloat("love", needLove);
+  prefs.putFloat("xp", xpF);
+  prefs.putUChar("hat", hatSel);
+  prefs.putBool("sound", soundOn);
+  prefs.putUShort("best", bestScore);
+  if (timeOK) {
+    lastSeenEpoch = (uint32_t)time(nullptr);
+    prefs.putULong("seen", lastSeenEpoch);
+    if (!bornEpoch) bornEpoch = lastSeenEpoch;
+    prefs.putULong("born", bornEpoch);
+  }
+}
+
+int levelFor(float points) {
+  int lv = 1;
+  for (int i = 1; i < LEVEL_N; i++) if (points >= LEVEL_XP[i]) lv = i + 1;
+  return lv;
+}
+
+void addXp(float points) {
+  xpF += points;
+  int lv = levelFor(xpF);
+  if (lv > level) {
+    level = lv;
+    char msg[40];
+    if (level - 1 < HAT_COUNT) snprintf(msg, sizeof(msg), "Level %d! New hat", level);
+    else snprintf(msg, sizeof(msg), "Level %d!", level);
+    showLabelFor(msg, 3500);
+    confetti(pet.x, petTopY());
+    sfxJingle();
+    saveCare();
+  }
+}
+
+// Raise a need. XP comes from how much it actually went up, so topping off a full meter earns nothing.
+void gainNeed(float& need, float amount) {
+  float before = need;
+  need = fminf(100.0f, need + amount);
+  addXp((need - before) * 0.25f);
+}
+
+// The clock just got set: account for the time the toy was switched off.
+void applyTimeAway() {
+  if (offlineApplied || !timeOK) return;
+  offlineApplied = true;
+  uint32_t nowE = (uint32_t)time(nullptr);
+  if (!bornEpoch) { bornEpoch = nowE; prefs.putULong("born", bornEpoch); }
+  if (lastSeenEpoch && nowE > lastSeenEpoch) {
+    float days = (nowE - lastSeenEpoch) / 86400.0f;
+    if (days > 21) days = 21;
+    needFood = fmaxf(0.0f, needFood - FOOD_PER_DAY * days);
+    needFun  = fmaxf(0.0f, needFun - FUN_PER_DAY * days);
+    needLove = fmaxf(0.0f, needLove - LOVE_PER_DAY * days);
+    Serial.printf("Away for %.1f days. Food %.0f, Fun %.0f, Love %.0f\n", days, needFood, needFun, needLove);
+  }
+}
+
+// Every unit is a little different. Its chip ID decides how lively it is, the weather it loves, and its habit.
+void makePersonality() {
+  uint64_t id = ESP.getEfuseMac();
+  uint32_t h = (uint32_t)(id ^ (id >> 23)) * 2654435761u;
+  h ^= h >> 15;
+  pep = 0.85f + (h % 41) / 100.0f;                       // 0.85 mellow .. 1.25 peppy
+  const Weather favs[5] = { W_CLEAR, W_RAIN, W_SNOW, W_WIND, W_CLOUDY };
+  favWeather = favs[(h >> 8) % 5];
+  quirk = (h >> 16) % 3;
+}
+const char* pepWord() { return pep < 0.97f ? "Mellow" : (pep < 1.12f ? "Steady" : "Peppy"); }
+
+// ---------- Bedtime ----------
+bool isBedtime() { return dayHour >= BEDTIME_HOUR || dayHour < WAKE_HOUR; }
+void stayUp(unsigned long now) {                       // someone is here: stay up a while longer
+  unsigned long until = now + STAY_UP_MIN * 60000UL;
+  if (isBedtime() && until > awakeUntil) awakeUntil = until;
+}
+
+// ---------- Reactions ----------
+void startHop(float height) { if (hopT < 0 && !gameOn) { hopT = 0; hopHeight = height; } }
+
+void updateHop(float dt) {
+  if (hopT < 0) return;
+  hopT += dt / 0.36f;
+  if (hopT >= 1) { hopT = -1; petLift = 0; }
+  else petLift = hopHeight * 4 * hopT * (1 - hopT);
+}
+
+void doBoop(unsigned long now) {
+  if (petAsleep()) {                                  // poked awake: it stirs, then dozes off again
+    stayUp(now);
+    sfxYawn();
+    return;
+  }
+  if (now < grumpyUntil) {                            // still sulking
+    spawnFx(FX_PUFF, pet.x, petTopY(), 0, -18, 0.6f, { 70, 72, 90 });
+    return;
+  }
+  for (int i = 0; i < 4; i++) pokeAt[i] = pokeAt[i + 1];
+  pokeAt[4] = now;
+  if (pokeAt[0] && now - pokeAt[0] < 3200) {          // five pokes in about three seconds: grumpy
+    grumpyUntil = now + 12000;
+    pet.dir = -pet.dir;
+    for (int i = 0; i < 5; i++) pokeAt[i] = 0;
+    sfxGrump();
+    return;
+  }
+  startHop(9);
+  spawnFx(FX_HEART, pet.x, petTopY(), 0, -26, 0.9f, { 236, 64, 100 });
+  sfxBoop();
+  gainNeed(needFun, 1.5f);
+  gainNeed(needLove, 1.0f);
+}
+
+void doPet(unsigned long now) {                       // one stroke
+  if (now < grumpyUntil) { if (grumpyUntil > now + 1500) grumpyUntil = now + 1500; }   // petting calms it down
+  spawnFx(FX_HEART, pet.x + random(-8, 9), petTopY(), random(-8, 9), -30, 1.0f, { 236, 64, 100 });
+  if (millis() > soundBusyUntil) sfxPurr();
+  gainNeed(needLove, 3.0f);
+}
+
+void doShake(unsigned long now) {
+  if (gameOn) return;
+  stayUp(now);
+  dizzyUntil = now + 3200;
+  sfxDizzy();
+  shakeTimes[0] = shakeTimes[1]; shakeTimes[1] = shakeTimes[2]; shakeTimes[2] = now;
+  if (shakeTimes[0] && now - shakeTimes[0] < 25000) { grumpyUntil = now + 3200 + 12000; shakeTimes[0] = shakeTimes[1] = shakeTimes[2] = 0; }
+  else gainNeed(needFun, 1.0f);
+}
+
+// ---------- Toys: snack and ball ----------
+void dropTreat(bool bolt, unsigned long now) {
+  if (treat.on) return;
+  float side = random(2) ? 1.0f : -1.0f;
+  treat.on = true; treat.landed = false; treat.bolt = bolt;
+  treat.x = clampf(pet.x + side * random(22, 40), 44, 196);
+  treat.y = 24; treat.vy = 0; treat.at = now;
+}
+
+void throwBall(float x, float y, float vx, float vy, unsigned long now) {
+  ball.on = true;
+  ball.x = clampf(x, 40, 200);
+  ball.y = fminf(y, groundY(ball.x) - 6);
+  ball.vx = vx; ball.vy = vy; ball.at = now;
+}
+
+void updateToys(float dt, unsigned long now) {
+  if (treat.on) {
+    if (!treat.landed) {
+      treat.vy += 300 * dt; treat.y += treat.vy * dt;
+      float gy = groundY(treat.x) - 4;
+      if (treat.y >= gy) { treat.y = gy; treat.landed = true; }
+    }
+    if (now - treat.at > 25000) treat.on = false;      // nobody came for it
+  }
+  if (ball.on) {
+    ball.vy += 320 * dt;
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    if (ball.x < 36)  { ball.x = 36;  ball.vx = -ball.vx * 0.6f; }
+    if (ball.x > 204) { ball.x = 204; ball.vx = -ball.vx * 0.6f; }
+    float gy = groundY(ball.x) - 4;
+    if (ball.y > gy) {
+      ball.y = gy;
+      ball.vy = -ball.vy * 0.55f;
+      if (fabsf(ball.vy) < 28) ball.vy = 0;
+      ball.vx *= 0.82f;
+    }
+    if (ball.y >= gy - 0.5f) ball.vx *= (1.0f - fminf(1.0f, 1.4f * dt));   // rolling to a stop
+    if (now - ball.at > 14000) { ball.on = false; spawnFx(FX_PUFF, ball.x, ball.y, 0, -10, 0.5f, C_WHITE); }
+  }
+}
+
+void drawTreat() {
+  if (!treat.on) return;
+  if (treat.bolt) {                                    // a charging snack: a little lightning bolt
+    Col y = { 255, 222, 80 };
+    fTri(treat.x + 2, treat.y - 8, treat.x - 4, treat.y, treat.x + 1, treat.y, y);
+    fTri(treat.x - 1, treat.y - 1, treat.x + 4, treat.y - 1, treat.x - 2, treat.y + 6, y);
+  } else drawCookie(treat.x, treat.y, 4);
+}
+
+void drawBall() {
+  if (!ball.on) return;
+  fCirc(ball.x, ball.y, 4, gear({ 240, 70, 70 }));
+  float a = ball.x * 0.25f;
+  ln(ball.x - cosf(a) * 4, ball.y - sinf(a) * 4, ball.x + cosf(a) * 4, ball.y + sinf(a) * 4, gear(C_WHITE));
+}
+
+// ---------- The hop game: tap to jump over what rolls by ----------
+void startGame(unsigned long now) {
+  gameOn = true; gameScore = 0; gameLives = 3; gameSpeed = 80; jumpV = 0; petLift = 0; hopT = -1;
+  for (int i = 0; i < 3; i++) obst[i].on = false;
+  nextObstAt = now + 1500; gameOverAt = 0; hurtUntil = 0;
+  ui = UI_WORLD; ball.on = false; treat.on = false;
+  eatUntil = 0; dizzyUntil = 0; grumpyUntil = 0; gotoUntil = 0;
+  awakeUntil = now + 180000UL;
+  showLabelFor("Tap to hop!", 2000);
+}
+
+void endGame(unsigned long now) {
+  gameOn = false; petLift = 0; jumpV = 0;
+  awakeUntil = 0;
+  stayUp(now);
+  pet.mode = P_IDLE; pet.nextAt = now + 2000;
+  if (gameScore > bestScore) bestScore = (uint16_t)gameScore;
+  int funGain = 6 + gameScore * 2;
+  if (funGain > 30) funGain = 30;
+  gainNeed(needFun, (float)funGain);
+  int bonus = gameScore / 2;                           // a little XP for playing, capped per day
+  if (bonus > 8) bonus = 8;
+  if (gameXpToday + bonus > 16) bonus = 16 - gameXpToday;
+  if (bonus > 0) { gameXpToday += (uint8_t)bonus; addXp((float)bonus); }
+  saveCare();
+}
+
+void gameJump() {
+  if (gameOverAt || petLift > 0.5f) return;
+  jumpV = 165;
+  sfxJump();
+}
+
+void updateGame(float dt, unsigned long now) {
+  if (gameOverAt) { if (now > gameOverAt) endGame(now); return; }
+  pet.x += (72 - pet.x) * fminf(1.0f, dt * 6);
+  pet.dir = 1; pet.mode = P_WALK;
+  if (petLift > 0 || jumpV > 0) {
+    petLift += jumpV * dt; jumpV -= 520 * dt;
+    if (petLift <= 0) { petLift = 0; jumpV = 0; }
+  }
+  if (now > nextObstAt) {
+    for (int i = 0; i < 3; i++) {
+      if (obst[i].on) continue;
+      obst[i].on = true; obst[i].scored = false; obst[i].x = 262;
+      break;
+    }
+    nextObstAt = now + (unsigned long)(random(1200, 2100) * 80.0f / gameSpeed);
+  }
+  for (int i = 0; i < 3; i++) {
+    Obstacle& o = obst[i];
+    if (!o.on) continue;
+    o.x -= gameSpeed * dt;
+    if (o.x < -12) { o.on = false; continue; }
+    if (!o.scored && fabsf(o.x - pet.x) < 13 && petLift < 9) {          // bonk
+      o.on = false;
+      gameLives--;
+      hurtUntil = now + 500;
+      sfxHit();
+      burst(FX_STAR, pet.x + 8, petMidY(), 5, { 255, 226, 110 });
+      if (gameLives <= 0) {
+        gameOverAt = now + 2800;
+        int best = gameScore > bestScore ? gameScore : bestScore;
+        char msg[40];
+        snprintf(msg, sizeof(msg), "Score %d  Best %d", gameScore, best);
+        showLabelFor(msg, 2800);
+      }
+    } else if (!o.scored && o.x < pet.x - 12) {                        // cleared it
+      o.scored = true;
+      gameScore++;
+      if (gameSpeed < 170) gameSpeed += 4;
+      sfxPoint();
+    }
+  }
+}
+
+void drawObstacles() {
+  if (!gameOn) return;
+  Col body, mark;
+  switch (scene) {
+    case SC_NORTHWEST: body = { 132, 88, 54 };   mark = { 196, 150, 100 }; break;   // log
+    case SC_BEACH:     body = { 250, 250, 250 }; mark = { 240, 90, 90 };   break;   // beach ball
+    case SC_CITY:      body = { 50, 52, 62 };    mark = { 170, 174, 186 }; break;   // tire
+    default:           body = { 170, 126, 72 };  mark = { 110, 78, 44 };   break;   // tumbleweed
+  }
+  for (int i = 0; i < 3; i++) {
+    if (!obst[i].on) continue;
+    float x = obst[i].x, y = groundY(x) - 7, a = -x / 7.0f;
+    fCirc(x, y, 8, gear(C_INK));                          // dark rim so it stands out on any ground
+    fCirc(x, y, 7, gear(body));
+    for (int k = 0; k < 2; k++) {
+      float b = a + k * 1.5708f;
+      lnThick(x - cosf(b) * 6, y - sinf(b) * 6, x + cosf(b) * 6, y + sinf(b) * 6, gear(mark));
+    }
+    fCirc(x, y, 2, gear(mark));
+  }
+}
+
+void drawGameHud(unsigned long now) {
+  if (!gameOn) return;
+  char num[8];
+  snprintf(num, sizeof(num), "%d", gameScore);
+  canvas.setFont(&fonts::Font4);
+  canvas.setTextDatum(middle_center);
+  int w = canvas.textWidth(num) + 22;
+  if (w < 58) w = 58;
+  fRR(120 - w / 2, 78, w, 44, 12, { 16, 20, 40 });        // score plate, clear of the sun and moon
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(num, 120, 93);
+  for (int i = 0; i < 3; i++) {
+    Col c = i < gameLives ? Col{ 236, 64, 100 } : Col{ 90, 92, 110 };
+    drawHeart(106 + i * 14, 111, 3.5f, c);
+  }
+  if (now < hurtUntil) canvas.drawCircle(ri(pet.x), ri(petMidY()), 22, TFT_WHITE);
+}
+
+// ---------- Creature behavior ----------
+void updatePet(float dt, unsigned long now) {
+  bool night = isBedtime() && now > awakeUntil;      // asleep 10 pm to 6 am, unless someone is keeping it up
+  float speed = 24 * pep;
+  if (weather == W_HOT)   speed = 12;
+  if (weather == W_WIND)  speed = 16;
+  if (weather == W_STORM) speed = 42;
+  if (petKind == PK_SQUATCH) speed *= 0.75f;
+  if (mood <= M_GLUM) speed *= 0.7f;
+
+  bool busy = now < eatUntil || now < dizzyUntil;
+  bool sulking = now < grumpyUntil;
+  bool wantDance = (danceKey || now < danceUntil) && !sulking;
+  bool wantHome = night || weather == W_STORM;
+  bool moved = false;
+
+  // Something to run to: a snack, the ball, or a spot that was tapped
+  bool chase = false; float chaseX = 0;
+  if (!night && !busy && !sulking) {
+    if (treat.on && treat.landed) { chase = true; chaseX = treat.x; }
+    else if (ball.on)             { chase = true; chaseX = ball.x; }
+    else if (now < gotoUntil)     { chase = true; chaseX = gotoX; }
+  }
+
+  if (busy) {
+    pet.mode = now < eatUntil ? P_EAT : P_DIZZY;
+  } else if (chase) {
+    float d = chaseX - pet.x;
+    if (fabsf(d) > 3.5f) {
+      pet.mode = P_WALK; pet.dir = d > 0 ? 1 : -1;
+      pet.x += pet.dir * fmaxf(speed * 2.0f, 40.0f) * dt;
+      moved = true;
+    } else if (treat.on && treat.landed) {             // got the snack
+      treat.on = false;
+      eatUntil = now + 2400;
+      sfxMunch();
+      gainNeed(needFood, treat.bolt ? 10.0f : 12.0f);
+    } else if (ball.on) {
+      pet.mode = P_IDLE;
+      if (ball.y > groundY(ball.x) - 16) {             // caught the ball
+        ball.on = false;
+        startHop(12);
+        burst(FX_STAR, pet.x, petMidY() - 6, 6, { 255, 226, 110 });
+        sfxCatch();
+        gainNeed(needFun, 5.0f);
+      }
+    } else {                                           // reached the tapped spot
+      gotoUntil = 0;
+      pet.mode = P_IDLE; pet.nextAt = now + 2500;
+    }
+  } else if (wantDance && !night) {
+    pet.mode = P_DANCE;
+  } else if (wantHome) {
+    if (fabsf(pet.x - homeX()) > 2.0f) { pet.mode = P_WALK; pet.tx = homeX(); }
+    else pet.mode = night ? P_SLEEP : P_HIDE;
+  } else {
+    if (pet.mode != P_IDLE && pet.mode != P_WALK) { pet.mode = P_IDLE; pet.nextAt = now + 800; }
+    if (pet.mode == P_IDLE && now > pet.nextAt && !sulking) {
+      int roamChance = mood <= M_GLUM ? 45 : 70;       // mopes around less when glum
+      if (random(100) < roamChance) { pet.mode = P_WALK; pet.tx = random((long)roamMin(), (long)roamMax() + 1); }
+      else pet.nextAt = now + (unsigned long)(random(1000, 4000) / pep);
+    }
+  }
+
+  if (pet.mode == P_WALK && !moved) {
+    float d = pet.tx - pet.x;
+    if (fabsf(d) < 1.5f) { pet.mode = P_IDLE; pet.nextAt = now + (unsigned long)(random(1500, 5000) / pep); }
+    else { pet.dir = d > 0 ? 1 : -1; pet.x += pet.dir * speed * dt; }
+  }
+  pet.x = clampf(pet.x, 38, 202);
+
+  if (now > nextBlinkAt) { blinkUntil = now + 140; nextBlinkAt = now + random(2000, 6000); }
+}
+
+// ---------- Care loop: needs drain, mood, thought bubbles, habits ----------
+void careTick(float dt, unsigned long now) {
+  static float drainS = 0;
+  drainS += dt;
+  if (drainS >= 60) {                                  // drain in one-minute steps
+    float k = drainS / 86400.0f;
+    drainS = 0;
+    needFood = fmaxf(0.0f, needFood - FOOD_PER_DAY * k);
+    needFun  = fmaxf(0.0f, needFun - FUN_PER_DAY * k);
+    needLove = fmaxf(0.0f, needLove - LOVE_PER_DAY * k);
+  }
+  if (pet.mode == P_DANCE) gainNeed(needFun, 0.6f * dt);                 // dancing to music is fun
+  if (micLevel > 0.30f && micLevel < MIC_DANCE_LEVEL && millis() > soundBusyUntil)
+    needLove = fminf(100.0f, needLove + 0.01f * dt);                     // it likes hearing people nearby
+
+  // Charging feeds it
+  if (charging && needFood < 99.0f && now > nextChargeSnackAt) {
+    nextChargeSnackAt = now + 30000;
+    if (!petAsleep() && ui == UI_WORLD && !gameOn) dropTreat(true, now);
+    else gainNeed(needFood, 10.0f);
+  }
+
+  // Mood: the average of the three needs, pulled down by the worst one
+  float lowest = fminf(needFood, fminf(needFun, needLove));
+  float m = 0.5f * (needFood + needFun + needLove) / 3.0f + 0.5f * lowest;
+  if (weather == favWeather) m += 4;
+  mood = m >= 88 ? M_HAPPY : (m >= NEED_SAD ? M_OKAY : (m >= 40 ? M_GLUM : M_SAD));
+
+  bool freeNow = ui == UI_WORLD && !gameOn && now > eatUntil && now > dizzyUntil && now > grumpyUntil;
+  bool idle = freeNow && (pet.mode == P_IDLE || pet.mode == P_WALK) && !ball.on && !treat.on;
+
+  // Thought bubbles: what it wants. Dreams while asleep.
+  if (freeNow && now > nextBubbleAt && now > bubbleUntil) {
+    if (petAsleep()) {
+      const Icon dreams[3] = { IC_FOOD, IC_FUN, IC_LOVE };
+      bubbleIcon = dreams[random(3)];
+      bubbleUntil = now + 4000;
+      nextBubbleAt = now + random(20000, 45000);
+    } else {
+      Icon want = IC_NONE;
+      if (batPresent && batPct < 15 && !charging) want = IC_BATTERY;
+      else if (lowest < NEED_ASK) {
+        want = (lowest == needFood) ? IC_FOOD : ((lowest == needFun) ? IC_FUN : IC_LOVE);
+        if (mood <= M_GLUM && random(3) == 0) want = IC_SIGH;
+      }
+      if (want != IC_NONE) { bubbleIcon = want; bubbleUntil = now + 4500; }
+      nextBubbleAt = now + (lowest < 40 ? random(20000, 35000) : (lowest < NEED_SAD ? random(35000, 60000) : random(60000, 110000)));
+    }
+  }
+
+  // Happy moments, and the one habit this unit has
+  if (idle && now > nextJoyAt) {
+    nextJoyAt = now + random(25000, 60000);
+    if (mood == M_HAPPY || weather == favWeather) {
+      startHop(7);
+      spawnFx(weather == favWeather ? FX_HEART : FX_STAR, pet.x, petTopY(), 0, -24, 0.9f,
+              weather == favWeather ? Col{ 236, 64, 100 } : Col{ 255, 226, 110 });
+    }
+  }
+  if (idle && now > nextQuirkAt && mood >= M_OKAY) {
+    nextQuirkAt = now + (unsigned long)(random(40000, 90000) / pep);
+    quirkUntil = now + 1100;
+    if (quirk == 0) startHop(8);
+    else if (quirk == 2) pet.dir = -pet.dir;
+  }
+
+  // New day: the game XP allowance resets
+  int mon, mday, yday, hour;
+  if (localDate(mon, mday, yday, hour) && yday != lastDayOfYear) { lastDayOfYear = yday; gameXpToday = 0; }
+
+  if (now > nextSaveAt) { nextSaveAt = now + 15UL * 60UL * 1000UL; saveCare(); }
+}
+
+// ---------- Info lines ----------
+void showInfo() {
+  if (demoMode || !timeOK) { showLabel("demo mode"); return; }
+  time_t local = time(nullptr) + utcOffset;
+  int h = (local % 86400L) / 3600, m = (local % 3600L) / 60;
+  int h12 = ((h + 11) % 12) + 1;
+  if (haveWx) snprintf(infoText, sizeof(infoText), "%d:%02d %s  %d F", h12, m, h < 12 ? "AM" : "PM", (int)lroundf(tempF));
+  else        snprintf(infoText, sizeof(infoText), "%d:%02d %s", h12, m, h < 12 ? "AM" : "PM");
+  showLabel(infoText);
+}
+
+int daysTogether() {
+  if (!timeOK || !bornEpoch) return 0;
+  uint32_t nowE = (uint32_t)time(nullptr);
+  return nowE > bornEpoch ? (int)((nowE - bornEpoch) / 86400UL) + 1 : 1;
+}
+
+// Second tap on the sky: Christmas countdown in December, otherwise how long it has been yours
+void showExtra() {
+  int mon, mday, yday, hour;
+  if (!localDate(mon, mday, yday, hour)) { showInfo(); return; }
+  if (mon == 12 && mday < 25) snprintf(infoText, sizeof(infoText), "%d day%s to Christmas", 25 - mday, (25 - mday) == 1 ? "" : "s");
+  else if (mon == 12 && mday == 25) snprintf(infoText, sizeof(infoText), "Merry Christmas!");
+  else snprintf(infoText, sizeof(infoText), "Day %d together", daysTogether());
+  showLabelFor(infoText, 2800);
+}
+
+// First touch of the day gets a hello
+bool greet() {
+  int mon, mday, yday, hour;
+  if (!localDate(mon, mday, yday, hour) || yday == greetedDay) return false;
+  greetedDay = yday;
+  const char* hello = hour < 5 ? "Hi" : (hour < 12 ? "Good morning" : (hour < 18 ? "Hi" : "Good evening"));
+  bool theDay = false;
+  switch (holidayHat(&theDay)) {                    // on the holiday itself, say so
+    case HAT_NEWYEAR:  if (theDay) hello = "Happy New Year"; break;
+    case HAT_HEARTS:   if (theDay) hello = "Happy Valentine's"; break;
+    case HAT_SHAMROCK: if (theDay) hello = "Happy St. Pat's"; break;
+    case HAT_BUNNY:    if (theDay) hello = "Happy Easter"; break;
+    case HAT_USA:      if (theDay) hello = "Happy 4th"; break;
+    case HAT_WITCH:    if (theDay) hello = "Happy Halloween"; break;
+    case HAT_PILGRIM:  if (theDay) hello = "Happy Thanksgiving"; break;
+    case HAT_SANTA:    if (theDay) hello = "Merry Christmas"; break;
+    default: break;
+  }
+  if (ownerName.length()) snprintf(infoText, sizeof(infoText), "%s, %s!", hello, ownerName.c_str());
+  else snprintf(infoText, sizeof(infoText), "%s!", hello);
+  showLabelFor(infoText, 3000);
+  return true;
+}
+
+// ---------- Menu and status card ----------
+void textAt(const char* s, int x, int y, Col c) {
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(c565(c));
+  canvas.drawString(s, x, y);
+}
+
+// Menu labels are big and bold so they read at arm's length. Page 1: Snack, Play, More, Close.
+// Page 2: Character, Sound, Back, Setup.
+void menuLabel(int slot, char* out, size_t n) {
+  if (menuPage == 0) {
+    const char* names[4] = { "Snack", "Play", "More", "Close" };
+    snprintf(out, n, "%s", names[slot]);
+  } else if (slot == 0) snprintf(out, n, "Character");
+  else if (slot == 1) snprintf(out, n, "Sound: %s", soundOn ? "on" : "off");
+  else snprintf(out, n, "%s", slot == 2 ? "Back" : "Setup");
+}
+
+void drawMenu() {
+  dimWorld(175);
+  char label[24];
+  for (int i = 0; i < 4; i++) {
+    const Btn& b = MENU_BTN[i];
+    bool quiet = (menuPage == 0 && i == 3) || (menuPage == 1 && i == 2);   // Close and Back are the gray ones
+    fRR(b.x, b.y, b.w, b.h, 12, quiet ? Col{ 96, 100, 122 } : Col{ 250, 246, 236 });
+    menuLabel(i, label, sizeof(label));
+    canvas.setFont(&fonts::FreeSansBold12pt7b);
+    if (canvas.textWidth(label) > b.w - 8) canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt(label, b.x + b.w / 2, b.y + b.h / 2, quiet ? C_WHITE : C_INK);
+  }
+  for (int i = 0; i < 2; i++) fCirc(113 + i * 14, 192, 3, i == menuPage ? C_WHITE : Col{ 110, 114, 136 });   // page dots
+}
+
+void menuTap(float x, float y, unsigned long now) {
+  int hit = -1;
+  for (int i = 0; i < 4; i++) {
+    const Btn& b = MENU_BTN[i];
+    if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) hit = i;
+  }
+  uiUntil = now + 12000;
+  if (hit < 0) return;
+  if (menuPage == 0) {
+    switch (hit) {
+      case 0:
+        ui = UI_WORLD;
+        if (needFood > 96) showLabel("Not hungry");
+        else dropTreat(false, now);
+        break;
+      case 1: startGame(now); break;
+      case 2: menuPage = 1; break;
+      default: ui = UI_WORLD; break;
+    }
+  } else {
+    switch (hit) {
+      case 0: ui = UI_LOOK; uiUntil = now + 60000; break;               // the Character screen
+      case 1:
+        soundOn = !soundOn;
+        prefs.putBool("sound", soundOn);
+        if (soundOn) sfxJingle();
+        break;
+      case 2: menuPage = 0; break;
+      default: ui = UI_WORLD; wantPortal = true; break;
+    }
+  }
+}
+
+// ---------- Character screen: pick the creature, its colors, and its hat, with a live preview ----------
+int lookRowY(int row) { return 118 + row * 28; }
+
+void drawLook() {
+  canvas.fillScreen(c565({ 30, 34, 60 }));            // plain backdrop so the colors read true
+  fEll(120, 99, 48, 7, { 48, 54, 92 });               // a little stage
+  float keepDay = dayAmt; Weather keepWx = weather;   // show it in plain daylight whatever the weather
+  dayAmt = 1; weather = W_CLEAR;
+  Pose P;
+  P.cx = 120; P.gy = 98; P.d = 1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = sinf(nowS * 2) * 1.2f; P.f1 = 0; P.f2 = 0;
+  P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
+  scaleOn(120, 98, 1.7f);
+  Anchor A = drawCreature(P);
+  drawHat(A, 1, hatNow());
+  scaleOff();
+  dayAmt = keepDay; weather = keepWx;
+
+  for (int row = 0; row < 3; row++) {
+    int y = lookRowY(row);
+    bool locked = (row == 2 && level < 2);
+    const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (locked ? "Hats: level 2" : HAT_LABEL[hatSel]));
+    fRR(45, y - 12, 150, 24, 9, locked ? Col{ 150, 152, 170 } : Col{ 250, 246, 236 });
+    if (!locked) {
+      fTri(53, y, 62, y - 6, 62, y + 6, C_INK);        // arrows
+      fTri(187, y, 178, y - 6, 178, y + 6, C_INK);
+    }
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt(label, 120, y, C_INK);
+  }
+  fRR(84, 192, 72, 22, 9, { 96, 196, 120 });
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  textAt("OK", 120, 203, C_INK);
+}
+
+void lookTap(float x, float y, unsigned long now) {
+  uiUntil = now + 60000;
+  if (y >= 188 && x >= 78 && x <= 162) { ui = UI_WORLD; return; }       // OK
+  if (x < 40 || x > 200) return;
+  int step = x < 120 ? -1 : 1;
+  for (int row = 0; row < 3; row++) {
+    if (fabsf(y - lookRowY(row)) > 13) continue;
+    if (row == 0) { petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
+    else if (row == 1) { petPal = (uint8_t)((petPal + step + PAL_COUNT) % PAL_COUNT); prefs.putUChar("pal", petPal); }
+    else if (level >= 2) {
+      int unlocked = level < HAT_COUNT ? level : HAT_COUNT;              // level 2 = first hat
+      hatSel = (uint8_t)((hatSel + step + unlocked) % unlocked);
+      prefs.putUChar("hat", hatSel);
+    } else showLabel("Hats at level 2");
+  }
+}
+
+void drawBar(int y, Icon ic, float value) {
+  drawIcon(ic, 62, y);
+  fRR(76, y - 6, 104, 12, 6, { 214, 208, 196 });
+  Col c = value >= NEED_ASK ? Col{ 96, 196, 120 } : (value >= 40 ? Col{ 244, 190, 70 } : Col{ 232, 84, 84 });
+  float w = 104 * clamp01(value / 100.0f);
+  if (w >= 3) fRR(76, y - 6, w, 12, 6, c);
+}
+
+void batteryText(char* out, size_t n);        // defined further down, with the battery code
+void savePowerNote();
+
+// One line of the status card: normal size if it fits, small if it is long
+void cardLine(const char* text, int y, Col c) {
+  canvas.setFont(&fonts::Font2);
+  if (canvas.textWidth(text) > 138) canvas.setFont(&fonts::Font0);
+  textAt(text, 120, y, c);
+}
+
+void drawStatus() {
+  dimWorld(175);
+  fRR(42, 40, 156, 160, 18, { 250, 246, 236 });
+  char line[40];
+  if (ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
+  else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  if (canvas.textWidth(line) > 142) canvas.setFont(&fonts::Font2);
+  textAt(line, 120, 56, C_INK);
+  drawBar(78, IC_FOOD, needFood);
+  drawBar(96, IC_FUN, needFun);
+  drawBar(114, IC_LOVE, needLove);
+  int next = level < LEVEL_N ? LEVEL_XP[level] : 0;
+  if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
+  else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
+  cardLine(line, 135, C_INK);
+  snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWeather == W_CLEAR ? "sun" : (favWeather == W_CLOUDY ? "clouds" : WX_NAME[favWeather]));
+  cardLine(line, 152, C_INK);
+  char batt[20];
+  batteryText(batt, sizeof(batt));
+  int days = daysTogether();
+  if (days) snprintf(line, sizeof(line), "Day %d   %s", days, batt);
+  else snprintf(line, sizeof(line), "%s", batt);
+  cardLine(line, 169, C_INK);
+  // Small print: how long it has been running on the battery, or how long the last stretch lasted
+  line[0] = 0;
+  if (batPresent && !charging && runMin >= 1) snprintf(line, sizeof(line), "On battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
+  else if (charging && runMin >= 5) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
+  else if (lastRunMin) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", lastRunMin / 60, lastRunMin % 60);
+  else if (bestScore) snprintf(line, sizeof(line), "Best hop score %d", bestScore);
+  if (line[0]) { canvas.setFont(&fonts::Font0); textAt(line, 120, 186, { 120, 116, 130 }); }
+}
+
+// ---------- Touch gestures ----------
+void onTap(float x, float y, unsigned long now) {
+  if (ui == UI_MENU) { menuTap(x, y, now); return; }
+  if (ui == UI_STATUS) { ui = UI_WORLD; return; }
+  if (ui == UI_LOOK) { lookTap(x, y, now); return; }
+  if (gameOn) return;                                                  // the jump already happened on touch-down
+  if (nearPet(x, y, 40)) { doBoop(now); return; }
+  if (greet()) return;
+  if (y > groundY(x) - 14 && !petAsleep()) {                           // tapped the ground: come here
+    gotoX = clampf(x, 36, 204);
+    gotoUntil = now + 7000;
+    spawnFx(FX_PUFF, gotoX, groundY(gotoX) - 2, 0, -6, 0.5f, C_WHITE);
+    return;
+  }
+  if (now - lastInfoTapAt < 3500) showExtra(); else showInfo();        // tapped the sky
+  lastInfoTapAt = now;
+}
+
+void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
+  if (gameOn) return;
+  if (fabsf(dx) > fabsf(dy)) {                                         // sideways: throw the ball
+    if (ui == UI_MENU) { menuPage = 1 - menuPage; uiUntil = now + 12000; return; }   // in the menu: turn the page
+    if (ui != UI_WORLD || petAsleep()) return;
+    float secs = fmaxf(held / 1000.0f, 0.08f);
+    throwBall(tp.x0, tp.y0, clampf(dx / secs * 0.55f, -190, 190), clampf(dy / secs * 0.55f, -170, 60), now);
+  } else if (dy < 0) {                                                 // up: status card
+    if (ui == UI_WORLD) { ui = UI_STATUS; uiUntil = now + 9000; }
+  } else {                                                             // down: close, or show the time
+    if (ui != UI_WORLD) ui = UI_WORLD; else showInfo();
+  }
+}
+
+void onLongPress(unsigned long now) {
+  if (gameOn) { endGame(now); return; }
+  ui = (ui == UI_MENU) ? UI_WORLD : UI_MENU;
+  menuPage = 0;
+  uiUntil = now + 12000;
+}
+
+// ---------- Board plumbing: I2C, I/O expander, touch chip, motion sensor ----------
+bool i2cRead(uint8_t addr, uint8_t reg, uint8_t* buf, int n) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(true) != 0) return false;
+  Wire.requestFrom((uint8_t)addr, (size_t)n);
+  int i = 0;
+  while (Wire.available() && i < n) buf[i++] = (uint8_t)Wire.read();
+  return i == n;
+}
+bool i2cWrite(uint8_t addr, uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission(true) == 0;
+}
+void exioSet(uint8_t bit, bool high) {
+  if (high) exioOut |= (uint8_t)(1 << bit); else exioOut &= (uint8_t)~(1 << bit);
+  i2cWrite(EXIO_ADDR, 0x01, exioOut);
+}
+
+// The touch part of the SPD2010 chip uses two-byte register addresses
+bool tpRead(uint16_t reg, uint8_t* buf, int n) {
+  Wire.beginTransmission(TOUCH_ADDR);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)reg);
+  if (Wire.endTransmission(true) != 0) return false;
+  Wire.requestFrom((uint8_t)TOUCH_ADDR, (size_t)n);
+  int i = 0;
+  while (Wire.available() && i < n) buf[i++] = (uint8_t)Wire.read();
+  return i == n;
+}
+void tpCmd(uint16_t reg, uint8_t a, uint8_t b) {
+  Wire.beginTransmission(TOUCH_ADDR);
+  Wire.write((uint8_t)(reg >> 8));
+  Wire.write((uint8_t)reg);
+  Wire.write(a);
+  Wire.write(b);
+  Wire.endTransmission(true);
+  delayMicroseconds(200);
+}
+void tpClearInt() { tpCmd(0x0200, 0x01, 0x00); }
+
+// Ask the touch chip what is happening. Returns 1 = finger at x,y   -1 = finger lifted at x,y   0 = nothing new.
+// This follows the sequence in Waveshare's demo code for this board.
+int touchPoll(int& x, int& y) {
+  uint8_t s[4];
+  if (!tpRead(0x2000, s, 4)) return 0;
+  bool ptExist = s[0] & 0x01, gesture = s[0] & 0x02, aux = s[0] & 0x08;
+  bool inBios = s[1] & 0x40, inCpu = s[1] & 0x20, cpuRun = s[1] & 0x08;
+  int len = (s[3] << 8) | s[2];
+  int result = 0;
+  if (inBios) {                         // still starting up: tell it to run
+    tpClearInt();
+    tpCmd(0x0400, 0x01, 0x00);
+  } else if (inCpu) {                   // running: switch it to reporting touches
+    tpCmd(0x5000, 0x00, 0x00);
+    tpCmd(0x4600, 0x00, 0x00);
+    tpClearInt();
+  } else if (cpuRun && len == 0) {
+    tpClearInt();
+  } else if (ptExist || gesture) {
+    uint8_t d[64];
+    if (len > 64) len = 64;
+    if (len >= 10 && tpRead(0x0003, d, len) && d[4] <= 0x0A && ptExist) {
+      x = ((d[7] & 0xF0) << 4) | d[5];
+      y = ((d[7] & 0x0F) << 8) | d[6];
+      result = d[8] ? 1 : -1;           // d[8] is the pressure; zero means the finger left
+    }
+    for (int tries = 0; tries < 4; tries++) {   // finish the conversation so it can report again
+      uint8_t h[8];
+      if (!tpRead(0xFC02, h, 8)) break;
+      int nextLen = h[2] | (h[3] << 8);
+      if (h[5] == 0x82) { tpClearInt(); break; }
+      if (h[5] == 0x00 && nextLen > 0) { uint8_t rest[32]; tpRead(0x0003, rest, nextLen > 32 ? 32 : nextLen); }
+      else break;
+    }
+  } else if (cpuRun && aux) {
+    tpClearInt();
+  }
+  return result;
+}
+
+void updateTouch(unsigned long now) {
+  if (!touchOK) return;
+  int sx = 0, sy = 0;
+  int r = touchPoll(sx, sy);
+  float wx = 0, wy = 0;
+  if (r != 0) {
+    sx = constrain(sx, 0, OUT_PX - 1); sy = constrain(sy, 0, OUT_PX - 1);
+    if (TOUCH_FLIP_X) sx = OUT_PX - 1 - sx;
+    if (TOUCH_FLIP_Y) sy = OUT_PX - 1 - sy;
+    wx = mapXY[sx]; wy = mapXY[sy];                   // screen pixel -> world position
+  }
+  if (r == 1) {
+    tp.lastSeen = now; lastTouchAt = now;
+    if (!tp.down) {
+      tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
+      tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
+      tp.onPet = nearPet(wx, wy, 40);
+      bool wasAsleep = petAsleep();
+      stayUp(now);
+      if (wasAsleep && isBedtime()) sfxYawn();
+      if (gameOn) gameJump();                         // in the game, jump the moment the finger lands
+    } else {
+      tp.path += hypotf(wx - tp.x, wy - tp.y);
+    }
+    tp.x = wx; tp.y = wy;
+    // Rubbing back and forth on the creature = petting
+    if (ui == UI_WORLD && !gameOn && tp.onPet && tp.path > 18 && nearPet(wx, wy, 60) && now - tp.lastStroke > 320) {
+      tp.lastStroke = now; tp.stroked = true; tp.path = 6;
+      doPet(now);
+    }
+    if (!tp.longFired && !tp.stroked && now - tp.t0 > 900 && hypotf(wx - tp.x0, wy - tp.y0) < 12) {
+      tp.longFired = true;
+      onLongPress(now);
+    }
+  } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
+    lastTouchAt = now;
+    stayUp(now);
+    if (gameOn) gameJump(); else onTap(wx, wy, now);
+    return;
+  }
+  if (tp.down && (r == -1 || now - tp.lastSeen > 150)) {   // finger is up: decide what it was
+    tp.down = false;
+    if (tp.longFired || tp.stroked) return;
+    float dx = tp.x - tp.x0, dy = tp.y - tp.y0, dist = hypotf(dx, dy);
+    unsigned long held = tp.lastSeen - tp.t0;
+    if (dist < 14 && held < 600) onTap(tp.x0, tp.y0, now);
+    else if (dist >= 38 && held < 900) onSwipe(dx, dy, held, now);
+  }
+}
+
+bool imuBegin() {
+  uint8_t id = 0;
+  if (!i2cRead(IMU_ADDR, 0x00, &id, 1) || id != 0x05) return false;    // QMI8658 answers 0x05
+  i2cWrite(IMU_ADDR, 0x02, 0x40);       // CTRL1: address auto-increment
+  i2cWrite(IMU_ADDR, 0x03, 0x16);       // CTRL2: accelerometer, +-4 g, about 120 readings a second
+  i2cWrite(IMU_ADDR, 0x08, 0x03);       // CTRL7: accelerometer and gyro on
+  return true;
+}
+
+// A shake = three hard jolts inside a second
+void updateMotion(unsigned long now) {
+  if (!imuOK) return;
+  uint8_t b[6];
+  if (!i2cRead(IMU_ADDR, 0x35, b, 6)) return;
+  float ax = (int16_t)(b[0] | (b[1] << 8)), ay = (int16_t)(b[2] | (b[3] << 8)), az = (int16_t)(b[4] | (b[5] << 8));
+  float g = sqrtf(ax * ax + ay * ay + az * az) / 8192.0f;              // 1.0 when sitting still
+  if (fabsf(g - 1.0f) > 0.85f && now - joltAt[2] > 60) {
+    joltAt[0] = joltAt[1]; joltAt[1] = joltAt[2]; joltAt[2] = now;
+    if (joltAt[0] && now - joltAt[0] < 1000 && now - lastShakeAt > 2500) { lastShakeAt = now; doShake(now); }
+  }
+}
+
+// ---------- Power: battery, backlight, PWR button ----------
+void powerOff(const char* why) {
+  Serial.printf("Powering off: %s\n", why);
+  saveCare();
+  savePowerNote();
+  ledcWrite(PIN_BL, 0);
+  unsigned long start = millis();
+  while (digitalRead(PIN_PWR_KEY) == LOW && millis() - start < 6000) delay(20);   // wait for the button to be let go
+  digitalWrite(PIN_PWR_HOLD, LOW);      // on battery this cuts the power right here
+  delay(400);
+  // Still running, so we are on USB. Sleep until the PWR button is pressed.
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)PIN_PWR_KEY, 0);
+  esp_deep_sleep_start();
+}
+
+// How full a LiPo is at a given resting voltage. There is no gauge chip on this board, so voltage is all we have:
+// good to about 10 points on the battery, and meaningless while charging (the charger props the voltage up).
+int lipoPercent(float v) {
+  const float volts[12] = { 3.30f, 3.50f, 3.60f, 3.67f, 3.71f, 3.75f, 3.79f, 3.84f, 3.90f, 3.97f, 4.05f, 4.15f };
+  const float pct[12]   = { 0,     5,     10,    20,    30,    40,    50,    60,    70,    80,    90,    100 };
+  if (v <= volts[0]) return 0;
+  for (int i = 1; i < 12; i++) {
+    if (v <= volts[i]) return (int)(pct[i - 1] + (pct[i] - pct[i - 1]) * (v - volts[i - 1]) / (volts[i] - volts[i - 1]));
+  }
+  return 100;
+}
+
+// What the status card says about power
+void batteryText(char* out, size_t n) {
+  if (!batPresent) snprintf(out, n, "USB power");
+  else if (charging) snprintf(out, n, "%s", (fullSince && millis() - fullSince > 20UL * 60000UL) ? "Charged" : "Charging");
+  else if (millis() < batSettleUntil) snprintf(out, n, "Battery ...");            // just unplugged: let the reading settle
+  else if (batPct <= 5) snprintf(out, n, "Battery empty");
+  else snprintf(out, n, "Battery %d%%", ((batPct + 5) / 10) * 10);                // nearest 10: finer would be false precision
+}
+
+// Is a computer on the USB port? Certain when true. A plain wall charger does not show up here.
+bool usbHostSeen() {
+#ifdef SIM_USB_HOST
+  return simUsbHost;
+#elif defined(ARDUINO_USB_MODE) && defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
+  return HWCDC::isPlugged();
+#else
+  return false;
+#endif
+}
+
+// Remember the reading and the state, so the next start-up can tell whether it is plugged in
+void savePowerNote() {
+  prefs.putFloat("runMin", runMin);
+  prefs.putFloat("lastV", lastBatV);
+  prefs.putBool("plugged", charging);
+}
+
+void setCharging(bool on, unsigned long now) {
+  if (on == charging) return;
+  charging = on;
+  prefs.putBool("plugged", on);
+  stateSince = now;
+  for (int i = 0; i < 4; i++) vbatHist[i] = vbat;      // judge the trend from this moment, not from before the change
+  if (on) { chargeStartedAt = now; fullSince = 0; }
+  else batSettleUntil = now + 60000;                    // unplugged: wait a minute before trusting the percent
+}
+
+void updatePower(unsigned long now) {
+  // Battery voltage every 2 seconds
+  if (now > nextBatAt) {
+    float dtMin = (nextBatAt == 0) ? 0 : (now - (nextBatAt - 2000)) / 60000.0f;
+    nextBatAt = now + 2000;
+    uint32_t mv = 0;
+    for (int i = 0; i < 4; i++) mv += analogReadMilliVolts(PIN_BAT);
+    float v = (mv / 4.0f) * 3.0f / 1000.0f / 0.990476f;
+    batPresent = v > 2.5f;
+    bool first = lastBatV < 0.1f;
+    float jump = first ? 0 : v - lastBatV;
+    lastBatV = v;
+    if (first || fabsf(jump) > 0.12f) vbat = v;                 // a step change: believe it at once
+    else vbat = vbat * 0.6f + v * 0.4f;
+    if (first) for (int i = 0; i < 4; i++) vbatHist[i] = v;
+    if (now > nextBatHistAt) {          // remember a reading per minute to see which way it is heading
+      nextBatHistAt = now + 60000;
+      for (int i = 0; i < 3; i++) vbatHist[i] = vbatHist[i + 1];
+      vbatHist[3] = vbat;
+    }
+    // Plugged in or not? Voltage alone cannot say: a full battery resting and a battery on the charger read the same.
+    // So only believe changes: a computer appearing or leaving, a step up or down, or a steady drift after things settle.
+    bool rising  = vbatHist[0] > 2.5f && vbat - vbatHist[0] > 0.06f;
+    bool falling = vbatHist[0] > 2.5f && vbat - vbatHist[0] < -0.03f;
+    bool host = usbHostSeen();
+    bool settled = now - stateSince > 180000UL;                  // no second-guessing for 3 minutes after a change
+    if (!batPresent) setCharging(true, now);
+    else if (host) { hostWas = true; setCharging(true, now); }   // a computer is attached: no guessing needed
+    else if (hostWas) { hostWas = false; setCharging(false, now); }   // and now it is gone: unplugged for certain
+    else if (first) {
+      // Just started, so there is no step to see. Compare with the note saved before the restart:
+      // well above the last battery reading = a charger is lifting it; about where a charging reading was = still plugged in.
+      float savedV = prefs.getFloat("lastV", 0);
+      bool wasPlugged = prefs.getBool("plugged", false);
+      if (savedV > 2.5f && (wasPlugged ? v > savedV - 0.08f : v > savedV + 0.12f)) setCharging(true, now);
+    }
+    else if (jump > 0.12f) setCharging(true, now);
+    else if (jump < -0.12f) setCharging(false, now);
+    else if (settled && !charging && rising) setCharging(true, now);
+    else if (settled && charging && falling) setCharging(false, now);   // unplugged from a wall charger when full: no step, but it sags
+    // A stretch on the battery ends once charging has lasted 3 minutes (a blip does not reset the count)
+    if (charging && runMin > 0 && now - chargeStartedAt > 180000UL) {
+      if (runMin >= 5) { lastRunMin = (uint16_t)runMin; prefs.putUShort("lastRun", lastRunMin); }
+      runMin = 0; prefs.putFloat("runMin", 0);
+    }
+    if (charging && vbat > 4.15f) { if (!fullSince) fullSince = now; } else fullSince = 0;
+    batPct = lipoPercent(vbat);
+    if (batPresent && !charging) {                               // time on the battery, kept across restarts
+      runMin += dtMin;
+    }
+    if (batPresent && now > nextRunSaveAt) { nextRunSaveAt = now + 5UL * 60000UL; savePowerNote(); }
+    if (vbat > 3.50f) batSeenOk = true;   // only trust "empty" after seeing a healthy battery since power-on
+    if (batPresent && batSeenOk && !charging && vbat < 3.30f) {
+      if (!lowBatSince) lowBatSince = now;
+      else if (now - lowBatSince > 15000) powerOff("battery is empty");
+    } else lowBatSince = 0;
+  }
+  // Backlight: dim while it sleeps, wake up for a touch
+  float target = (petAsleep() && now - lastTouchAt > 12000) ? BRIGHT_SLEEP : BRIGHT_DAY;
+  blNow += (target - blNow) * 0.08f;
+  ledcWrite(PIN_BL, (uint32_t)(blNow * 10.23f));
+  // PWR button: hold 2 seconds to power off
+  bool pressed = digitalRead(PIN_PWR_KEY) == LOW;
+  if (!pwrArmed) { if (!pressed && now > 1500) pwrArmed = true; }      // ignore the press that switched it on
+  else if (pressed) {
+    if (!pwrDownAt) pwrDownAt = now;
+    else if (now - pwrDownAt > 2000) powerOff("PWR button");
+  } else pwrDownAt = 0;
+}
+
+// ---------- Microphone: loud, steady sound = dance ----------
+void updateMic(unsigned long now) {
+#if USE_MIC
+  if (!micOK) return;
+  size_t got = mic.readBytes((char*)micBuf, sizeof(micBuf));
+  int n = (int)(got / (sizeof(int32_t) * 2));         // stereo frames
+  if (n <= 0) return;
+  float best = 0;
+  for (int ch = 0; ch < 2; ch++) {                    // the mic is on one of the two channels; use the louder
+    double mean = 0;
+    for (int i = 0; i < n; i++) mean += (micBuf[i * 2 + ch] >> 14);
+    mean /= n;
+    double sum = 0;
+    for (int i = 0; i < n; i++) { double d = (micBuf[i * 2 + ch] >> 14) - mean; sum += d * d; }
+    float rms = sqrtf((float)(sum / n));
+    if (rms > best) best = rms;
+  }
+  if (now < soundBusyUntil) best = 0;                 // do not dance to our own beeps
+  float target = clamp01((20.0f * log10f(best + 1.0f) - 30.0f) / 55.0f);
+  micLevel += (target - micLevel) * (target > micLevel ? 0.5f : 0.15f);
+
+  if (micLevel > MIC_DANCE_LEVEL) {
+    if (!loudSince) loudSince = now;
+    lastLoud = now;
+  } else if (now - lastLoud > 500) {
+    loudSince = 0;
+  }
+  if (loudSince && now - loudSince > 1500) danceUntil = now + 2500;   // steady for 1.5 s, keep going 2.5 s after
+#endif
+}
+
+// ---------- Getting the picture onto the screen ----------
+// The world is 240x240. The screen is 412x412. Each screen pixel shows the nearest world pixel.
+void buildMap() {
+  for (int i = 0; i < OUT_PX; i++) {
+    if (viewZoom) mapXY[i] = (uint8_t)(17 + i / 2);              // exact 2x: world 17..222 is visible
+    else          mapXY[i] = (uint8_t)((i * WORLD) / OUT_PX);    // whole world, stretched 1.72x
+  }
+}
+
+void presentFrame() {
+  if (!cbuf || !outBuf) return;
+  int prevSy = -1;
+  uint16_t* prevRow = nullptr;
+  for (int dy = 0; dy < OUT_PX; dy++) {
+    int sy = mapXY[dy];
+    uint16_t* row = outBuf + dy * OUT_PX;
+    if (sy == prevSy) memcpy(row, prevRow, OUT_PX * 2);
+    else {
+      const uint16_t* src = cbuf + sy * WORLD;
+      for (int dx = 0; dx < OUT_PX; dx++) {
+        uint16_t v = src[mapXY[dx]];
+        v = (uint16_t)((v >> 8) | (v << 8));          // canvas stores the high byte first
+#if SWAP_RED_BLUE
+        v = (uint16_t)((v << 11) | (v & 0x07E0) | (v >> 11));
+#endif
+        row[dx] = v;
+      }
+    }
+    prevSy = sy; prevRow = row;
+  }
+  panel->draw16bitRGBBitmap(0, 0, outBuf, OUT_PX, OUT_PX);
+}
+
+// ---------- WiFi, clock, and weather ----------
+String urlEncode(const String& in) {
+  String out;
+  const char* hex = "0123456789ABCDEF";
+  for (unsigned int i = 0; i < in.length(); i++) {
+    char ch = in[i];
+    if (isalnum((unsigned char)ch) || ch == '-' || ch == '_' || ch == '.') out += ch;
+    else { out += '%'; out += hex[(ch >> 4) & 15]; out += hex[ch & 15]; }
+  }
+  return out;
+}
+
+bool httpGetOnce(const String& url, String& body, bool secure) {
+  WiFiClient plain;
+  WiFiClientSecure tls;
+  HTTPClient http;
+  http.setConnectTimeout(6000);
+  http.setTimeout(8000);
+  bool began;
+  if (secure) {
+    tls.setInsecure();                     // weather data only; no certificate store on the device
+    tls.setHandshakeTimeout(8);            // seconds; the default is two minutes
+    began = http.begin(tls, url);
+  } else {
+    began = http.begin(plain, url);
+  }
+  if (!began) return false;
+  int code = http.GET();
+  if (code == 200) body = http.getString();
+  Serial.printf("GET %s -> %d\n", url.c_str(), code);
+  if (secure && code < 0) {                // say why the secure connection failed
+    char why[96] = "";
+    tls.lastError(why, sizeof(why));
+    Serial.printf("  secure connection error: %s (free memory %u)\n", why, (unsigned)ESP.getFreeHeap());
+  }
+  http.end();
+  return code == 200;
+}
+
+// hostAndPath has no "http://" in front. Tries plain and secure, starting with whichever worked last time.
+bool httpGet(const String& hostAndPath, String& body) {
+  for (int attempt = 0; attempt < 2; attempt++) {
+    bool secure = (attempt == 0) ? secureFirst : !secureFirst;
+    if (httpGetOnce(String(secure ? "https://" : "http://") + hostAndPath, body, secure)) { secureFirst = secure; return true; }
+  }
+  return false;
+}
+
+// Find "key": in json at or after `from`; returns the index of the value, or -1
+int jsonValueAt(const String& js, int from, const char* key) {
+  String k = String("\"") + key + "\"";
+  int i = from;
+  while (true) {
+    i = js.indexOf(k, i);
+    if (i < 0) return -1;
+    int j = i + k.length();
+    while (j < (int)js.length() && js[j] == ' ') j++;
+    if (j < (int)js.length() && js[j] == ':') {
+      j++;
+      while (j < (int)js.length() && js[j] == ' ') j++;
+      return j;
+    }
+    i += k.length();
+  }
+}
+bool jsonNumber(const String& js, int from, const char* key, float& out) {
+  int j = jsonValueAt(js, from, key);
+  if (j < 0) return false;
+  char c = js[j];
+  if (!(c == '-' || (c >= '0' && c <= '9'))) return false;
+  out = js.substring(j, j + 24).toFloat();
+  return true;
+}
+bool jsonString(const String& js, int from, const char* key, String& out) {
+  int j = jsonValueAt(js, from, key);
+  if (j < 0 || js[j] != '"') return false;
+  int e = js.indexOf('"', j + 1);
+  if (e < 0) return false;
+  out = js.substring(j + 1, e);
+  return true;
+}
+
+// "Match my location": pick the scene from the state or region name
+int autoSceneFor(const String& r) {
+  const char* desert[] = { "Arizona", "Nevada", "New Mexico", "Utah" };
+  const char* nw[]     = { "Washington", "Oregon", "Idaho", "Montana", "Alaska", "British Columbia", "Colorado", "Wyoming" };
+  const char* beach[]  = { "California", "Florida", "Hawaii" };
+  for (int i = 0; i < 4; i++) if (r == desert[i]) return SC_DESERT;
+  for (int i = 0; i < 8; i++) if (r == nw[i]) return SC_NORTHWEST;
+  for (int i = 0; i < 3; i++) if (r == beach[i]) return SC_BEACH;
+  return SC_CITY;
+}
+
+void resolveScene() {
+  int want = scene;
+  if (sceneSel >= 1 && sceneSel <= SC_COUNT) want = sceneSel - 1;
+  else if (region.length()) want = autoSceneFor(region);
+  if (want != scene) {
+    scene = want;
+    pet.x = 120; pet.mode = P_IDLE; pet.nextAt = 0;
+    snowAmt = 0; wetAmt = 0;
+    prefs.putUChar("scene", (uint8_t)scene);
+    Serial.printf("Scene -> %s\n", SCENE_NAME[scene]);
+  }
+}
+
+bool geocodeCity() {
+  if (!city.length()) return false;
+  String body;
+  String url = "geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + urlEncode(city);
+  if (!httpGet(url, body)) return false;
+  int r = body.indexOf("\"results\"");
+  if (r < 0) { Serial.println("City not found. Check the spelling in the setup screen."); return false; }
+  float la, lo;
+  if (!jsonNumber(body, r, "latitude", la) || !jsonNumber(body, r, "longitude", lo)) return false;
+  lat = la; lon = lo; haveLoc = true;
+  String name = city;
+  jsonString(body, r, "name", name);
+  region = "";
+  jsonString(body, r, "admin1", region);
+  prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); prefs.putBool("haveLoc", true);
+  prefs.putString("region", region);
+  Serial.printf("Location: %s, %s (%.3f, %.3f)\n", name.c_str(), region.c_str(), lat, lon);
+  wantResolveScene = true;
+  return true;
+}
+
+// No city typed in: ask a lookup service roughly where this internet connection is.
+// City-level accuracy. Phone hotspots and VPNs can land in the wrong town.
+bool locateByInternet() {
+  String body;
+  if (!httpGetOnce("http://ip-api.com/json/?fields=status,city,regionName,lat,lon", body, false)) return false;
+  String status;
+  if (!jsonString(body, 0, "status", status) || status != "success") return false;
+  float la, lo;
+  if (!jsonNumber(body, 0, "lat", la) || !jsonNumber(body, 0, "lon", lo)) return false;
+  lat = la; lon = lo; haveLoc = true; locatedThisBoot = true;
+  placeName = ""; region = "";
+  jsonString(body, 0, "city", placeName);
+  jsonString(body, 0, "regionName", region);
+  prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); prefs.putBool("haveLoc", true);
+  prefs.putString("region", region);
+  Serial.printf("Found location from the internet connection: %s, %s (%.3f, %.3f)\n", placeName.c_str(), region.c_str(), lat, lon);
+  wantResolveScene = true;
+  return true;
+}
+
+// Turn the weather service's code + wind + temperature into one of our ten states.
+// Priority: storm > rain > snow > dust > wind > hot > cold > fog > cloudy > clear
+Weather pickWeather() {
+  int c = wxCode;
+  bool storm = (c >= 95);
+  bool snow  = (c >= 71 && c <= 77) || c == 85 || c == 86;
+  bool rain  = (c >= 51 && c <= 67) || (c >= 80 && c <= 82);
+  bool fog   = (c == 45 || c == 48);
+  bool windy = (windMph >= 20 || gustMph >= 30);
+  if (storm) return W_STORM;
+  if (rain)  return W_RAIN;
+  if (snow)  return W_SNOW;
+  if (windy && scene == SC_DESERT) return W_DUST;
+  if (windy) return W_WIND;
+  if (tempF >= 100) return W_HOT;
+  if (tempF <= 45)  return W_COLD;
+  if (fog)   return W_FOG;
+  if (c == 2 || c == 3) return W_CLOUDY;
+  return W_CLEAR;
+}
+
+bool fetchWeather() {
+  if (!haveLoc) return false;
+  String body;
+  String url = "api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) + "&longitude=" + String(lon, 4) +
+               "&current=temperature_2m,weather_code,wind_speed_10m,wind_gusts_10m"
+               "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto";
+  if (!httpGet(url, body)) return false;
+  float v;
+  if (jsonNumber(body, 0, "utc_offset_seconds", v)) { utcOffset = (long)v; prefs.putLong("utcOff", utcOffset); }
+  int cur = jsonValueAt(body, 0, "current");
+  if (cur < 0) return false;
+  float t, code;
+  if (!jsonNumber(body, cur, "temperature_2m", t) || !jsonNumber(body, cur, "weather_code", code)) return false;
+  tempF = t; wxCode = (int)code;
+  if (jsonNumber(body, cur, "wind_speed_10m", v)) windMph = v;
+  if (jsonNumber(body, cur, "wind_gusts_10m", v)) gustMph = v;
+  haveWx = true;
+  Serial.printf("Weather: %.0f F, code %d, wind %.0f mph, gusts %.0f mph\n", tempF, wxCode, windMph, gustMph);
+  return true;                         // the main loop puts the new weather on screen
+}
+
+void syncClock() {
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");     // keep the system clock in UTC; we add the offset ourselves
+  unsigned long start = millis();
+  while (time(nullptr) < 1700000000 && millis() - start < 5000) delay(100);
+  timeOK = time(nullptr) > 1700000000;
+  Serial.println(timeOK ? "Clock set." : "Clock not set yet.");
+  if (timeOK) wantTimeAway = true;
+}
+
+void wifiOff() {
+  WiFi.disconnect(false);      // keep the saved network
+  WiFi.mode(WIFI_OFF);
+  wifiBusy = false;
+}
+
+// Call while WiFi is connected. Returns true if the weather came through.
+bool refreshFromInternet() {
+  if (!timeOK) syncClock();
+  if (city.length()) { if (!haveLoc) geocodeCity(); }
+  else if (!locatedThisBoot) locateByInternet();      // moves with the toy: new place, new scene and weather
+  bool ok = fetchWeather();
+  return ok;
+}
+
+// Things the internet task learned that change the world. Only ever called from the main loop.
+void applyNetResults() {
+  if (wantTimeAway) { wantTimeAway = false; applyTimeAway(); }
+  if (wantResolveScene) { wantResolveScene = false; resolveScene(); }
+}
+
+// How long to wait after a failure: 30 s, 1 min, 2 min, 5 min, then every 20 minutes
+unsigned long retryDelay() {
+  const unsigned long steps[4] = { 30000UL, 60000UL, 120000UL, 300000UL };
+  return netFails <= 4 ? steps[netFails < 1 ? 0 : netFails - 1] : FETCH_EVERY_MS;
+}
+
+// The internet task: waits to be asked, does the slow requests, reports back
+void netTask(void* arg) {
+  (void)arg;
+  for (;;) {
+    if (netJob == 1) {
+      bool ok = refreshFromInternet();
+      netJob = ok ? 2 : 3;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+// Every 20 minutes: switch WiFi on, wait for it, hand the requests to the internet task, switch off.
+// Nothing in here waits, so the picture keeps moving the whole time.
+void netTick(unsigned long now) {
+  if (!haveWifi) return;
+  if (netJob == 1) return;                       // requests are in flight
+  if (netJob >= 2) {                             // finished
+    bool ok = (netJob == 2);
+    netJob = 0;
+    wifiOff();
+    applyNetResults();
+    if (ok) netFails = 0; else netFails++;
+    fetchInterval = ok ? FETCH_EVERY_MS : retryDelay();
+    if (!ok) Serial.printf("No weather this time; trying again in %lu s.\n", fetchInterval / 1000);
+    if (ok && timeOK && demoMode && !userDemo) { // first good fetch after a rough start: go live
+      demoMode = false; autoWeather = false; fastClock = false;
+      setWeather(pickWeather());
+    } else if (ok && !demoMode) {
+      Weather w = pickWeather();
+      if (w != weather) setWeather(w);
+    }
+    return;
+  }
+  if (!wifiBusy) {
+    if (fetchNow || now - lastFetchTry >= fetchInterval) {
+      fetchNow = false;
+      lastFetchTry = now;
+      WiFi.mode(WIFI_STA);
+      WiFi.begin();                              // uses the network saved by the setup screen
+      wifiBusy = true; wifiStartedAt = now;
+    }
+    return;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    netJob = 1;                                  // hand over to the internet task
+  } else if (now - wifiStartedAt > 20000) {
+    Serial.println("WiFi did not connect; will retry.");
+    wifiOff();
+    netFails++;
+    fetchInterval = retryDelay();
+  }
+}
+
+// ---------- Setup screen (captive portal) ----------
+void buildDropdowns() {
+  const char* sceneOpts[] = { "Match my location", "Desert", "Northwest forest", "Beach", "City" };
+  String h = "<br/><label for='scene'>Scene</label><br/><select name='scene' id='scene' style='width:100%;padding:8px;font-size:1.1em'>";
+  for (int i = 0; i < 5; i++) { h += "<option value='"; h += i; h += "'"; if (i == sceneSel) h += " selected"; h += ">"; h += sceneOpts[i]; h += "</option>"; }
+  h += "</select>";
+  strlcpy(sceneHtml, h.c_str(), sizeof(sceneHtml));
+
+  const char* petOpts[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
+  h = "<br/><label for='pet'>Creature</label><br/><select name='pet' id='pet' style='width:100%;padding:8px;font-size:1.1em'>";
+  for (int i = 0; i < 4; i++) { h += "<option value='"; h += i; h += "'"; if (i == petKind) h += " selected"; h += ">"; h += petOpts[i]; h += "</option>"; }
+  h += "</select>";
+  strlcpy(petHtml, h.c_str(), sizeof(petHtml));
+}
+
+void drawSetupScreen(const char* line1, const char* line2, const char* line3) {
+  canvas.fillScreen(canvas.color565(16, 20, 40));
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(canvas.color565(255, 194, 77));
+  canvas.setFont(&fonts::Font4);
+  canvas.drawString("Setup", 120, 66);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setFont(&fonts::Font2);
+  canvas.drawString(line1, 120, 102);
+  canvas.setTextColor(canvas.color565(120, 220, 200));
+  canvas.drawString(line2, 120, 124);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(line3, 120, 148);
+  presentFrame();
+  ledcWrite(PIN_BL, (uint32_t)(BRIGHT_DAY * 10.23f));
+  blNow = BRIGHT_DAY;
+}
+
+void onPortalStarted(WiFiManager* m) {
+  (void)m;
+  drawSetupScreen("On your phone, join WiFi:", AP_NAME, "then follow the page");
+  Serial.printf("Setup screen is up. Join the WiFi network \"%s\" on a phone.\n", AP_NAME);
+}
+
+void onParamsSaved() {
+  String c = pCity.getValue();
+  c.trim();
+  if (c != city) {
+    city = c; haveLoc = false; region = ""; locatedThisBoot = false;
+    prefs.putString("city", city); prefs.putBool("haveLoc", false);
+  }
+  String o = pOwner.getValue();
+  o.trim();
+  if (o != ownerName) { ownerName = o; prefs.putString("owner", ownerName); }
+  if (wm.server && wm.server->hasArg("scene")) { sceneSel = wm.server->arg("scene").toInt(); prefs.putUChar("sceneSel", (uint8_t)sceneSel); }
+  if (wm.server && wm.server->hasArg("pet"))   { petKind = wm.server->arg("pet").toInt() % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
+  paramsChanged = true;
+  prefs.putBool("setupDone", true);
+  Serial.printf("Saved: city \"%s\", scene choice %d, creature %s\n", city.length() ? city.c_str() : "(find automatically)", sceneSel, PET_NAME[petKind]);
+}
+
+// Opens the setup screen and waits (up to 3 minutes). Returns true if WiFi connected.
+bool runPortal(bool force) {
+  buildDropdowns();
+  pCity.setValue(city.c_str(), 40);
+  pOwner.setValue(ownerName.c_str(), 16);
+  wm.setConfigPortalTimeout(180);
+  wm.setConnectTimeout(20);
+  // If a network is already saved, don't sit on the setup screen when it's just out of range
+  wm.setEnableConfigPortal(force || !wm.getWiFiIsSaved());
+  bool ok = force ? wm.startConfigPortal(AP_NAME) : wm.autoConnect(AP_NAME);
+  haveWifi = ok || wm.getWiFiIsSaved();
+  return ok;
+}
+
+void afterConnect() {
+  drawSetupScreen("Connected.", city.length() ? city.c_str() : "Finding where I am", "Getting the weather...");
+  // If the weather is slow, the scene starts in demo mode and switches to live when it arrives.
+  bool ok = refreshFromInternet();
+  applyNetResults();
+  resolveScene();
+  wifiOff();
+  lastFetchTry = millis();
+  netFails = ok ? 0 : 1;
+  fetchInterval = ok ? FETCH_EVERY_MS : retryDelay();
+  demoMode = !(ok && timeOK);
+  userDemo = false;
+  autoWeather = demoMode; fastClock = demoMode;
+  if (!demoMode) setWeather(pickWeather());
+}
+
+// ---------- Buttons and the serial keys ----------
+void handleInput(unsigned long now) {
+  while (Serial.available()) {
+    char ch = Serial.read();
+    switch (ch) {
+      case 's': setScene(scene + 1); break;
+      case 'c': setPet(petKind + 1); break;
+      case 'm': danceKey = !danceKey; Serial.printf("Dance %s\n", danceKey ? "on" : "off"); break;
+      case 'x': demoMode = !demoMode; userDemo = demoMode; autoWeather = demoMode; fastClock = demoMode; nextWeatherAt = now + 3000;
+                if (!demoMode && haveWx) setWeather(pickWeather());
+                Serial.printf("Demo mode %s\n", demoMode ? "on" : "off"); break;
+      case 'p': wantPortal = true; break;
+      case 'r': fetchNow = true; Serial.println("Refreshing weather..."); break;
+      case 'w': if (demoMode) { autoWeather = false; setWeather((Weather)((weather + 1) % W_COUNT)); } break;
+      case 'd': if (demoMode) dayHour = 12.0f; break;
+      case 'n': if (demoMode) dayHour = 0.0f;  break;
+      // Stand-ins for touch, handy before the touch screen is proven
+      case 'b': doBoop(now); break;
+      case 't': doPet(now); break;
+      case 'f': dropTreat(false, now); break;
+      case 'g': if (gameOn) endGame(now); else startGame(now); break;
+      case 'j': gameJump(); break;
+      case 'h': hatSel = (uint8_t)((hatSel + 1) % HAT_COUNT); Serial.printf("Hat -> %s\n", HAT_NAME[hatSel]); break;
+      case 'H': hatPreview = hatPreview ? hatPreview + 1 : HAT_SANTA; if (hatPreview >= HAT_END) hatPreview = 0;
+                Serial.printf("Holiday hat preview -> %s\n", hatPreview ? HAT_NAME[hatPreview] : "off"); break;
+      case 'o': petPal = (uint8_t)((petPal + 1) % PAL_COUNT); prefs.putUChar("pal", petPal); Serial.printf("Colors -> %s\n", PALS[petKind][petPal].name); break;
+      case 'e': ui = (ui == UI_LOOK) ? UI_WORLD : UI_LOOK; uiUntil = now + 60000; break;
+      case 'u': soundOn = !soundOn; prefs.putBool("sound", soundOn); if (soundOn) sfxJingle(); Serial.printf("Sound %s\n", soundOn ? "on" : "off"); break;
+      case 'i': ui = (ui == UI_STATUS) ? UI_WORLD : UI_STATUS; uiUntil = now + 9000; break;
+      case 'k': doShake(now); break;
+      case 'l': addXp(10); Serial.printf("XP %d, level %d\n", (int)xpF, level); break;
+      case 'v': { char bt[20]; batteryText(bt, sizeof(bt));
+                  Serial.printf("Battery pin %d mV -> %.2f V now, %.2f V smoothed, %d%%, %s. Card says \"%s\". On battery %d min, last stretch %d min.\n",
+                                (int)analogReadMilliVolts(PIN_BAT), lastBatV, vbat, batPct,
+                                !batPresent ? "no battery seen" : (charging ? "plugged in" : "on battery"), bt, (int)runMin, (int)lastRunMin); } break;
+      case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
+                Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
+    }
+  }
+  // BOOT button: tap = info (demo: weather), hold 1 s = creature, 3 s = scene, 6 s = setup (decided on release)
+  bool btn = digitalRead(PIN_BTN);
+  if (!btn && btnWas) btnDownAt = now;
+  if (btn && !btnWas) {
+    unsigned long held = now - btnDownAt;
+    if (held > 5500) wantPortal = true;
+    else if (held > 2500) setScene(scene + 1);
+    else if (held > 700) setPet(petKind + 1);
+    else if (held > 30) {
+      if (demoMode) { autoWeather = false; setWeather((Weather)((weather + 1) % W_COUNT)); }
+      else showInfo();
+    }
+  }
+  btnWas = btn;
+}
+
+// ---------- Start-up ----------
+void fatal(const char* why) {              // cannot run: say why over USB, forever
+  while (true) { Serial.println(why); delay(2000); }
+}
+
+void setup() {
+  pinMode(PIN_PWR_HOLD, OUTPUT);
+  digitalWrite(PIN_PWR_HOLD, HIGH);        // first thing: keep the power on when started from the battery
+  pinMode(PIN_PWR_KEY, INPUT);
+  pinMode(PIN_BTN, INPUT_PULLUP);
+  Serial.begin(115200);
+
+  // I/O expander first: the screen and touch reset lines hang off it
+  Wire.begin(I2C_SDA, I2C_SCL, 400000);
+  i2cWrite(EXIO_ADDR, 0x01, exioOut);      // all outputs high
+  i2cWrite(EXIO_ADDR, 0x03, 0x00);         // all pins are outputs
+  exioSet(1, false); exioSet(0, false);    // pulse both reset lines
+  delay(60);
+  exioSet(1, true); exioSet(0, true);
+  delay(60);
+
+  ledcAttach(PIN_BL, 20000, 10);           // backlight off until there is a picture
+  ledcWrite(PIN_BL, 0);
+  analogReadResolution(12);
+
+  if (!panel->begin(SPI_HZ)) Serial.println("Screen did not start.");
+  if (PANEL_INVERT) panel->invertDisplay(true);
+
+  canvas.setColorDepth(16);
+  canvas.setPsram(true);
+  cbuf = (uint16_t*)canvas.createSprite(WORLD, WORLD);
+  outBuf = (uint16_t*)ps_malloc((size_t)OUT_PX * OUT_PX * 2);
+  if (!cbuf || !outBuf) fatal("Not enough memory. In Tools, set PSRAM to \"OPI PSRAM\".");
+  prefs.begin("world", false);
+  viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
+  buildMap();
+  canvas.fillScreen(TFT_BLACK);
+  presentFrame();
+
+  scene = prefs.getUChar("scene", SC_DESERT) % SC_COUNT;
+  petKind = prefs.getUChar("pet", PK_AXOLOTL) % PK_COUNT;
+  petPal = prefs.getUChar("pal", 0) % PAL_COUNT;
+  sceneSel = prefs.getUChar("sceneSel", 0);
+  city = prefs.getString("city", "");
+  ownerName = prefs.getString("owner", "");
+  region = prefs.getString("region", "");
+  lat = prefs.getFloat("lat", 0); lon = prefs.getFloat("lon", 0);
+  haveLoc = prefs.getBool("haveLoc", false);
+  utcOffset = prefs.getLong("utcOff", 0);
+  needFood = prefs.getFloat("food", 82); needFun = prefs.getFloat("fun", 82); needLove = prefs.getFloat("love", 82);
+  xpF = prefs.getFloat("xp", 0);
+  level = levelFor(xpF);
+  hatSel = prefs.getUChar("hat", HAT_NONE) % HAT_COUNT;
+  soundOn = prefs.getBool("sound", false);
+  bestScore = prefs.getUShort("best", 0);
+  runMin = prefs.getFloat("runMin", 0);
+  lastRunMin = prefs.getUShort("lastRun", 0);
+  bornEpoch = prefs.getULong("born", 0);
+  lastSeenEpoch = prefs.getULong("seen", 0);
+  makePersonality();
+
+#if USE_MIC
+  mic.setPins(MIC_SCK, MIC_WS, -1, MIC_SD);
+  micOK = mic.begin(I2S_MODE_STD, 16000, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  Serial.println(micOK ? "Mic started." : "Mic failed to start; running without it.");
+#endif
+  spk.setPins(SPK_BCK, SPK_WS, SPK_DOUT);
+  spkOK = spk.begin(I2S_MODE_STD, SPK_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+  if (spkOK) {
+    noteQ = xQueueCreate(24, sizeof(Note));
+    xTaskCreatePinnedToCore(soundTask, "sound", 4096, nullptr, 1, nullptr, 0);
+  }
+  Serial.println(spkOK ? "Speaker started." : "Speaker failed to start; running silent.");
+  xTaskCreatePinnedToCore(netTask, "internet", 12288, nullptr, 1, nullptr, 0);
+
+  touchOK = true;                          // the touch chip takes a second or two to wake; the loop keeps asking
+  imuOK = imuBegin();
+  Serial.println(imuOK ? "Motion sensor started." : "Motion sensor not found; shake is off.");
+
+  randomSeed(esp_random());
+  for (int i = 0; i < 28; i++) { starX[i] = random(20, 220); starY[i] = random(12, 135); }
+  scatterParticles();
+
+  // WiFi: connect with the saved network, or put up the setup screen
+  new (&pScene) WiFiManagerParameter(sceneHtml);
+  new (&pPet) WiFiManagerParameter(petHtml);
+  wm.addParameter(&pCity);
+  wm.addParameter(&pOwner);
+  wm.addParameter(&pScene);
+  wm.addParameter(&pPet);
+  wm.setTitle("Companion Setup");
+  wm.setAPCallback(onPortalStarted);
+  wm.setSaveParamsCallback(onParamsSaved);
+  drawSetupScreen("Looking for WiFi...", "", "");
+  bool connected = runPortal(false);
+  if (!connected && !prefs.getBool("setupDone", false)) connected = runPortal(true);   // never set up: show setup even if an old network is saved
+  if (connected) afterConnect();
+  else { demoMode = true; autoWeather = true; fastClock = true; Serial.println("No WiFi: running in demo mode."); }
+
+  unsigned long now = millis();
+  lastFrame = now;
+  nextBlinkAt = now + 2000;
+  nextWeatherAt = now + 15000;
+  pet.nextAt = now + 1500;
+  nextBubbleAt = now + 8000;
+  nextJoyAt = now + 20000;
+  nextQuirkAt = now + 30000;
+  nextSaveAt = now + 15UL * 60UL * 1000UL;
+  nextChargeSnackAt = now + 20000;
+  lastTouchAt = now;
+  Serial.printf("Companion world v0.5.3 ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
+  Serial.printf("This one is %s and loves %s weather. Level %d.\n", pepWord(), WX_NAME[favWeather], level);
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l v z");
+}
+
+void loop() {
+  unsigned long now = millis();
+  float dt = (now - lastFrame) / 1000.0f;
+  if (dt > 0.1f) dt = 0.1f;
+  lastFrame = now;
+  nowS = now / 1000.0f;
+
+  handleInput(now);
+  if (wantPortal) {                              // asked for by the menu, key 'p', or a 6-second BOOT hold
+    wantPortal = false;
+    saveCare();
+    if (runPortal(true) || paramsChanged) {
+      paramsChanged = false;
+      if (WiFi.status() == WL_CONNECTED) afterConnect();
+      else { resolveScene(); fetchNow = true; }
+    }
+    lastFrame = millis();
+    return;
+  }
+  netTick(now);
+  updateMic(now);
+  updateTouch(now);
+  updateMotion(now);
+  updatePower(now);
+  if (ui != UI_WORLD && now > uiUntil) ui = UI_WORLD;   // cards close by themselves
+
+  if (demoMode || !timeOK) {
+    if (autoWeather && now > nextWeatherAt) {
+      setWeather((Weather)((weather + 1) % W_COUNT));
+      nextWeatherAt = now + 15000;
+    }
+    // Demo clock: 24 h in 120 s
+    dayHour += dt * (24.0f / 120.0f);
+    if (dayHour >= 24.0f) dayHour -= 24.0f;
+  } else {
+    // Real local time
+    time_t local = time(nullptr) + utcOffset;
+    dayHour = (local % 86400L) / 3600.0f;
+  }
+
+  updateSky(dt);
+  if (gameOn) updateGame(dt, now);
+  else { updatePet(dt, now); updateHop(dt); }
+  updateToys(dt, now);
+  careTick(dt, now);
+
+  drawSky(now);
+  sceneBack();
+  drawClouds(dt);
+  drawLightning(now);
+  drawGround();
+  sceneProps();
+  drawObstacles();
+  drawTreat();
+  drawPet(now);
+  drawBall();
+  sceneFront();
+  drawParticles(dt);
+  updateFx(dt);
+  drawGameHud(now);
+  if (ui == UI_MENU) drawMenu();
+  else if (ui == UI_STATUS) drawStatus();
+  else if (ui == UI_LOOK) drawLook();
+  drawLabel(now);
+  presentFrame();
+
+  // About 30 pictures a second; 10 while it sleeps, to save the battery
+  unsigned long budget = (petAsleep() && now - lastTouchAt > 12000) ? 100 : 33;
+  unsigned long spent = millis() - now;
+  if (spent < budget) delay(budget - spent);
+}
