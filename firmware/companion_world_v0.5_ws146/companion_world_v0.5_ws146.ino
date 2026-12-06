@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.5.5)
+// (v0.5.5: needs run down in about a week; XP for playing as well as for care, with a daily allowance
+//          and earlier levels; it sleeps and shelters inside its house; PWR tap = a trick; BOOT is
+//          rescue-only; the empty-battery shutoff also works after a restart while low; key G resets a
+//          unit for gift wrapping; key T tests the secure connection; unit ID printed at start-up)
 // (v0.4.1: internet requests run in the background, so the picture no longer freezes during them)
 // (v0.4.2: bedtime is 10 pm to 6 am instead of sunset to sunrise; a touch after bedtime keeps it up 10 minutes)
 // (v0.4.3: bigger bold menu on two pages, bigger status card text, battery percent while charging, key v)
@@ -40,13 +44,18 @@
 //   Hold for 1 second ...... menu, two pages: Snack, Play / Character, Sound, Setup (swipe or tap More)
 //   Menu > Character ....... pick the creature, a color combo, and a hat, with a live preview
 //   Shake the toy .......... it gets dizzy
-// PWR button: hold 2 s = save and power off (on battery).
-// BOOT button: tap = time (demo: next weather), hold 6 s = setup screen.
+// PWR button: tap = it does a trick (in the hop game: jump). Hold 2 s = save and power off (on battery).
+// BOOT button (a pinhole once it is in its case): tap = time (demo: next weather), hold 6 s = setup screen.
 //
-// NEEDS: Food, Fun, and Love drain slowly (about two weeks from full to
+// HOME: at bedtime it walks into its house, the lights go out, and the Zzz drifts up from the roof.
+// In a storm it shelters indoors and peeks out of the door. A touch brings it back out.
+//
+// NEEDS: Food, Fun, and Love drain slowly (about a week from full to
 // empty). Charging feeds it, and so does a Snack from the menu. Music it can
 // dance to, the ball, the game, and boops are Fun. Petting is Love. Nothing dies.
-// Care earns XP and levels unlock hats. With no hat picked it wears holiday hats by the calendar:
+// XP comes from care (a meter going up) and from play (petting, fetch, dancing, snacks, the game,
+// tricks), with a bonus the first time each day for each kind of play and a daily allowance for play.
+// Levels unlock hats. With no hat picked it wears holiday hats by the calendar:
 // New Year, Valentine's, St. Patrick's, Easter, July 4th, Halloween, Thanksgiving, Christmas.
 // Sound is OFF until you turn it on in the menu.
 //
@@ -58,12 +67,15 @@
 // Serial Monitor @115200, type a letter + Enter:
 //   s scene   c creature   m dance   x demo on/off   p setup   r refresh weather
 //   w next weather (demo)  d noon (demo)  n midnight (demo)
-//   b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP
+//   b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP  q trick
 //   o next color combo   e Character screen   H try on the holiday hats (again to step, wraps to off)
 //   v print the battery reading   L print the battery log (copy it into a chat)   W wipe the battery log
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
+//   T test the secure (HTTPS) connection, which over-the-air updates will need
+//   G reset for gift wrapping (type it twice): forgets the WiFi, name, city, progress and battery log,
+//     keeps the creature and its colors, then switches off. The next start is the Setup screen.
 //
-// NOT YET RUN ON THE BOARD. If the picture is wrong on first flash:
+// If the picture is wrong on a new board:
 //   colors look negative ......... set PANEL_INVERT to 1
 //   red and blue are swapped ..... set SWAP_RED_BLUE to 1
 //   touches land mirrored ........ set TOUCH_FLIP_X or TOUCH_FLIP_Y to 1
@@ -83,6 +95,8 @@
 #include <time.h>
 #include <FFat.h>                 // the board's 9.9 MB storage area, for the battery log
 
+#define FW_VERSION      "0.5.5"
+
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
 #define PANEL_INVERT    0
@@ -100,11 +114,14 @@
 #define STAY_UP_MIN     10        // a touch after bedtime keeps it up this many minutes
 #define BRIGHT_DAY      75        // backlight percent when awake
 #define BRIGHT_SLEEP    10        // backlight percent while it sleeps at night
-#define FOOD_PER_DAY    7.0f      // how many points (of 100) each need loses per day
-#define FUN_PER_DAY     8.0f
-#define LOVE_PER_DAY    8.0f
-#define NEED_ASK        90.0f     // below this it starts asking (about a day)
-#define NEED_SAD        76.0f     // below this it looks glum (about three days)
+#define FOOD_PER_DAY    14.0f     // how many points (of 100) each need loses per day: about a week from full to empty
+#define FUN_PER_DAY     15.0f
+#define LOVE_PER_DAY    15.0f
+#define NEED_ASK        90.0f     // below this it starts asking (well under a day)
+#define NEED_SAD        76.0f     // below this it looks glum (a day or two)
+#define PLAY_XP_PER_DAY   30.0f   // the most XP a day from playing (care XP, from meters going up, is on top of this)
+#define PLAY_XP_PER_KIND  8.0f    // the most a day from any one kind of play, so it pays to do a bit of everything
+#define FIRST_PLAY_BONUS  3.0f    // extra XP the first time each day for petting, fetch, dancing, the game, and a snack
 
 // ---------- Types (kept above all functions for the Arduino preprocessor) ----------
 struct Col { float r, g, b; };
@@ -152,6 +169,11 @@ struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
 struct Obstacle { bool on, scored; float x; };
 struct Note { uint16_t hz, ms; };
 struct TouchState { bool down, wasDown, onPet, stroked, longFired; float x, y, x0, y0, path; unsigned long t0, lastSeen, lastStroke; };
+// Where the creature's home is: the point it is enlarged around, how much, its door, and the top of its roof
+// (door and roof are in the art's own coordinates, before enlarging)
+struct HomeSpot { float ax, ay, s, doorX, doorY, doorW, doorH, topX, topY; };
+// Kinds of play that earn XP. The first five pay a bonus the first time each day.
+enum Play { PLAY_PET, PLAY_FETCH, PLAY_DANCE, PLAY_GAME, PLAY_SNACK, PLAY_KINDS, PLAY_OTHER = PLAY_KINDS };
 
 // ---------- Pin map (Waveshare ESP32-S3-Touch-LCD-1.46, all on the board) ----------
 #define LCD_CS       21
@@ -234,7 +256,7 @@ const Pal PALS[PK_COUNT][PAL_COUNT] = {
 
 const Btn MENU_BTN[4] = { { 45, 50, 150, 40 }, { 45, 96, 150, 40 },      // two wide buttons
                           { 38, 142, 79, 40 }, { 123, 142, 79, 40 } };   // and two half-width ones
-const uint16_t LEVEL_XP[] = { 0, 20, 60, 140, 260, 420 };   // XP needed for level 1, 2, 3...
+const uint16_t LEVEL_XP[] = { 0, 10, 35, 90, 200, 400 };    // XP needed for level 1, 2, 3...
 const int LEVEL_N = sizeof(LEVEL_XP) / sizeof(LEVEL_XP[0]);
 
 // ---------- State: world ----------
@@ -257,6 +279,8 @@ Cloud clouds[3] = { { 30, 52, 1.0f }, { 130, 38, 1.3f }, { 215, 60, 0.9f } };
 int starX[28], starY[28];
 
 Pet pet = { 120, 1, P_IDLE, 120, 0 };
+bool petInside = false;            // it has gone indoors (asleep, or sheltering from a storm)
+float doorAnim = 0;                // 0 = fully outside, 1 = through the door and out of sight
 unsigned long nextBlinkAt = 0, blinkUntil = 0;
 unsigned long nextWeatherAt = 0, labelUntil = 0;
 unsigned long nextFlashAt = 0, flashUntil = 0;
@@ -284,7 +308,7 @@ unsigned long wifiStartedAt = 0, lastFetchTry = 0, fetchInterval = 0;
 bool fetchNow = false, wantPortal = false, paramsChanged = false;
 // Internet work runs on its own task so a slow or failed request never freezes the picture
 volatile uint8_t netJob = 0;       // 0 idle, 1 running, 2 finished ok, 3 finished without weather
-volatile bool wantResolveScene = false, wantTimeAway = false;
+volatile bool wantResolveScene = false, wantTimeAway = false, wantHttpsTest = false;
 int netFails = 0;                  // failures in a row; each one waits longer before the next try
 bool secureFirst = false;          // remember which kind of request worked last time
 String city = "", region = "", placeName = "", ownerName = "";
@@ -327,7 +351,11 @@ float vbatHist[4] = { 0, 0, 0, 0 };
 unsigned long nextBatAt = 0, nextBatHistAt = 0, lowBatSince = 0;
 float blNow = 0;
 bool pwrArmed = false;
+bool everSetUp = false;            // the setup page has been filled in at least once
 unsigned long pwrDownAt = 0;
+char unitId[8] = "";               // this unit's ID: the last six digits of its chip address
+unsigned long wrapAskAt = 0;       // key G was typed once; a second one within 8 seconds does the reset
+bool noSaves = false;              // set by the gift-wrap reset so powering off does not save anything back
 
 // ---------- State: care, mood, growth ----------
 float needFood = 82, needFun = 82, needLove = 82;
@@ -336,7 +364,11 @@ int level = 1;
 uint8_t hatSel = HAT_NONE;
 int hatPreview = 0;                // serial key H: try on the holiday hats
 uint16_t bestScore = 0;
-uint8_t gameXpToday = 0;
+float playXpToday = 0;             // XP earned from playing today (there is a daily allowance)
+float playKindXp[PLAY_KINDS + 1];  // and how much of it came from each kind of play
+uint8_t playFirsts = 0;            // which kinds of play have had their first-of-the-day bonus
+unsigned long playDayStartMs = 0;  // with no clock, a "day" is 24 hours of running
+float danceXpS = 0;                // seconds danced since the last dance XP
 int lastDayOfYear = -1, greetedDay = -1;
 uint32_t bornEpoch = 0, lastSeenEpoch = 0;
 bool offlineApplied = false;
@@ -356,6 +388,7 @@ float petLift = 0;                 // how far off the ground it is (hops, jumps)
 float hopT = -1;                   // 0..1 through a hop, -1 = not hopping
 float hopHeight = 10;
 unsigned long eatUntil = 0, dizzyUntil = 0, grumpyUntil = 0, awakeUntil = 0, gotoUntil = 0;
+unsigned long spinUntil = 0, trickBusyUntil = 0;
 float gotoX = 120;
 unsigned long pokeAt[5] = { 0, 0, 0, 0, 0 };
 UiMode ui = UI_WORLD;
@@ -510,8 +543,24 @@ float groundY(float x) {
   }
 }
 static float groundFn(int x) { return groundY((float)x); }
-float homeX() { return 132; }                 // where it sleeps: on the doorstep, left of the house
 float houseX() { return scene == SC_CITY ? 180 : 178; }
+float doorX() { return houseX(); }            // where it goes in: every home has its door in the middle
+// The door and roof of the home in this scene. Keep in step with the house art in sceneProps().
+HomeSpot homeSpot() {
+  float H = houseX(), hy = groundY(H);
+  switch (scene) {
+    case SC_NORTHWEST: return { H, hy + 2, HOME_SCALE, H - 5, hy - 11, 9, 14, H + 10, hy - 34 };          // cabin: Zzz from the chimney
+    case SC_BEACH:     return { H, hy + 2, HOME_SCALE, H - 4, hy - 21, 9, 13, H, hy - 41 };               // hut on stilts
+    case SC_CITY:      return { H, 180, HOME_SCALE * 0.9f, H - 6, 160, 12, 20, H, 128 };                  // brownstone
+    default:           return { H, hy + 2, HOME_SCALE, H - 6, hy - 11, 11, 16, H - 1, hy - 37 };          // adobe house
+  }
+}
+bool asleepInside() { return petInside && doorAnim >= 1.0f && pet.mode == P_SLEEP; }
+// A window of its home: daylight on the glass by day, lamplight by night, and dark once it has gone to bed
+Col windowGlow(Col dayGlass) {
+  if (asleepInside()) return lite({ 46, 54, 86 });
+  return blend(lite(dayGlass), { 255, 214, 110 }, 1.0f - dayAmt);
+}
 float roamMin() { return scene == SC_BEACH ? 70 : (scene == SC_CITY ? 72 : (scene == SC_NORTHWEST ? 50 : 45)); }
 float roamMax() { return scene == SC_CITY ? 198 : 196; }
 
@@ -611,7 +660,7 @@ void sceneProps() {
       // Home: a little adobe house with a second story, roof beams, a wooden door and lit windows
       float H = houseX(), hy = groundY(H);
       Col adobe = lite({ 204, 136, 92 }), shade = lite({ 168, 104, 70 }), wood = lite({ 96, 58, 40 }), trim = lite({ 64, 170, 168 });
-      Col glow = blend(lite({ 110, 150, 180 }), { 255, 214, 110 }, 1.0f - dayAmt);
+      Col glow = windowGlow({ 110, 150, 180 });
       scaleOn(H, hy + 2, HOME_SCALE);
       fRR(H - 12, hy - 37, 22, 18, 3, shade);                 // upper room, set back
       fRect(H - 5, hy - 32, 7, 7, trim); fRect(H - 4, hy - 31, 5, 5, glow);
@@ -640,7 +689,7 @@ void sceneProps() {
       fRect(H - 5, hy - 11, 9, 14, lite({ 70, 42, 32 }));                          // door
       dot(H + 2, hy - 4, lite({ 230, 190, 110 }));
       fRect(H + 6, hy - 12, 7, 7, lite({ 70, 42, 32 }));
-      fRect(H + 7, hy - 11, 5, 5, blend(lite({ 110, 150, 180 }), { 255, 214, 110 }, 1.0f - dayAmt));
+      fRect(H + 7, hy - 11, 5, 5, windowGlow({ 110, 150, 180 }));
       scaleOff();
       break;
     }
@@ -695,7 +744,7 @@ void sceneProps() {
       fRect(H - 20, gy - 52, 40, 4, snowAmt > 0.3f ? snowCol : lite({ 112, 58, 52 }));
       fRect(H - 6, gy - 20, 12, 20, lite({ 70, 44, 40 }));
       fRect(H - 10, gy - 27, 20, 7, lite({ 255, 120, 150 }));
-      Col win = blend(lite({ 190, 215, 240 }), { 255, 214, 110 }, 1.0f - dayAmt);
+      Col win = windowGlow({ 190, 215, 240 });
       fRect(H - 15, gy - 44, 9, 11, win);
       fRect(H + 6, gy - 44, 9, 11, win);
       fRect(H - 9, gy - 2, 18, 3, lite({ 200, 200, 208 }));
@@ -1124,8 +1173,41 @@ Anchor drawCreature(const Pose& P) {
   }
 }
 
+// The creature is indoors, so only its home shows signs of life.
+// Asleep: Zzz drifts up from the roof, with a dream now and then. Sheltering from a storm: two eyes at the door.
+void drawAtHome(unsigned long now) {
+  HomeSpot h = homeSpot();
+  if (pet.mode == P_SLEEP) {
+    float topX = h.ax + (h.topX - h.ax) * h.s, topY = h.ay + (h.topY - h.ay) * h.s;   // the roof top, as drawn
+    canvas.setFont(&fonts::Font2);
+    canvas.setTextDatum(middle_center);
+    for (int i = 0; i < 3; i++) {
+      float p = fmodf(nowS * 0.3f + i / 3.0f, 1.0f);
+      uint8_t c = (uint8_t)(220 * sinf(p * PI));
+      canvas.setTextColor(canvas.color565(c, c, 255));
+      canvas.drawString("z", ri(topX + 4 + p * 10), ri(topY - 5 - p * 30));
+    }
+    if (now < bubbleUntil) {                                           // a dream
+      Anchor A = { topX - 4, topY - 2, topY, 8, topX, topY };
+      drawBubble(A, -1, bubbleIcon);
+    }
+    return;
+  }
+  scaleOn(h.ax, h.ay, h.s);                                            // the door stands ajar, and it peeks out
+  fRect(h.doorX + 1, h.doorY + 1, h.doorW - 2, h.doorH - 2, { 18, 16, 28 });
+  float ex = h.doorX + h.doorW * 0.5f, ey = h.doorY + h.doorH * 0.36f;
+  for (int side = -1; side <= 1; side += 2) {
+    float x0 = ex + side * 2.3f - 1;
+    if (now < blinkUntil) fRect(x0, ey + 1, 2, 1, { 200, 204, 220 });
+    else { fRect(x0, ey, 2, 2, C_WHITE); fRect(x0, ey + 1, 1, 1, C_INK); }
+  }
+  scaleOff();
+}
+
 void drawPet(unsigned long now) {
-  bool sleep = (pet.mode == P_SLEEP), dance = (pet.mode == P_DANCE), walking = (pet.mode == P_WALK);
+  if (petInside && doorAnim >= 1.0f) { drawAtHome(now); return; }
+  bool going = doorAnim > 0;                                           // on its way in or out of the door
+  bool dance = (pet.mode == P_DANCE), walking = (pet.mode == P_WALK) || going;
   bool eat = (pet.mode == P_EAT), dizzy = (pet.mode == P_DIZZY), grumpy = (now < grumpyUntil);
   bool slow = (petKind == PK_SQUATCH);
   float x = pet.x;
@@ -1136,37 +1218,29 @@ void drawPet(unsigned long now) {
   if (gameOn) ph = nowS * 14;                                          // running
 
   Pose P;
-  P.cx = x + ((weather == W_WIND && !sleep) ? -2 : 0);
+  P.cx = x + (weather == W_WIND ? -2 : 0);
   P.gy = groundY(x) - petLift;
+  if (going) {                                                         // step up to the doorsill where the door is off the ground
+    HomeSpot h = homeSpot();
+    float sill = h.ay + (h.doorY + h.doorH - h.ay) * h.s;
+    P.gy -= doorAnim * fmaxf(0.0f, groundY(x) - sill);
+  }
   P.d = pet.dir;
-  if (now < quirkUntil && quirk == 1 && !sleep) P.d = sinf(nowS * 14) > 0 ? 1 : -1;   // a quick spin
-  P.sy = sleep ? 0.62f : ((mood <= M_GLUM && !dance && !gameOn) ? 0.92f : 1.0f);      // droops a little when glum
+  if ((now < quirkUntil && quirk == 1) || now < spinUntil) P.d = sinf(nowS * 14) > 0 ? 1 : -1;   // a quick spin
+  P.sy = (mood <= M_GLUM && !dance && !gameOn) ? 0.92f : 1.0f;                        // droops a little when glum
   P.t = nowS; P.ph = ph;
-  P.walking = walking; P.sleep = sleep; P.dance = dance;
+  P.walking = walking; P.sleep = false; P.dance = dance;               // (it sleeps indoors now, out of sight)
   P.blink = now < blinkUntil || dizzy || grumpy;
-  P.bob = sleep ? 0 : dance ? fabsf(sinf(nowS * 8)) * 5 : eat ? fabsf(sinf(nowS * 11)) * 2.5f
+  P.bob = dance ? fabsf(sinf(nowS * 8)) * 5 : eat ? fabsf(sinf(nowS * 11)) * 2.5f
         : walking ? fabsf(sinf(ph)) * 3 : sinf(nowS * 2) * 1.2f;
   bool steps = (walking || dance) && petLift < 1;
   P.f1 = steps ? fmaxf(0.0f, sinf(ph)) * 3 : 0;
   P.f2 = steps ? fmaxf(0.0f, sinf(ph + PI)) * 3 : 0;
 
-  scaleOn(P.cx, P.gy, PET_SCALE);                                      // enlarge it around its feet
+  scaleOn(P.cx, P.gy, PET_SCALE * (1.0f - 0.5f * doorAnim));           // enlarge it around its feet (it shrinks away through the door)
   Anchor A = drawCreature(P);
   drawHat(A, P.d, hatNow());
-
-  if (sleep) {
-    canvas.setFont(&fonts::Font2);
-    canvas.setTextDatum(middle_center);
-    for (int i = 0; i < 3; i++) {
-      float p = fmodf(nowS * 0.3f + i / 3.0f, 1.0f);
-      uint8_t c = (uint8_t)(220 * sinf(p * PI));
-      canvas.setTextColor(canvas.color565(c, c, 255));
-      canvas.drawString("z", ri(wX(A.hx + 10 + p * 14)), ri(wY(A.top - 4 - p * 24)));
-    }
-    if (now < bubbleUntil) drawBubble(A, -P.d, bubbleIcon);            // a dream
-    scaleOff();
-    return;
-  }
+  if (going) { scaleOff(); return; }                                   // no umbrella or bubbles in the doorway
   if (dance) {
     for (int i = 0; i < 2; i++) {
       float p = fmodf(nowS * 0.5f + i / 2.0f, 1.0f);
@@ -1231,6 +1305,7 @@ void setScene(int s) {
   sceneSel = scene + 1;                    // picking by hand turns off "match my location"
   prefs.putUChar("sceneSel", (uint8_t)sceneSel);
   pet.x = 120; pet.mode = P_IDLE; pet.nextAt = 0;
+  petInside = false; doorAnim = 0;
   snowAmt = 0; wetAmt = 0;
   prefs.putUChar("scene", (uint8_t)scene);
   showLabel(SCENE_NAME[scene]);
@@ -1509,6 +1584,9 @@ void saveCare() {
   prefs.putUChar("hat", hatSel);
   prefs.putBool("sound", soundOn);
   prefs.putUShort("best", bestScore);
+  prefs.putFloat("pxp", playXpToday);
+  prefs.putUChar("pfirst", playFirsts);
+  prefs.putShort("pday", (int16_t)lastDayOfYear);
   if (timeOK) {
     lastSeenEpoch = (uint32_t)time(nullptr);
     prefs.putULong("seen", lastSeenEpoch);
@@ -1543,6 +1621,27 @@ void gainNeed(float& need, float amount) {
   float before = need;
   need = fminf(100.0f, need + amount);
   addXp((need - before) * 0.25f);
+}
+
+// XP for playing, whether or not a meter went up. Each kind of play pays a bonus the first time each day.
+// Any one kind of play only pays so much a day, and so does play as a whole, so levels take days rather
+// than an afternoon and it pays to do a bit of everything. Past the allowance the hearts and hops still
+// happen; they just stop counting.
+void playXp(int kind, float points) {
+  float room = PLAY_XP_PER_DAY - playXpToday;
+  if (room <= 0) return;
+  points = fminf(points, PLAY_XP_PER_KIND - playKindXp[kind]);
+  if (points < 0) points = 0;
+  playKindXp[kind] += points;
+  if (kind < PLAY_KINDS && !(playFirsts & (1 << kind))) {              // first time today for this kind of play
+    playFirsts |= (uint8_t)(1 << kind);
+    points += FIRST_PLAY_BONUS;
+    burst(FX_STAR, pet.x, petTopY(), 4, { 255, 226, 110 });
+  }
+  if (points <= 0) return;
+  if (points > room) points = room;
+  playXpToday += points;
+  addXp(points);
 }
 
 // The clock just got set: account for the time the toy was switched off.
@@ -1614,6 +1713,7 @@ void doBoop(unsigned long now) {
   sfxBoop();
   gainNeed(needFun, 1.5f);
   gainNeed(needLove, 1.0f);
+  playXp(PLAY_OTHER, 0.5f);
 }
 
 void doPet(unsigned long now) {                       // one stroke
@@ -1621,6 +1721,53 @@ void doPet(unsigned long now) {                       // one stroke
   spawnFx(FX_HEART, pet.x + random(-8, 9), petTopY(), random(-8, 9), -30, 1.0f, { 236, 64, 100 });
   if (millis() > soundBusyUntil) sfxPurr();
   gainNeed(needLove, 3.0f);
+  playXp(PLAY_PET, 0.5f);
+}
+
+// A trick, picked at random: the PWR button's job (serial key q)
+void doTrick(unsigned long now) {
+  static int lastTrick = -1;
+  if (now < trickBusyUntil || now < eatUntil || now < dizzyUntil || gameOn || petInside) return;
+  if (now < grumpyUntil) {                            // sulking: no tricks
+    spawnFx(FX_PUFF, pet.x, petTopY(), 0, -18, 0.6f, { 70, 72, 90 });
+    return;
+  }
+  trickBusyUntil = now + 1600;
+  int t = (int)random(5);
+  if (t == lastTrick) t = (t + 1) % 5;                // never the same one twice running
+  lastTrick = t;
+  switch (t) {
+    case 0: spinUntil = now + 1100; sfxPoint(); break;                                             // a spin
+    case 1: startHop(18); burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 }); sfxJump(); break;   // a big jump
+    case 2: danceUntil = now + 3000; sfxJingle(); break;                                           // a little dance
+    case 3:                                                                                        // blows kisses
+      for (int i = 0; i < 5; i++) spawnFx(FX_HEART, pet.x + random(-10, 11), petTopY(), random(-14, 15), -34, 1.1f, { 236, 64, 100 });
+      sfxPurr();
+      break;
+    default: startHop(10); confetti(pet.x, petTopY()); sfxCatch(); break;                          // party popper
+  }
+  gotoUntil = 0;
+  gainNeed(needFun, 1.0f);
+  playXp(PLAY_OTHER, 0.5f);
+}
+
+void gameJump();                              // defined further down, with the hop game
+
+// A short press of the PWR button, the one button you can reach once it is in its case
+void pwrTap(unsigned long now) {
+  bool wasAsleep = petAsleep();
+  lastTouchAt = now;
+  logTouches++;
+  stayUp(now);
+  if (ui != UI_WORLD) { ui = UI_WORLD; return; }      // closes a card or the menu
+  if (gameOn) { gameJump(); return; }                 // in the hop game it is a jump button
+  if (wasAsleep) { sfxYawn(); return; }               // wakes it, and out it comes
+  if (petInside) {                                    // sheltering from a storm: it pops out for a moment
+    gotoX = clampf(doorX() - 34, 40, 200);
+    gotoUntil = now + 5000;
+    return;
+  }
+  doTrick(now);
 }
 
 void doShake(unsigned long now) {
@@ -1694,6 +1841,7 @@ void drawBall() {
 // ---------- The hop game: tap to jump over what rolls by ----------
 void startGame(unsigned long now) {
   gameOn = true; gameScore = 0; gameLives = 3; gameSpeed = 80; jumpV = 0; petLift = 0; hopT = -1;
+  petInside = false; doorAnim = 0;
   for (int i = 0; i < 3; i++) obst[i].on = false;
   nextObstAt = now + 1500; gameOverAt = 0; hurtUntil = 0;
   ui = UI_WORLD; ball.on = false; treat.on = false;
@@ -1711,10 +1859,9 @@ void endGame(unsigned long now) {
   int funGain = 6 + gameScore * 2;
   if (funGain > 30) funGain = 30;
   gainNeed(needFun, (float)funGain);
-  int bonus = gameScore / 2;                           // a little XP for playing, capped per day
+  int bonus = gameScore / 2;                           // XP for playing; counts toward the day's play allowance
   if (bonus > 8) bonus = 8;
-  if (gameXpToday + bonus > 16) bonus = 16 - gameXpToday;
-  if (bonus > 0) { gameXpToday += (uint8_t)bonus; addXp((float)bonus); }
+  playXp(PLAY_GAME, (float)bonus);
   saveCare();
 }
 
@@ -1831,6 +1978,15 @@ void updatePet(float dt, unsigned long now) {
     else if (now < gotoUntil)     { chase = true; chaseX = gotoX; }
   }
 
+  // Home is indoors now: at bedtime and in storms it walks to its door and goes in. Anything else to do
+  // (a touch after bedtime, a snack, the ball, a tapped spot, a shake) brings it back out.
+  bool goHome = wantHome && !busy && !chase && !(wantDance && !night);
+  if (!goHome && petInside) {
+    petInside = false;
+    pet.dir = -1;
+    spawnFx(FX_PUFF, doorX(), groundY(doorX()) - 6, 0, -10, 0.5f, C_WHITE);
+  }
+
   if (busy) {
     pet.mode = now < eatUntil ? P_EAT : P_DIZZY;
   } else if (chase) {
@@ -1844,6 +2000,7 @@ void updatePet(float dt, unsigned long now) {
       eatUntil = now + 2400;
       sfxMunch();
       gainNeed(needFood, treat.bolt ? 10.0f : 12.0f);
+      playXp(PLAY_SNACK, 1.0f);
     } else if (ball.on) {
       pet.mode = P_IDLE;
       if (ball.y > groundY(ball.x) - 16) {             // caught the ball
@@ -1852,6 +2009,7 @@ void updatePet(float dt, unsigned long now) {
         burst(FX_STAR, pet.x, petMidY() - 6, 6, { 255, 226, 110 });
         sfxCatch();
         gainNeed(needFun, 5.0f);
+        playXp(PLAY_FETCH, 2.0f);
       }
     } else {                                           // reached the tapped spot
       gotoUntil = 0;
@@ -1860,8 +2018,8 @@ void updatePet(float dt, unsigned long now) {
   } else if (wantDance && !night) {
     pet.mode = P_DANCE;
   } else if (wantHome) {
-    if (fabsf(pet.x - homeX()) > 2.0f) { pet.mode = P_WALK; pet.tx = homeX(); }
-    else pet.mode = night ? P_SLEEP : P_HIDE;
+    if (!petInside && fabsf(pet.x - doorX()) > 2.0f) { pet.mode = P_WALK; pet.tx = doorX(); }
+    else { petInside = true; pet.x = doorX(); pet.mode = night ? P_SLEEP : P_HIDE; }
   } else {
     if (pet.mode != P_IDLE && pet.mode != P_WALK) { pet.mode = P_IDLE; pet.nextAt = now + 800; }
     if (pet.mode == P_IDLE && now > pet.nextAt && !sulking) {
@@ -1877,6 +2035,7 @@ void updatePet(float dt, unsigned long now) {
     else { pet.dir = d > 0 ? 1 : -1; pet.x += pet.dir * speed * dt; }
   }
   pet.x = clampf(pet.x, 38, 202);
+  doorAnim = clamp01(doorAnim + (petInside ? dt : -dt) / 0.4f);        // slips in or out of the door in under half a second
 
   if (now > nextBlinkAt) { blinkUntil = now + 140; nextBlinkAt = now + random(2000, 6000); }
 }
@@ -1892,7 +2051,11 @@ void careTick(float dt, unsigned long now) {
     needFun  = fmaxf(0.0f, needFun - FUN_PER_DAY * k);
     needLove = fmaxf(0.0f, needLove - LOVE_PER_DAY * k);
   }
-  if (pet.mode == P_DANCE) gainNeed(needFun, 0.6f * dt);                 // dancing to music is fun
+  if (pet.mode == P_DANCE) {                                             // dancing to music is fun
+    gainNeed(needFun, 0.6f * dt);
+    danceXpS += dt;
+    if (danceXpS >= 10) { danceXpS -= 10; playXp(PLAY_DANCE, 1.0f); }
+  }
   if (micLevel > 0.30f && micLevel < MIC_DANCE_LEVEL && millis() > soundBusyUntil)
     needLove = fminf(100.0f, needLove + 0.01f * dt);                     // it likes hearing people nearby
 
@@ -1947,9 +2110,16 @@ void careTick(float dt, unsigned long now) {
     else if (quirk == 2) pet.dir = -pet.dir;
   }
 
-  // New day: the game XP allowance resets
+  // New day: the play XP allowance and the first-of-the-day bonuses start over.
+  // With no clock (demo mode) a "day" is 24 hours of running.
   int mon, mday, yday, hour;
-  if (localDate(mon, mday, yday, hour) && yday != lastDayOfYear) { lastDayOfYear = yday; gameXpToday = 0; }
+  bool newDay = false;
+  if (localDate(mon, mday, yday, hour)) { if (yday != lastDayOfYear) { lastDayOfYear = yday; newDay = true; } }
+  else if (now - playDayStartMs > 86400000UL) newDay = true;
+  if (newDay) {
+    playDayStartMs = now; playXpToday = 0; playFirsts = 0;
+    for (int i = 0; i <= PLAY_KINDS; i++) playKindXp[i] = 0;
+  }
 
   if (now > nextSaveAt) { nextSaveAt = now + 15UL * 60UL * 1000UL; saveCare(); }
 }
@@ -2433,7 +2603,7 @@ void logTick(unsigned long now) {
     logBootPending = false;
     logWasAsleep = petAsleep();
     char note[64];
-    snprintf(note, sizeof(note), "v0.5.4; %s", resetWhy());
+    snprintf(note, sizeof(note), "v" FW_VERSION "; %s", resetWhy());
     logLine("start", note);
     nextLogAt = now + LOG_EVERY_MIN * 60000UL;
   }
@@ -2466,9 +2636,11 @@ void logWipe() {
 // ---------- Power: battery, backlight, PWR button ----------
 void powerOff(const char* why) {
   Serial.printf("Powering off: %s\n", why);
-  logLine("power off", why);
-  saveCare();
-  savePowerNote();
+  if (!noSaves) {
+    logLine("power off", why);
+    saveCare();
+    savePowerNote();
+  }
   ledcWrite(PIN_BL, 0);
   unsigned long start = millis();
   while (digitalRead(PIN_PWR_KEY) == LOW && millis() - start < 6000) delay(20);   // wait for the button to be let go
@@ -2580,23 +2752,34 @@ void updatePower(unsigned long now) {
       runMin += dtMin;
     }
     if (batPresent && now > nextRunSaveAt) { nextRunSaveAt = now + 5UL * 60000UL; savePowerNote(); }
-    if (vbat > 3.50f) batSeenOk = true;   // only trust "empty" after seeing a healthy battery since power-on
-    if (batPresent && batSeenOk && !charging && vbat < 3.30f) {
+    // Empty battery: save and switch off. Once it has seen a healthy battery since power-on, 15 seconds under
+    // 3.30 V is enough. If it started up already low it has not, so it waits for 3 steady minutes instead: long
+    // enough that one odd reading cannot switch it off, and that a charger quietly lifting the voltage shows.
+    if (vbat > 3.50f) batSeenOk = true;
+    bool climbing = vbatHist[0] > 2.5f && vbat - vbatHist[0] > 0.03f;
+    if (batPresent && !charging && vbat < 3.30f && (batSeenOk || !climbing)) {
       if (!lowBatSince) lowBatSince = now;
-      else if (now - lowBatSince > 15000) powerOff("battery is empty");
+      else if (now - lowBatSince > (batSeenOk ? 15000UL : 180000UL))
+        powerOff(batSeenOk ? "battery is empty" : "battery is empty (already low at start-up)");
     } else lowBatSince = 0;
+    // Never set up, on the battery, and nobody has touched it for 10 minutes: most likely it got switched on
+    // by accident inside its gift box. Switch off rather than run the battery flat before it is unwrapped.
+    if (!everSetUp && batPresent && !charging && now - lastTouchAt > 600000UL) powerOff("never set up and left alone");
   }
   // Backlight: dim while it sleeps, wake up for a touch
   float target = (petAsleep() && now - lastTouchAt > 12000) ? BRIGHT_SLEEP : BRIGHT_DAY;
   blNow += (target - blNow) * 0.08f;
   ledcWrite(PIN_BL, (uint32_t)(blNow * 10.23f));
-  // PWR button: hold 2 seconds to power off
+  // PWR button: a short press is a trick, a 2-second hold powers off
   bool pressed = digitalRead(PIN_PWR_KEY) == LOW;
   if (!pwrArmed) { if (!pressed && now > 1500) pwrArmed = true; }      // ignore the press that switched it on
   else if (pressed) {
     if (!pwrDownAt) pwrDownAt = now;
     else if (now - pwrDownAt > 2000) powerOff("PWR button");
-  } else pwrDownAt = 0;
+  } else {
+    if (pwrDownAt && now - pwrDownAt >= 40 && now - pwrDownAt < 900) pwrTap(now);
+    pwrDownAt = 0;
+  }
 }
 
 // ---------- Microphone: loud, steady sound = dance ----------
@@ -2763,6 +2946,7 @@ void resolveScene() {
   if (want != scene) {
     scene = want;
     pet.x = 120; pet.mode = P_IDLE; pet.nextAt = 0;
+    petInside = false; doorAnim = 0;
     snowAmt = 0; wetAmt = 0;
     prefs.putUChar("scene", (uint8_t)scene);
     Serial.printf("Scene -> %s\n", SCENE_NAME[scene]);
@@ -2867,8 +3051,25 @@ void wifiOff() {
   wifiBusy = false;
 }
 
+// Serial key T: can this board make secure (HTTPS) connections? Over-the-air updates will need them.
+// Tries the weather service and GitHub, and says how long each took and how much memory was left.
+void httpsTest() {
+  const char* names[2] = { "weather service", "GitHub" };
+  const char* urls[2] = { "https://api.open-meteo.com/v1/forecast?latitude=40&longitude=-100&current=temperature_2m",
+                          "https://raw.githubusercontent.com/Gnar5/companion_tamagotchi/main/README.md" };
+  for (int i = 0; i < 2; i++) {
+    String body;
+    unsigned long t0 = millis();
+    bool ok = httpGetOnce(urls[i], body, true);
+    Serial.printf("SECURE TEST %d (%s): %s in %lu ms, %u bytes, free memory %u, task stack left %u\n", i + 1, names[i],
+                  ok ? "PASS" : "FAIL", (unsigned long)(millis() - t0), (unsigned)body.length(),
+                  (unsigned)ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
+  }
+}
+
 // Call while WiFi is connected. Returns true if the weather came through.
 bool refreshFromInternet() {
+  if (wantHttpsTest) { wantHttpsTest = false; httpsTest(); }
   if (!timeOK) syncClock();
   if (city.length()) { if (!haveLoc) geocodeCity(); }
   else if (!locatedThisBoot) locateByInternet();      // moves with the toy: new place, new scene and weather
@@ -2995,6 +3196,7 @@ void onParamsSaved() {
   if (wm.server && wm.server->hasArg("pet"))   { petKind = wm.server->arg("pet").toInt() % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
   paramsChanged = true;
   prefs.putBool("setupDone", true);
+  everSetUp = true;
   Serial.printf("Saved: city \"%s\", scene choice %d, creature %s\n", city.length() ? city.c_str() : "(find automatically)", sceneSel, PET_NAME[petKind]);
 }
 
@@ -3028,6 +3230,44 @@ void afterConnect() {
   if (!demoMode) setWeather(pickWeather());
 }
 
+// ---------- Reset for gift wrapping (serial key G, twice) ----------
+// Gets a unit ready to give away. Forgets this house's WiFi, the name, the city, all progress and the battery
+// log, so the new owner starts at the Setup screen with a full, happy creature on "Day 1". Keeps the creature,
+// its colors and the picture style. Then it switches off; the next press of PWR is the new owner's first start.
+void wrapReset() {
+  if (netJob == 1) { Serial.println("Busy fetching the weather. Try again in a few seconds."); return; }
+  Serial.println("Resetting for gift wrapping...");
+  wifiOff();
+  uint8_t keepPet = (uint8_t)petKind, keepPal = petPal;
+  bool keepZoom = viewZoom;
+  prefs.clear();
+  prefs.putUChar("pet", keepPet);
+  prefs.putUChar("pal", keepPal);
+  prefs.putBool("zoom", keepZoom);
+  prefs.putFloat("food", 100); prefs.putFloat("fun", 100); prefs.putFloat("love", 100);
+  wm.resetSettings();                      // forget the WiFi network
+  WiFi.mode(WIFI_OFF);
+  if (logOK) { FFat.remove(LOG_FILE); FFat.remove(LOG_OLD); }
+  Serial.printf("Done. Unit ID %s, creature: %s (%s). It will start at the Setup screen.\n", unitId, PET_NAME[keepPet], PALS[keepPet][keepPal].name);
+  Serial.println("Switching off. Unplug it now; pressing PWR starts it fresh.");
+  canvas.fillScreen(canvas.color565(16, 20, 40));
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(canvas.color565(255, 194, 77));
+  canvas.setFont(&fonts::Font4);
+  canvas.drawString("Ready to wrap", 120, 96);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setFont(&fonts::Font2);
+  char line[32];
+  snprintf(line, sizeof(line), "Unit %s", unitId);
+  canvas.drawString(line, 120, 128);
+  canvas.drawString("Unplug me now", 120, 150);
+  presentFrame();
+  ledcWrite(PIN_BL, (uint32_t)(BRIGHT_DAY * 10.23f));
+  delay(4000);
+  noSaves = true;                          // nothing gets written back on the way out
+  powerOff("reset for gift wrapping");
+}
+
 // ---------- Buttons and the serial keys ----------
 void handleInput(unsigned long now) {
   while (Serial.available()) {
@@ -3059,6 +3299,17 @@ void handleInput(unsigned long now) {
       case 'i': ui = (ui == UI_STATUS) ? UI_WORLD : UI_STATUS; uiUntil = now + 9000; break;
       case 'k': doShake(now); break;
       case 'l': addXp(10); Serial.printf("XP %d, level %d\n", (int)xpF, level); break;
+      case 'q': doTrick(now); break;
+      case 'T': if (!haveWifi) Serial.println("The secure connection test needs WiFi set up first.");
+                else { wantHttpsTest = true; fetchNow = true; Serial.println("Testing the secure (HTTPS) connection. Results in a few seconds..."); }
+                break;
+      case 'G': if (wrapAskAt && now - wrapAskAt < 8000) wrapReset();
+                else {
+                  wrapAskAt = now;
+                  Serial.println("Reset for gift wrapping? This forgets the WiFi, name, city, all progress and the battery log");
+                  Serial.println("(the creature and its colors are kept), then switches off. Type G again within 8 seconds to do it.");
+                }
+                break;
       case 'v': { char bt[20]; batteryText(bt, sizeof(bt));
                   Serial.printf("Battery pin %d mV -> %.2f V now, %.2f V smoothed, %d%%, %s. Card says \"%s\". On battery %d min, last stretch %d min.\n",
                                 (int)analogReadMilliVolts(PIN_BAT), lastBatV, vbat, batPct,
@@ -3069,15 +3320,14 @@ void handleInput(unsigned long now) {
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
   }
-  // BOOT button: tap = info (demo: weather), hold 1 s = creature, 3 s = scene, 6 s = setup (decided on release)
+  // BOOT button (a pinhole once it is in its case): tap = time (demo: next weather), hold 6 s = setup screen.
+  // Decided on release. Anything in between does nothing, so a slip of the pin cannot change the creature.
   bool btn = digitalRead(PIN_BTN);
   if (!btn && btnWas) btnDownAt = now;
   if (btn && !btnWas) {
     unsigned long held = now - btnDownAt;
     if (held > 5500) wantPortal = true;
-    else if (held > 2500) setScene(scene + 1);
-    else if (held > 700) setPet(petKind + 1);
-    else if (held > 30) {
+    else if (held > 30 && held < 1500) {
       if (demoMode) { autoWeather = false; setWeather((Weather)((weather + 1) % W_COUNT)); }
       else showInfo();
     }
@@ -3144,7 +3394,13 @@ void setup() {
   lastRunMin = prefs.getUShort("lastRun", 0);
   bornEpoch = prefs.getULong("born", 0);
   lastSeenEpoch = prefs.getULong("seen", 0);
+  playXpToday = prefs.getFloat("pxp", 0);
+  playFirsts = prefs.getUChar("pfirst", 0);
+  lastDayOfYear = prefs.getShort("pday", -1);
+  everSetUp = prefs.getBool("setupDone", false);
   makePersonality();
+  uint64_t chip = ESP.getEfuseMac();       // the unit ID is the last three bytes of the chip's address, as usually written
+  snprintf(unitId, sizeof(unitId), "%02X%02X%02X", (unsigned)((chip >> 24) & 0xFF), (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
 
 #if USE_MIC
   mic.setPins(MIC_SCK, MIC_WS, -1, MIC_SD);
@@ -3158,7 +3414,7 @@ void setup() {
     xTaskCreatePinnedToCore(soundTask, "sound", 4096, nullptr, 1, nullptr, 0);
   }
   Serial.println(spkOK ? "Speaker started." : "Speaker failed to start; running silent.");
-  xTaskCreatePinnedToCore(netTask, "internet", 12288, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "internet", 16384, nullptr, 1, nullptr, 0);   // room for secure connections
 
   touchOK = true;                          // the touch chip takes a second or two to wake; the loop keeps asking
   imuOK = imuBegin();
@@ -3196,9 +3452,9 @@ void setup() {
   nextSaveAt = now + 15UL * 60UL * 1000UL;
   nextChargeSnackAt = now + 20000;
   lastTouchAt = now;
-  Serial.printf("Companion world v0.5.4 ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
-  Serial.printf("This one is %s and loves %s weather. Level %d.\n", pepWord(), WX_NAME[favWeather], level);
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l v z | L battery log, W wipe it");
+  Serial.printf("Companion world v" FW_VERSION " ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
+  Serial.printf("Unit ID %s. This one is %s and loves %s weather. Level %d.\n", unitId, pepWord(), WX_NAME[favWeather], level);
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it | T secure test | G G gift-wrap reset");
 }
 
 void loop() {

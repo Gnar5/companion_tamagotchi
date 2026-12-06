@@ -35,10 +35,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.5 | A bigger creature and proper houses: an adobe house, a log cabin, a beach hut on stilts, a brownstone. A Character screen for picking the creature, its colors and its hat on the device. Holiday hats that turn up by the calendar, from New Year to Christmas. |
 | v0.5.1 to v0.5.3 | Honesty about the battery. The board has no fuel gauge, so the percent comes from voltage: shown in steps of 10, hidden while charging, with a counter for time on battery. |
 | v0.5.4 | A battery log. It keeps a diary in its own storage: a line every 10 minutes, plus every start-up, plug-in, bedtime and power-off. First real result: about 9 hours on a charge, mostly asleep overnight. |
+| v0.5.5 | It moved indoors. At bedtime it walks into its house, the lights go out and the Zzz drifts up from the roof; in a storm it shelters inside and peeks out of the door. Needs now run down in about a week. Playing earns XP as well as care, with a bonus for the first pet, fetch, dance, game and snack of each day. The PWR button does a random trick. A reset gets a unit ready to give away. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.4 on Serial)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.5 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed.
@@ -47,10 +48,8 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 
 Planned, not built yet:
 
-- **It sleeps inside its house.** At bedtime it walks in and the Zzz drifts out of the house.
 - **Tap the house to go inside.** An interior that fills up with furniture and wall art as it levels up.
-- **Faster needs.** About a week from full to empty, down from two.
-- **A real job for the BOOT button.**
+- **Longer battery life.** A screen that rests when nobody is looking.
 - **A printed case.** A keychain-style shell with room for the battery.
 - **Updates over WiFi**, so a finished unit never needs a cable again.
 - **Friend waves.** Two companions in different houses saying hello to each other.
@@ -61,10 +60,12 @@ Planned, not built yet:
 - Four scenes (desert, northwest forest, beach, city) and four creatures (dinosaur, sasquatch, axolotl, kitten), each with four color combos
 - Ten weather states drawn as the actual sky, with real local time and weather from Open-Meteo (no account or API key)
 - Touch: tap to boop, rub to pet, tap the ground to call it over, swipe to throw a ball, swipe up for the status card, hold for the menu
-- Needs, moods, XP and levels, unlockable hats, holiday hats by the calendar
+- Needs that run down over about a week, moods, XP and levels, unlockable hats, holiday hats by the calendar
+- XP from care and from play: petting, fetch, dancing, snacks, the game and tricks, with a first-of-the-day bonus for each
 - A one-tap hop game
 - Dances to loud, steady music
-- Sleeps from 10 pm to 6 am with the screen dimmed; a touch keeps it up 10 minutes
+- Sleeps inside its house from 10 pm to 6 am with the screen dimmed; a touch brings it out for 10 minutes
+- Shelters indoors in a storm and peeks out of the door
 - Battery level from voltage, shown in steps of 10, with a time-on-battery counter
 
 ## Hardware
@@ -119,6 +120,7 @@ The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` an
 | Swipe down | Closes a card, or shows the time |
 | Hold 1 second | Menu: Snack, Play / Character, Sound, Setup |
 | Shake the toy | It gets dizzy |
+| PWR button, tap | It does a trick (in the hop game: jump) |
 | PWR button, hold 2 s | Saves and powers off |
 | BOOT button | Tap = time. Hold 6 s = setup screen. |
 
@@ -129,11 +131,13 @@ Type a letter and press Enter:
 ```
 s scene   c creature   m dance   x demo on/off   p setup   r refresh weather
 w next weather (demo)  d noon (demo)  n midnight (demo)
-b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP
+b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP  q trick
 o next color combo   e Character screen   H try on the holiday hats
 v print the battery reading
 L print the battery log (CSV)   W wipe the battery log
 z swap the picture style (whole world stretched / exact 2x with the edges cropped)
+T test the secure (HTTPS) connection
+G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
 
 ## Things to tune
