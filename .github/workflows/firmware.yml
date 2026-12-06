@@ -55,7 +55,9 @@ jobs:
           arduino-cli core list
           arduino-cli lib list
           # For the record: does this core support going back after a bad update, and does it carry the certificate bundle?
-          grep -h "CONFIG_APP_ROLLBACK_ENABLE\|CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE\|CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=" ~/.arduino15/packages/esp32/tools/esp32-arduino-libs/*/esp32s3/sdkconfig || true
+          for f in $(find ~/.arduino15/packages/esp32 -name sdkconfig -path '*esp32s3*' | head -3); do
+            echo "$f"; grep -h "CONFIG_APP_ROLLBACK_ENABLE\|CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE\|CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=" "$f" || true
+          done
 
       - name: Compile
         run: |

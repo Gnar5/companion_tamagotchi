@@ -31,6 +31,7 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 - **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
 - **Text is drawn as blocks**, not letters. That is enough to see where text lands.
 - The sketch's `usbHostSeen()` reads `simUsbHost` when `SIM_USB_HOST` is defined, which is how tests plug a computer in.
+- **Updates are faked end to end**: the manifest and the firmware file are whatever `sim::otaManifest`, `sim::otaBinSize`, `sim::otaMd5` and `sim::otaDeliver` say, `sim::certOk` is whether GitHub's certificate checks out, and a restart throws `SimHalt`. `sim::pendingVerify` makes a start-up count as a freshly installed version on trial.
 
 ## What it cannot tell you
 

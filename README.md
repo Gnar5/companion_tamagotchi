@@ -36,10 +36,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.5.1 to v0.5.3 | Honesty about the battery. The board has no fuel gauge, so the percent comes from voltage: shown in steps of 10, hidden while charging, with a counter for time on battery. |
 | v0.5.4 | A battery log. It keeps a diary in its own storage: a line every 10 minutes, plus every start-up, plug-in, bedtime and power-off. First real result: about 9 hours on a charge, mostly asleep overnight. |
 | v0.5.5 | It moved indoors. At bedtime it walks into its house, the lights go out and the Zzz drifts up from the roof; in a storm it shelters inside and peeks out of the door. Needs now run down in about a week. Playing earns XP as well as care, with a bonus for the first pet, fetch, dance, game and snack of each day. The PWR button does a random trick. A reset gets a unit ready to give away. |
+| v0.6.0 | Updates over WiFi. Once a day it asks this repository whether a newer version is published. It installs by itself while asleep or left alone, checks the download, and goes back to the old version if the new one fails to start. GitHub builds every version, and a release is one small file edit (see [`ota/`](ota/)). |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.5 on Serial)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.6.0 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
@@ -51,7 +52,6 @@ Planned, not built yet:
 - **Tap the house to go inside.** An interior that fills up with furniture and wall art as it levels up.
 - **Longer battery life.** A screen that rests when nobody is looking.
 - **A printed case.** A keychain-style shell with room for the battery.
-- **Updates over WiFi**, so a finished unit never needs a cable again.
 - **Friend waves.** Two companions in different houses saying hello to each other.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
@@ -66,6 +66,7 @@ Planned, not built yet:
 - Dances to loud, steady music
 - Sleeps inside its house from 10 pm to 6 am with the screen dimmed; a touch brings it out for 10 minutes
 - Shelters indoors in a storm and peeks out of the door
+- Updates itself over WiFi from this repository, so a finished unit never needs a cable again
 - Battery level from voltage, shown in steps of 10, with a time-on-battery counter
 
 ## Hardware
@@ -137,6 +138,7 @@ v print the battery reading
 L print the battery log (CSV)   W wipe the battery log
 z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 T test the secure (HTTPS) connection
+U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
 
