@@ -1,8 +1,8 @@
 {
-  "version": "0.6.2",
-  "bin": "firmware-0.6.2.bin",
-  "size": 1591792,
-  "md5": "6a7028d0d109423dad96dead3612751b",
+  "version": "0.6.3",
+  "bin": "firmware-0.6.3.bin",
+  "size": 1591808,
+  "md5": "d7f543104f3fe33150c96c62174e7a4d",
   "units": "774924",
-  "notes": ""
+  "notes": "Battery reads true now"
 }
