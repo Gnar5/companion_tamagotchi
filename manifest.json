@@ -1,8 +1,8 @@
 {
-  "version": "0.6.1",
-  "bin": "firmware-0.6.1.bin",
-  "size": 1591360,
-  "md5": "e5787e3c767ecfb062bfdf12ba83aab2",
+  "version": "0.6.2",
+  "bin": "firmware-0.6.2.bin",
+  "size": 1591792,
+  "md5": "6a7028d0d109423dad96dead3612751b",
   "units": "774924",
-  "notes": "Updated over WiFi!"
+  "notes": ""
 }
