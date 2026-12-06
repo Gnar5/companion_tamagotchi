@@ -1,0 +1,579 @@
+// Fake hardware for running the real companion sketch on a desktop.
+// Everything the sketch touches on the board is replaced with something the tests can steer and inspect.
+#pragma once
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cstdarg>
+#include <cmath>
+#include <cctype>
+#include <ctime>
+#include <time.h>
+#include <string>
+#include <map>
+#include <vector>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <new>
+#include <algorithm>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
+
+typedef uint8_t byte;
+#define PI 3.1415926535897932384626433832795
+#define HIGH 1
+#define LOW 0
+#define INPUT 0
+#define OUTPUT 1
+#define INPUT_PULLUP 2
+#define constrain(v, lo, hi) ((v) < (lo) ? (lo) : ((v) > (hi) ? (hi) : (v)))
+
+// ---------- What the tests can steer ----------
+struct SimHalt { std::string why; };          // thrown when the board would lose power or go to deep sleep
+
+namespace sim {
+  inline unsigned long ms = 0;                // milliseconds since "power on"
+  inline long long epochAtBoot = 1796500000;  // wall-clock time when this boot started (UTC seconds)
+  inline bool clockSet = false, ntpWorks = true;
+  inline std::string dir = "/tmp/simstate";   // where things that survive a restart are kept
+  // power
+  inline float batV = 0;                      // battery pin voltage; 0 = no battery
+  inline bool usbPower = true;                // USB is supplying power
+  inline bool pwrKey = false, bootKey = false;
+  inline int pwrHold = 0;
+  inline int backlight = 0;
+  inline int resetReason = 1;
+  // touch
+  inline bool tDown = false, tLift = false;
+  inline int tX = 0, tY = 0;
+  // motion and sound
+  inline float accelG = 1.0f;
+  inline float micLevel = 0;
+  inline int notes = 0;
+  // network
+  inline bool wifiSaved = false, wifiInRange = true, wifiConnected = false;
+  inline bool plainWorks = true, httpsWorks = true;
+  inline float wxTemp = 70, wxWind = 5, wxGust = 8; inline int wxCode = 0; inline long wxUtcOff = -25200;
+  inline std::string wxRegion = "Nevada";
+  inline bool portalUser = false; inline std::string portalCity = "", portalOwner = ""; inline int portalScene = 0, portalPet = 2;
+  inline int portalsShown = 0, wifiErased = 0;
+  inline std::vector<std::string> urls;
+  // screen
+  inline long frames = 0; inline uint32_t frameSum = 0;
+  inline uint64_t mac = 0x0000A1B2C3D4E5F6ULL;
+  inline std::string serialOut;
+  inline bool serialEcho = false;
+}
+inline bool simUsbHost = false;
+
+inline long long sim_time_now() { return sim::clockSet ? sim::epochAtBoot + (long long)(sim::ms / 1000) : (long long)(sim::ms / 1000); }
+#define time(x) ((time_t)sim_time_now())
+
+inline unsigned long millis() { return sim::ms; }
+inline void delay(unsigned long d) { sim::ms += d; }
+inline void delayMicroseconds(unsigned long) {}
+inline long random(long n) { return n <= 0 ? 0 : rand() % n; }
+inline long random(long a, long b) { return b <= a ? a : a + rand() % (b - a); }
+inline void randomSeed(unsigned long) {}
+inline uint32_t esp_random() { return (uint32_t)rand(); }
+inline void* ps_malloc(size_t n) { return malloc(n); }
+inline void configTime(long, int, const char*, const char*) { if (sim::ntpWorks && sim::wifiConnected) sim::clockSet = true; }
+
+// ---------- String ----------
+class String {
+ public:
+  std::string s;
+  String() {}
+  String(const char* c) : s(c ? c : "") {}
+  String(const std::string& x) : s(x) {}
+  String(char c) : s(1, c) {}
+  String(int v) : s(std::to_string(v)) {}
+  String(unsigned int v) : s(std::to_string(v)) {}
+  String(long v) : s(std::to_string(v)) {}
+  String(unsigned long v) : s(std::to_string(v)) {}
+  String(float v, int dec = 2) { char b[48]; snprintf(b, sizeof(b), "%.*f", dec, (double)v); s = b; }
+  String(double v, int dec = 2) { char b[48]; snprintf(b, sizeof(b), "%.*f", dec, v); s = b; }
+  unsigned int length() const { return (unsigned int)s.size(); }
+  const char* c_str() const { return s.c_str(); }
+  void trim() {
+    size_t a = 0, b = s.size();
+    while (a < b && isspace((unsigned char)s[a])) a++;
+    while (b > a && isspace((unsigned char)s[b - 1])) b--;
+    s = s.substr(a, b - a);
+  }
+  int indexOf(char c, unsigned int from = 0) const { size_t p = s.find(c, from); return p == std::string::npos ? -1 : (int)p; }
+  int indexOf(const String& t, unsigned int from = 0) const { size_t p = s.find(t.s, from); return p == std::string::npos ? -1 : (int)p; }
+  String substring(unsigned int from, unsigned int to = 0xFFFFFFFFu) const {
+    if (from >= s.size()) return String();
+    if (to > s.size()) to = (unsigned int)s.size();
+    return String(s.substr(from, to > from ? to - from : 0));
+  }
+  float toFloat() const { return strtof(s.c_str(), nullptr); }
+  long toInt() const { return atol(s.c_str()); }
+  char operator[](unsigned int i) const { return i < s.size() ? s[i] : 0; }
+  String& operator+=(const String& o) { s += o.s; return *this; }
+  String& operator+=(const char* o) { s += o; return *this; }
+  String& operator+=(char o) { s += o; return *this; }
+  String& operator+=(int o) { s += std::to_string(o); return *this; }
+  bool operator==(const String& o) const { return s == o.s; }
+  bool operator==(const char* o) const { return s == o; }
+  bool operator!=(const String& o) const { return s != o.s; }
+  bool operator!=(const char* o) const { return s != o; }
+  friend String operator+(String a, const String& b) { a.s += b.s; return a; }
+};
+
+// ---------- Serial ----------
+struct SerialFake {
+  std::deque<char> in;
+  void begin(int) {}
+  int available() { return (int)in.size(); }
+  int read() { if (in.empty()) return -1; char c = in.front(); in.pop_front(); return (unsigned char)c; }
+  void emit(const char* t) { sim::serialOut += t; if (sim::serialEcho) fputs(t, stdout); }
+  size_t write(uint8_t c) { char b[2] = { (char)c, 0 }; emit(b); return 1; }
+  void print(const char* t) { emit(t); }
+  void print(const String& t) { emit(t.c_str()); }
+  void println(const char* t) { emit(t); emit("\n"); }
+  void println(const String& t) { emit(t.c_str()); emit("\n"); }
+  void println() { emit("\n"); }
+  void printf(const char* fmt, ...) __attribute__((format(printf, 2, 3))) {
+    char b[1024]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof(b), fmt, ap); va_end(ap); emit(b);
+  }
+};
+inline SerialFake Serial;
+
+// ---------- Pins ----------
+#define SIM_PIN_BL 5
+#define SIM_PIN_BAT 8
+#define SIM_PIN_PWR_KEY 6
+#define SIM_PIN_PWR_HOLD 7
+#define SIM_PIN_BTN 0
+inline void pinMode(int, int) {}
+inline int digitalRead(int pin) {
+  if (pin == SIM_PIN_PWR_KEY) return sim::pwrKey ? LOW : HIGH;
+  if (pin == SIM_PIN_BTN) return sim::bootKey ? LOW : HIGH;
+  return HIGH;
+}
+inline void digitalWrite(int pin, int v) {
+  if (pin == SIM_PIN_PWR_HOLD) {
+    sim::pwrHold = v;
+    if (v == LOW && !sim::usbPower) throw SimHalt{ "power cut (battery latch released)" };
+  }
+}
+inline uint32_t analogReadMilliVolts(int pin) {
+  if (pin != SIM_PIN_BAT) return 0;
+  float jitter = ((rand() % 21) - 10) / 1000.0f;     // a little ADC noise, in volts at the battery
+  float v = sim::batV > 0.1f ? sim::batV + jitter : 0;
+  return (uint32_t)(v / 3.0f * 0.990476f * 1000.0f);
+}
+inline void analogReadResolution(int) {}
+inline bool ledcAttach(int, int, int) { return true; }
+inline void ledcWrite(int pin, uint32_t duty) { if (pin == SIM_PIN_BL) sim::backlight = (int)duty; }
+
+// ---------- Chip ----------
+struct EspFake {
+  uint64_t getEfuseMac() { return sim::mac; }
+  uint32_t getFreeHeap() { return 200000; }
+};
+inline EspFake ESP;
+enum esp_reset_reason_t { ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST_SW, ESP_RST_PANIC, ESP_RST_INT_WDT, ESP_RST_TASK_WDT,
+                          ESP_RST_WDT, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT, ESP_RST_SDIO, ESP_RST_USB };
+inline esp_reset_reason_t esp_reset_reason() { return (esp_reset_reason_t)sim::resetReason; }
+typedef int gpio_num_t;
+inline void esp_sleep_enable_ext0_wakeup(gpio_num_t, int) {}
+[[noreturn]] inline void esp_deep_sleep_start() { throw SimHalt{ "deep sleep" }; }
+
+// ---------- FreeRTOS bits ----------
+struct SimQueue { int waiting = 0; };
+typedef SimQueue* QueueHandle_t;
+typedef int BaseType_t;
+#define pdTRUE 1
+#define pdFALSE 0
+#define portMAX_DELAY 0xFFFFFFFFu
+#define pdMS_TO_TICKS(x) (x)
+inline QueueHandle_t xQueueCreate(int, int) { return new SimQueue(); }
+inline BaseType_t xQueueSend(QueueHandle_t, const void*, int) { sim::notes++; return pdTRUE; }
+inline BaseType_t xQueueReceive(QueueHandle_t, void*, unsigned) { return pdFALSE; }
+inline int uxQueueMessagesWaiting(QueueHandle_t) { return 0; }
+inline BaseType_t xTaskCreatePinnedToCore(void (*)(void*), const char*, int, void*, int, void*, int) { return pdTRUE; }
+inline void vTaskDelay(int) {}
+inline unsigned uxTaskGetStackHighWaterMark(void*) { return 5000; }
+
+// ---------- I2C: I/O expander, touch chip, motion sensor ----------
+struct TwoWire {
+  uint8_t addr = 0; std::vector<uint8_t> tx; std::deque<uint8_t> rx;
+  uint16_t tpReg = 0; uint8_t imuReg = 0;
+  void begin(int, int, int) {}
+  void beginTransmission(uint8_t a) { addr = a; tx.clear(); }
+  size_t write(uint8_t b) { tx.push_back(b); return 1; }
+  uint8_t endTransmission(bool = true) {
+    if (addr == 0x20) return 0;
+    if (addr == 0x6B) { if (!tx.empty()) imuReg = tx[0]; return 0; }
+    if (addr == 0x53) { if (tx.size() >= 2) tpReg = (uint16_t)((tx[0] << 8) | tx[1]); return 0; }
+    return 2;
+  }
+  size_t requestFrom(uint8_t a, size_t n) {
+    rx.clear();
+    std::vector<uint8_t> d(n, 0);
+    if (a == 0x6B) {
+      if (imuReg == 0x00 && n >= 1) d[0] = 0x05;
+      else if (imuReg == 0x35 && n >= 6) {
+        int16_t z = (int16_t)(sim::accelG * 8192.0f > 32000 ? 32000 : sim::accelG * 8192.0f);
+        d[4] = (uint8_t)(z & 0xFF); d[5] = (uint8_t)((z >> 8) & 0xFF);
+      }
+    } else if (a == 0x53) {
+      bool event = sim::tDown || sim::tLift;
+      if (tpReg == 0x2000 && n >= 4) { d[0] = event ? 0x01 : 0x00; d[1] = 0x08; d[2] = event ? 10 : 0; d[3] = 0; }
+      else if (tpReg == 0x0003 && n >= 10) {
+        d[4] = 1; d[5] = (uint8_t)(sim::tX & 0xFF); d[6] = (uint8_t)(sim::tY & 0xFF);
+        d[7] = (uint8_t)(((sim::tX >> 8) << 4) | ((sim::tY >> 8) & 0x0F));
+        d[8] = sim::tDown ? 50 : 0;
+        if (!sim::tDown) sim::tLift = false;
+      } else if (tpReg == 0xFC02 && n >= 8) { d[5] = 0x82; }
+    } else return 0;
+    for (uint8_t b : d) rx.push_back(b);
+    return n;
+  }
+  int available() { return (int)rx.size(); }
+  int read() { if (rx.empty()) return -1; uint8_t b = rx.front(); rx.pop_front(); return b; }
+};
+inline TwoWire Wire;
+
+// ---------- Settings that survive a restart ----------
+namespace sim {
+  inline std::map<std::string, std::string> nvs;
+  inline void nvsSave() {
+    std::ofstream f(dir + "/prefs.txt", std::ios::binary | std::ios::trunc);
+    for (auto& kv : nvs) { f << kv.first << '\t'; for (char c : kv.second) { if (c == '\n') f << "\\n"; else if (c == '\\') f << "\\\\"; else f << c; } f << '\n'; }
+  }
+  inline void nvsLoad() {
+    nvs.clear();
+    std::ifstream f(dir + "/prefs.txt", std::ios::binary);
+    std::string line;
+    while (std::getline(f, line)) {
+      size_t t = line.find('\t'); if (t == std::string::npos) continue;
+      std::string v; for (size_t i = t + 1; i < line.size(); i++) { if (line[i] == '\\' && i + 1 < line.size()) { i++; v += line[i] == 'n' ? '\n' : line[i]; } else v += line[i]; }
+      nvs[line.substr(0, t)] = v;
+    }
+  }
+}
+class Preferences {
+  void put(const char* k, const std::string& v) { sim::nvs[k] = v; sim::nvsSave(); }
+  bool has(const char* k) { return sim::nvs.count(k) > 0; }
+ public:
+  bool begin(const char*, bool) { return true; }
+  bool clear() { sim::nvs.clear(); sim::nvsSave(); return true; }
+  bool remove(const char* k) { sim::nvs.erase(k); sim::nvsSave(); return true; }
+  bool isKey(const char* k) { return has(k); }
+  size_t putFloat(const char* k, float v) { char b[40]; snprintf(b, sizeof(b), "%.9g", (double)v); put(k, b); return 4; }
+  float getFloat(const char* k, float d = 0) { return has(k) ? strtof(sim::nvs[k].c_str(), nullptr) : d; }
+  size_t putUChar(const char* k, uint8_t v) { put(k, std::to_string(v)); return 1; }
+  uint8_t getUChar(const char* k, uint8_t d = 0) { return has(k) ? (uint8_t)atoi(sim::nvs[k].c_str()) : d; }
+  size_t putBool(const char* k, bool v) { put(k, v ? "1" : "0"); return 1; }
+  bool getBool(const char* k, bool d = false) { return has(k) ? sim::nvs[k] == "1" : d; }
+  size_t putUShort(const char* k, uint16_t v) { put(k, std::to_string(v)); return 2; }
+  uint16_t getUShort(const char* k, uint16_t d = 0) { return has(k) ? (uint16_t)atoi(sim::nvs[k].c_str()) : d; }
+  size_t putShort(const char* k, int16_t v) { put(k, std::to_string(v)); return 2; }
+  int16_t getShort(const char* k, int16_t d = 0) { return has(k) ? (int16_t)atoi(sim::nvs[k].c_str()) : d; }
+  size_t putULong(const char* k, uint32_t v) { put(k, std::to_string(v)); return 4; }
+  uint32_t getULong(const char* k, uint32_t d = 0) { return has(k) ? (uint32_t)strtoul(sim::nvs[k].c_str(), nullptr, 10) : d; }
+  size_t putLong(const char* k, int32_t v) { put(k, std::to_string(v)); return 4; }
+  int32_t getLong(const char* k, int32_t d = 0) { return has(k) ? (int32_t)atol(sim::nvs[k].c_str()) : d; }
+  size_t putString(const char* k, const String& v) { put(k, v.s); return v.s.size(); }
+  String getString(const char* k, const String& d = String()) { return has(k) ? String(sim::nvs[k]) : d; }
+};
+
+// ---------- The storage area (FFat) ----------
+#define FILE_READ "r"
+#define FILE_APPEND "a"
+#define FILE_WRITE "w"
+namespace sim {
+  inline std::map<std::string, std::string> files;
+  inline std::string fpath(const std::string& p) { std::string q = p; for (char& c : q) if (c == '/') c = '_'; return dir + "/fat" + q; }
+  inline void fileSave(const std::string& p) { std::ofstream f(fpath(p), std::ios::binary | std::ios::trunc); f << files[p]; }
+  inline void filesLoad() {
+    files.clear();
+    DIR* d = opendir(dir.c_str()); if (!d) return;
+    while (dirent* e = readdir(d)) {
+      std::string n = e->d_name;
+      if (n.rfind("fat_", 0) != 0) continue;
+      std::ifstream f(dir + "/" + n, std::ios::binary); std::stringstream ss; ss << f.rdbuf();
+      files["/" + n.substr(4)] = ss.str();
+    }
+    closedir(d);
+  }
+}
+class File {
+ public:
+  std::string path; bool ok = false; size_t pos = 0;
+  File() {}
+  File(const std::string& p, bool o) : path(p), ok(o) {}
+  operator bool() const { return ok; }
+  size_t size() { return ok ? sim::files[path].size() : 0; }
+  size_t print(const char* t) { if (!ok) return 0; sim::files[path] += t; return strlen(t); }
+  int available() { return ok ? (int)(sim::files[path].size() - pos) : 0; }
+  int read() { if (!ok || pos >= sim::files[path].size()) return -1; return (unsigned char)sim::files[path][pos++]; }
+  void close() { if (ok) sim::fileSave(path); ok = false; }
+};
+struct FFatFake {
+  bool begin(bool = false) { return true; }
+  bool exists(const char* p) { return sim::files.count(p) > 0; }
+  File open(const char* p, const char* mode) {
+    if (mode[0] == 'r') return File(p, exists(p));
+    if (mode[0] == 'w') sim::files[p] = "";
+    if (!exists(p)) sim::files[p] = "";
+    return File(p, true);
+  }
+  bool remove(const char* p) { if (!exists(p)) return false; sim::files.erase(p); ::remove(sim::fpath(p).c_str()); return true; }
+  bool rename(const char* a, const char* b) {
+    if (!exists(a)) return false;
+    sim::files[b] = sim::files[a]; sim::files.erase(a); ::remove(sim::fpath(a).c_str()); sim::fileSave(b); return true;
+  }
+};
+inline FFatFake FFat;
+
+// ---------- WiFi, the setup portal, and HTTP ----------
+#define WL_CONNECTED 3
+#define WL_DISCONNECTED 6
+#define WIFI_OFF 0
+#define WIFI_STA 1
+struct WiFiFake {
+  bool on = false;
+  void mode(int m) { on = (m != WIFI_OFF); if (!on) sim::wifiConnected = false; }
+  void begin() { if (sim::wifiSaved && sim::wifiInRange) sim::wifiConnected = true; }
+  int status() { return (on && sim::wifiConnected) ? WL_CONNECTED : WL_DISCONNECTED; }
+  bool disconnect(bool = false, bool erase = false) { sim::wifiConnected = false; if (erase) { sim::wifiSaved = false; sim::wifiErased++; } return true; }
+};
+inline WiFiFake WiFi;
+
+struct WM_WebServer {
+  std::map<std::string, std::string> args;
+  bool hasArg(const char* k) { return args.count(k) > 0; }
+  String arg(const char* k) { return String(args[k]); }
+};
+class WiFiManagerParameter {
+ public:
+  std::string id, val; const char* custom = nullptr;
+  WiFiManagerParameter() {}
+  WiFiManagerParameter(const char* customHtml) : custom(customHtml) {}
+  WiFiManagerParameter(const char* i, const char*, const char* def, int) : id(i), val(def ? def : "") {}
+  const char* getValue() const { return val.c_str(); }
+  void setValue(const char* v, int) { val = v ? v : ""; }
+};
+class WiFiManager {
+  std::vector<WiFiManagerParameter*> params;
+  std::function<void(WiFiManager*)> apCb; std::function<void()> saveCb;
+  bool portalEnabled = true; int portalTimeout = 180;
+ public:
+  std::unique_ptr<WM_WebServer> server;
+  bool addParameter(WiFiManagerParameter* p) { params.push_back(p); return true; }
+  void setTitle(const char*) {}
+  void setAPCallback(std::function<void(WiFiManager*)> f) { apCb = f; }
+  void setSaveParamsCallback(std::function<void()> f) { saveCb = f; }
+  void setConfigPortalTimeout(int s) { portalTimeout = s; }
+  void setConnectTimeout(int) {}
+  void setEnableConfigPortal(bool e) { portalEnabled = e; }
+  bool getWiFiIsSaved() { return sim::wifiSaved; }
+  bool autoConnect(const char* name) {
+    WiFi.on = true;
+    if (sim::wifiSaved && sim::wifiInRange) { delay(1500); sim::wifiConnected = true; return true; }
+    if (sim::wifiSaved) delay(20000);
+    if (!portalEnabled) return false;
+    return startConfigPortal(name);
+  }
+  bool startConfigPortal(const char*) {
+    WiFi.on = true;
+    sim::portalsShown++;
+    if (apCb) apCb(this);
+    if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
+    delay(40000);                                    // someone fills in the page
+    for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; }
+    server.reset(new WM_WebServer());
+    server->args["scene"] = std::to_string(sim::portalScene);
+    server->args["pet"] = std::to_string(sim::portalPet);
+    if (saveCb) saveCb();
+    server.reset();
+    sim::wifiSaved = true; sim::wifiConnected = sim::wifiInRange;
+    return sim::wifiConnected;
+  }
+  void resetSettings() { WiFi.on = true; delay(500); WiFi.disconnect(true, true); }
+};
+
+class WiFiClient { public: virtual ~WiFiClient() {} };
+class WiFiClientSecure : public WiFiClient {
+ public:
+  void setInsecure() {}
+  void setHandshakeTimeout(int) {}
+  int lastError(char* buf, size_t n) { snprintf(buf, n, "simulated handshake failure"); return -1; }
+};
+class HTTPClient {
+  std::string url, body;
+ public:
+  void setConnectTimeout(int) {}
+  void setTimeout(int) {}
+  bool begin(WiFiClient&, const String& u) { url = u.s; return true; }
+  int GET() {
+    sim::urls.push_back(url);
+    bool secure = url.rfind("https://", 0) == 0;
+    delay(secure ? 900 : 300);
+    if (!sim::wifiConnected) return -1;
+    if (secure ? !sim::httpsWorks : !sim::plainWorks) { delay(4000); return -1; }
+    char b[700];
+    if (url.find("geocoding-api") != std::string::npos) {
+      snprintf(b, sizeof(b), "{\"results\":[{\"id\":1,\"name\":\"Testville\",\"latitude\":40.0000,\"longitude\":-100.000,\"admin1\":\"%s\"}]}", sim::wxRegion.c_str());
+    } else if (url.find("ip-api.com") != std::string::npos) {
+      snprintf(b, sizeof(b), "{\"status\":\"success\",\"regionName\":\"%s\",\"city\":\"Testville\",\"lat\":40.0000,\"lon\":-100.000}", sim::wxRegion.c_str());
+    } else if (url.find("api.open-meteo.com") != std::string::npos) {
+      snprintf(b, sizeof(b), "{\"latitude\":40.0,\"longitude\":-100.0,\"utc_offset_seconds\":%ld,\"timezone\":\"Etc/GMT+7\","
+               "\"current_units\":{\"temperature_2m\":\"F\"},\"current\":{\"time\":\"2026-12-05T19:00\",\"interval\":900,"
+               "\"temperature_2m\":%.1f,\"weather_code\":%d,\"wind_speed_10m\":%.1f,\"wind_gusts_10m\":%.1f}}",
+               sim::wxUtcOff, (double)sim::wxTemp, sim::wxCode, (double)sim::wxWind, (double)sim::wxGust);
+    } else if (url.find("githubusercontent.com") != std::string::npos || url.find("github.com") != std::string::npos) {
+      snprintf(b, sizeof(b), "# Companion Tamagotchi\nA tiny creature.\n");
+    } else return 404;
+    body = b;
+    return 200;
+  }
+  String getString() { return String(body); }
+  int getSize() { return (int)body.size(); }
+  void end() {}
+};
+
+// ---------- Microphone and speaker ----------
+#define I2S_MODE_STD 0
+#define I2S_DATA_BIT_WIDTH_32BIT 32
+#define I2S_DATA_BIT_WIDTH_16BIT 16
+#define I2S_SLOT_MODE_STEREO 2
+class I2SClass {
+ public:
+  void setPins(int, int, int, int = -1) {}
+  bool begin(int, int, int, int) { return true; }
+  size_t readBytes(char* buf, size_t n) {
+    int32_t* p = (int32_t*)buf; size_t cnt = n / 4;
+    float rms = sim::micLevel <= 0 ? 0 : powf(10.0f, (sim::micLevel * 55.0f + 30.0f) / 20.0f) - 1.0f;
+    for (size_t i = 0; i < cnt; i++) { int32_t v = (int32_t)rms << 14; p[i] = ((i / 2) % 2) ? v : -v; }
+    return n;
+  }
+  size_t write(const uint8_t*, size_t n) { return n; }
+};
+
+// ---------- The screen driver ----------
+#define GFX_NOT_DEFINED -1
+class Arduino_DataBus { public: virtual ~Arduino_DataBus() {} };
+class Arduino_ESP32QSPI : public Arduino_DataBus { public: Arduino_ESP32QSPI(int, int, int, int, int, int) {} };
+class Arduino_GFX {
+ public:
+  virtual ~Arduino_GFX() {}
+  bool begin(int32_t = 0) { return true; }
+  void invertDisplay(bool) {}
+  void draw16bitRGBBitmap(int, int, uint16_t* buf, int w, int h) {
+    uint32_t sum = 0;
+    for (int i = 0; i < w * h; i += 7) sum += buf[i];      // touch the whole frame so a bad buffer is caught
+    sim::frameSum = sum; sim::frames++;
+  }
+};
+class Arduino_SPD2010 : public Arduino_GFX { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
+
+// ---------- The in-memory canvas (a small software renderer standing in for LovyanGFX) ----------
+namespace lgfx { struct IFont { int w, h; }; }
+namespace fonts {
+  inline const lgfx::IFont Font0 = { 6, 8 }, Font2 = { 7, 16 }, Font4 = { 14, 26 };
+  inline const lgfx::IFont FreeSansBold9pt7b = { 10, 18 }, FreeSansBold12pt7b = { 13, 24 };
+}
+#define TFT_WHITE 0xFFFF
+#define TFT_BLACK 0x0000
+enum textdatum_t { top_left, middle_center };
+
+class LGFX_Sprite {
+  uint16_t* buf = nullptr; int W = 0, H = 0;
+  const lgfx::IFont* font = &fonts::Font0; uint16_t textCol = 0xFFFF; int datum = top_left;
+  inline void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < W && y < H) buf[y * W + x] = (uint16_t)((c >> 8) | (c << 8)); }
+ public:
+  void setColorDepth(int) {}
+  void setPsram(bool) {}
+  void* createSprite(int w, int h) { W = w; H = h; buf = (uint16_t*)calloc((size_t)w * h, 2); return buf; }
+  uint16_t color565(uint8_t r, uint8_t g, uint8_t b) { return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
+  void fillScreen(uint16_t c) { fillRect(0, 0, W, H, c); }
+  void drawPixel(int x, int y, uint16_t c) { px(x, y, c); }
+  void fillRect(int x, int y, int w, int h, uint16_t c) {
+    if (w < 0) { x += w; w = -w; }
+    if (h < 0) { y += h; h = -h; }
+    int x0 = std::max(x, 0), y0 = std::max(y, 0), x1 = std::min(x + w, W), y1 = std::min(y + h, H);
+    for (int j = y0; j < y1; j++) for (int i = x0; i < x1; i++) px(i, j, c);
+  }
+  void drawFastVLine(int x, int y, int h, uint16_t c) { fillRect(x, y, 1, h, c); }
+  void drawFastHLine(int x, int y, int w, uint16_t c) { fillRect(x, y, w, 1, c); }
+  void fillEllipse(int cx, int cy, int rx, int ry, uint16_t c) {
+    if (rx < 0 || ry < 0) return;
+    for (int dy = -ry; dy <= ry; dy++) {
+      float t = ry ? (float)dy / ry : 0;
+      int hw = (int)lroundf(rx * sqrtf(std::max(0.0f, 1 - t * t)));
+      fillRect(cx - hw, cy + dy, hw * 2 + 1, 1, c);
+    }
+  }
+  void fillCircle(int cx, int cy, int r, uint16_t c) { fillEllipse(cx, cy, r, r, c); }
+  void drawCircle(int cx, int cy, int r, uint16_t c) {
+    for (int a = 0; a < 360; a += 2) px(cx + (int)lroundf(cosf(a * 0.0174533f) * r), cy + (int)lroundf(sinf(a * 0.0174533f) * r), c);
+  }
+  void fillRoundRect(int x, int y, int w, int h, int r, uint16_t c) {
+    if (w <= 0 || h <= 0) return;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (int j = 0; j < h; j++) {
+      int inset = 0;
+      int dj = j < r ? r - j : (j >= h - r ? j - (h - r - 1) : 0);
+      if (dj > 0 && r > 0) inset = r - (int)lroundf(sqrtf((float)std::max(0, r * r - dj * dj)));
+      fillRect(x + inset, y + j, w - inset * 2, 1, c);
+    }
+  }
+  void drawLine(int x0, int y0, int x1, int y1, uint16_t c) {
+    int dx = abs(x1 - x0), dy = -abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy;
+    for (int guard = 0; guard < 4000; guard++) {
+      px(x0, y0, c);
+      if (x0 == x1 && y0 == y1) break;
+      int e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+  }
+  void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+    int minY = std::max(0, std::min(y0, std::min(y1, y2))), maxY = std::min(H - 1, std::max(y0, std::max(y1, y2)));
+    for (int y = minY; y <= maxY; y++) {
+      float lo = 1e9f, hi = -1e9f;
+      auto edge = [&](int ax, int ay, int bx, int by) {
+        if (ay == by) { if (y == ay) { lo = std::min(lo, (float)std::min(ax, bx)); hi = std::max(hi, (float)std::max(ax, bx)); } return; }
+        if ((y < std::min(ay, by)) || (y > std::max(ay, by))) return;
+        float x = ax + (float)(bx - ax) * (y - ay) / (float)(by - ay);
+        lo = std::min(lo, x); hi = std::max(hi, x);
+      };
+      edge(x0, y0, x1, y1); edge(x1, y1, x2, y2); edge(x2, y2, x0, y0);
+      if (hi >= lo) fillRect((int)lroundf(lo), y, (int)lroundf(hi) - (int)lroundf(lo) + 1, 1, c);
+    }
+  }
+  void fillArc(int cx, int cy, int r0, int r1, float a0, float a1, uint16_t c) {
+    int ro = std::max(r0, r1), ri = std::min(r0, r1);
+    for (int dy = -ro; dy <= ro; dy++) for (int dx = -ro; dx <= ro; dx++) {
+      float d = sqrtf((float)(dx * dx + dy * dy));
+      if (d > ro || d < ri) continue;
+      float a = atan2f((float)dy, (float)dx) * 57.29578f; if (a < 0) a += 360;
+      if (a >= a0 && a <= a1) px(cx + dx, cy + dy, c);
+    }
+  }
+  void setFont(const lgfx::IFont* f) { font = f; }
+  void setTextDatum(int d) { datum = d; }
+  void setTextColor(uint16_t c) { textCol = c; }
+  int textWidth(const char* t) { return (int)strlen(t) * font->w; }
+  void drawString(const char* t, int x, int y) {         // letters are drawn as little blocks: enough to see where text lands
+    int w = textWidth(t), h = font->h;
+    if (datum == middle_center) { x -= w / 2; y -= h / 2; }
+    int n = (int)strlen(t);
+    for (int i = 0; i < n; i++) {
+      if (t[i] == ' ') continue;
+      fillRect(x + i * font->w + 1, y + h / 4, font->w - 2, h / 2, textCol);
+    }
+  }
+};

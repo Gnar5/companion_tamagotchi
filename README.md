@@ -42,7 +42,7 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 - Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.5 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
-- Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed.
+- Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
 
 ## Where it's going
 

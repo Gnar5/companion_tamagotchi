@@ -1,0 +1,832 @@
+// Desktop checks for the companion sketch. The real sketch is compiled in below against fake hardware.
+// Every "boot" runs in its own process (so the sketch really starts from scratch), with settings, the
+// storage area, saved WiFi and the wall clock carried between boots in a folder.
+#define SIM_USB_HOST 1
+#include "Arduino.h"
+#include <sys/wait.h>
+#include SKETCH
+
+static int g_checks = 0, g_fails = 0;
+static bool halted = false;
+static std::string haltWhy;
+#define CHECK(cond, msg) do { g_checks++; if (!(cond)) { g_fails++; printf("    FAIL: %s   [line %d]\n", msg, __LINE__); } } while (0)
+
+// ---------- driving the fake board ----------
+static void netMirror() { if (netJob == 1) { bool ok = refreshFromInternet(); netJob = ok ? 2 : 3; } }   // what netTask does
+static bool run(unsigned long ms) {
+  if (halted) return false;
+  unsigned long end = sim::ms + ms;
+  try { while (sim::ms < end) { loop(); netMirror(); } }
+  catch (SimHalt& h) { halted = true; haltWhy = h.why; return false; }
+  return true;
+}
+static long long gapNext = 0;                       // seconds the unit stays switched off before the next boot
+static void saveSimState() {
+  std::ofstream f(sim::dir + "/simstate.txt", std::ios::trunc);
+  f << (sim::wifiSaved ? 1 : 0) << " " << (sim::epochAtBoot + (long long)(sim::ms / 1000) + gapNext) << "\n";
+}
+static void loadSimState() {
+  std::ifstream f(sim::dir + "/simstate.txt");
+  int w = 0; long long e = 0;
+  if (f >> w >> e) { sim::wifiSaved = w; sim::epochAtBoot = e; }
+}
+static void setHour(float h) {                      // move the wall clock so the local time of day is h
+  long long local = sim::epochAtBoot + (long long)(sim::ms / 1000) + sim::wxUtcOff;
+  long long delta = (long long)(h * 3600) - (local % 86400);
+  sim::epochAtBoot += delta;
+}
+static void boot() {
+  sim::nvsLoad(); sim::filesLoad();
+  try { setup(); } catch (SimHalt& h) { halted = true; haltWhy = h.why; }
+}
+static void makeSetUp() { sim::nvsLoad(); sim::wifiSaved = true; sim::nvs["setupDone"] = "1"; sim::nvsSave(); }
+static bool nearly(float a, float b) { return fabsf(a - b) < 0.02f; }
+static void bootLive(float hour) { makeSetUp(); setHour(hour); boot(); }
+static bool said(const char* t) { return sim::serialOut.find(t) != std::string::npos; }
+static int scr(float w) { int v = (int)lroundf(w); if (v < 0) v = 0; if (v > 239) v = 239; for (int i = 0; i < OUT_PX; i++) if (mapXY[i] == v) return i; return 0; }
+static void touchAt(float wx, float wy) { sim::tDown = true; sim::tX = scr(wx); sim::tY = scr(wy); }
+static void lift() { sim::tDown = false; sim::tLift = true; }
+static void tap(float wx, float wy) { touchAt(wx, wy); run(70); lift(); run(130); }
+static void holdAt(float wx, float wy, unsigned long ms) { touchAt(wx, wy); run(ms); lift(); run(130); }
+static void swipe(float x0, float y0, float x1, float y1, int ms) {
+  int steps = ms / 33; if (steps < 3) steps = 3;
+  for (int i = 0; i <= steps; i++) { float t = (float)i / steps; touchAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t); run(33); }
+  lift(); run(130);
+}
+static void rub(unsigned long ms) {                 // back and forth on the creature
+  unsigned long end = sim::ms + ms; int i = 0;
+  while (sim::ms < end && !halted) { touchAt(pet.x + ((i / 3) % 2 ? 10 : -10), petMidY()); run(33); i++; }
+  lift(); run(130);
+}
+static void key(char c) { Serial.in.push_back(c); run(40); }
+static void pwrPress(unsigned long ms) { sim::pwrKey = true; run(ms); sim::pwrKey = false; run(80); }
+static void bootPress(unsigned long ms) { sim::bootKey = true; run(ms); sim::bootKey = false; run(80); }
+static std::string logText() { return sim::files.count("/battlog.csv") ? sim::files["/battlog.csv"] : std::string(); }
+static void fullNeeds() { needFood = needFun = needLove = 100; }
+static void careHours(float hours) { for (int i = 0; i < (int)(hours * 60); i++) careTick(60.0f, millis()); }   // an hour of needs draining, without drawing it
+
+static void dumpFrame(const char* name) {           // save what is on the round screen as a picture
+  const char* outDir = getenv("SIM_OUT");                 // where pictures go; default: an "out" folder beside you
+  std::string path = std::string(outDir ? outDir : "out") + "/" + name + ".ppm";
+  FILE* f = fopen(path.c_str(), "wb");
+  if (!f) return;
+  fprintf(f, "P6\n240 240\n255\n");
+  for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) {
+    uint16_t v = cbuf[y * 240 + x]; v = (uint16_t)((v >> 8) | (v << 8));
+    uint8_t rgb[3] = { (uint8_t)((v >> 11) << 3), (uint8_t)(((v >> 5) & 63) << 2), (uint8_t)((v & 31) << 3) };
+    if (hypotf(x - 119.5f, y - 119.5f) > 120) rgb[0] = rgb[1] = rgb[2] = 24;
+    fwrite(rgb, 1, 3, f);
+  }
+  fclose(f);
+}
+
+// =====================================================================
+// The checks
+// =====================================================================
+
+// ---------- start-up ----------
+static void t_boot_fresh() {
+  boot();
+  CHECK(!halted, "fresh unit starts");
+  CHECK(sim::portalsShown == 2, "never set up: the Setup screen is offered (twice, as before)");
+  CHECK(demoMode, "no WiFi: demo mode");
+  CHECK(said("Companion world v0.5.5 ready"), "ready line says v0.5.5");
+  CHECK(said("Unit ID C3B2A1"), "unit ID is the last three bytes of the chip address");
+  CHECK(!everSetUp, "knows it has never been set up");
+  long f0 = sim::frames; run(2000);
+  CHECK(sim::frames - f0 > 40, "draws about 30 pictures a second");
+  CHECK(logText().find("v0.5.5; power on") != std::string::npos, "battery log start-up line carries the version");
+}
+static void t_boot_setup() {
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3;
+  boot();
+  CHECK(!demoMode && timeOK && haveWx, "after setup: live clock and weather");
+  CHECK(everSetUp && sim::nvs["setupDone"] == "1", "remembers it was set up");
+  CHECK(petKind == PK_KITTEN && ownerName == "Sam", "setup page choices applied");
+  CHECK(scene == SC_DESERT, "scene matched to the location (Nevada = desert)");
+  CHECK(level == 1 && needFood == 82, "starts at level 1 with the default needs");
+}
+
+// ---------- needs: about a week ----------
+static void t_needs_rate() {
+  bootLive(12);
+  fullNeeds();
+  careHours(24);
+  CHECK(fabsf(needFood - 86) < 0.3f, "Food loses 14 a day");
+  CHECK(fabsf(needFun - 85) < 0.3f && fabsf(needLove - 85) < 0.3f, "Fun and Love lose 15 a day");
+  CHECK(needFun < NEED_ASK, "asks within a day (thresholds kept at 90 / 76)");
+  careHours(24 * 6);
+  CHECK(needFood < 3 && needFood >= 0 && needFun == 0 && needLove == 0, "about a week from full to empty, never below zero");
+  CHECK(mood == M_SAD, "empty = sad, and still alive");
+  fullNeeds(); saveCare(); gapNext = 2 * 86400;
+}
+static void t_needs_away() {
+  bootLive(12);                                        // (bootLive moves the clock to noon; the 2-day gap is already in it)
+  run(1000);
+  CHECK(said("Away for 2"), "time switched off is counted once the clock is set");
+  CHECK(fabsf(needFood - 72) < 1.5f && fabsf(needFun - 70) < 1.5f, "two days away at the new pace: Food 72, Fun 70");
+}
+
+// ---------- XP ----------
+static void t_xp_levels() {
+  bootLive(12);
+  CHECK(levelFor(9.9f) == 1 && levelFor(10) == 2 && levelFor(35) == 3 && levelFor(90) == 4 && levelFor(200) == 5 && levelFor(400) == 6,
+        "levels at 10 / 35 / 90 / 200 / 400 XP");
+  CHECK(levelFor(5000) == 6, "level 6 is the top");
+}
+static void t_xp_play() {
+  bootLive(12);
+  run(500); fullNeeds(); xpF = 0; level = 1;           // full meters: care XP is out of the picture
+  key('t');
+  CHECK(fabsf(xpF - 3.5f) < 0.01f, "first pet of the day: 0.5 + 3 bonus, even with Love full");
+  key('t');
+  CHECK(fabsf(xpF - 4.0f) < 0.01f, "second pet: 0.5, no second bonus");
+  for (int i = 0; i < 30; i++) key('t');
+  CHECK(fabsf(xpF - 11.0f) < 0.01f, "petting alone tops out at 8 + 3 a day");
+  CHECK(level == 2, "which is already level 2");
+  float before = xpF;
+  for (int i = 0; i < 4; i++) { key('b'); run(1200); }
+  CHECK(fabsf(xpF - before - 2.0f) < 0.01f, "boops: 0.5 each, no first-of-day bonus");
+  // fetch
+  before = xpF; fullNeeds();
+  pet.x = 120; pet.mode = P_IDLE;
+  swipe(60, 80, 140, 70, 200);
+  CHECK(ball.on, "a swipe throws the ball");
+  run(9000);
+  CHECK(!ball.on && fabsf(xpF - before - 5.0f) < 0.3f, "first catch of the day: 2 + 3 bonus");
+  // snack
+  before = xpF; needFood = 100;
+  key('f'); run(9000);
+  CHECK(fabsf(xpF - before - 4.0f) < 0.01f, "first snack: 1 + 3 bonus (Food already full, so no care XP)");
+  // dance
+  before = xpF; fullNeeds();
+  key('m'); run(21000); key('m'); run(500);
+  CHECK(fabsf(xpF - before - 5.0f) < 0.01f, "20 seconds of dancing: 2 + 3 bonus");
+  // the game
+  before = xpF; fullNeeds();
+  key('g'); run(500); key('g'); run(200);
+  CHECK(fabsf(xpF - before - 3.0f) < 0.01f, "first game of the day: 3 bonus even with a score of 0");
+  CHECK(playFirsts == 0x1F, "all five kinds of play have had their bonus");
+  // the day's allowance
+  CHECK(playXpToday > 28.9f && playXpToday <= 30.0f, "that much play is about a day's allowance");
+  before = xpF;
+  for (int i = 0; i < 10; i++) playXp(PLAY_FETCH, 2);
+  CHECK(nearly(xpF, before) && playXpToday <= 30.0001f, "play XP stops at 30 a day");
+  before = xpF; fullNeeds(); key('t'); key('b');
+  CHECK(nearly(xpF, before), "past the allowance, petting and boops earn nothing more");
+  needLove = 60; before = xpF; key('t');
+  CHECK(fabsf(xpF - before - 0.75f) < 0.01f, "care XP (a meter going up) still counts on top");
+  saveCare();
+}
+static void t_xp_sameday() {                        // restart later the same day: the allowance is remembered
+  makeSetUp(); boot(); run(1500);
+  CHECK(playXpToday > 28.9f && playFirsts == 0x1F, "a restart the same day does not hand out a fresh allowance");
+  gapNext = 86400; saveCare();
+}
+static void t_xp_nextday() {
+  makeSetUp(); boot(); run(1500);
+  CHECK(playXpToday == 0 && playFirsts == 0, "a new day: allowance and first-of-day bonuses start over");
+  float before = xpF; fullNeeds(); key('t');
+  CHECK(fabsf(xpF - before - 3.5f) < 0.01f, "first pet of the new day pays the bonus again");
+  // midnight rolls it over while running, too
+  playXpToday = 30; setHour(23.99f); run(500);
+  CHECK(playXpToday == 30, "still the same day at 11:59 pm");
+  run(60000);
+  CHECK(playXpToday < 1 && playFirsts == 0, "midnight starts a new day while it is running");
+}
+static void t_xp_noclock() {                        // demo mode has no calendar: a day is 24 hours of running
+  boot(); run(500);
+  CHECK(demoMode, "demo mode");
+  fullNeeds(); xpF = 0;
+  for (int i = 0; i < 80; i++) playXp(i % 5, 3);
+  CHECK(fabsf(playXpToday - 30) < 0.01f, "allowance applies in demo mode");
+  float before = xpF; fullNeeds(); key('b');
+  CHECK(nearly(xpF, before), "and holds");
+  sim::ms += 86400000UL + 5000; lastFrame = sim::ms; lastTouchAt = sim::ms; run(300);
+  CHECK(playXpToday == 0, "after 24 hours of running it starts over (the old game allowance never did)");
+}
+static void t_xp_gift_morning() {                   // a freshly unwrapped unit: full needs, 0 XP
+  bootLive(9);
+  run(500); fullNeeds(); xpF = 0; level = 1;
+  pet.x = 120; pet.mode = P_IDLE; pet.nextAt = millis() + 60000;
+  rub(2600);
+  CHECK(xpF >= 5.5f, "a few seconds of petting: most of the way to level 2");
+  swipe(60, 80, 140, 70, 200); run(9000);
+  CHECK(level >= 2, "petting plus one game of fetch reaches level 2 within the first minute");
+  CHECK(strstr(labelBuf, "Level 2") != nullptr, "and says so");
+}
+
+// ---------- home: sleeping indoors ----------
+static void t_home_sleep() {
+  bootLive(21.99f);
+  run(3000);
+  CHECK(!petInside && !petAsleep(), "9:59 pm: still up and outdoors");
+  run(60000);
+  CHECK(isBedtime(), "10 pm is bedtime");
+  run(20000);
+  CHECK(petInside && petAsleep(), "at bedtime it walks to its door and goes in");
+  CHECK(fabsf(pet.x - doorX()) < 0.01f && doorAnim >= 1.0f, "it is through the door and out of sight");
+  CHECK(asleepInside(), "lights out");
+  CHECK(logText().find("fell asleep") != std::string::npos, "battery log notes it fell asleep");
+  run(15000);
+  CHECK(sim::backlight < 130, "backlight dims while it sleeps");
+  dumpFrame("sleep_desert");
+  // a dream
+  bubbleIcon = IC_FOOD; bubbleUntil = millis() + 4000; run(300);
+  dumpFrame("sleep_desert_dream");
+  // any touch wakes it and it comes out
+  tap(60, 60);
+  run(700);
+  CHECK(!petInside && !petAsleep(), "a touch anywhere wakes it and it comes out");
+  CHECK(sim::backlight > 500, "and the screen comes back up");
+  CHECK(logText().find("woke up") != std::string::npos, "battery log notes it woke up");
+  run(1500);
+  CHECK(doorAnim == 0.0f, "fully out within a couple of seconds");
+  run(10UL * 60000UL + 30000UL);
+  CHECK(petInside && petAsleep(), "ten minutes later it has gone back in");
+  // PWR tap wakes it without doing a trick
+  float xp0 = xpF;
+  pwrPress(150); run(700);
+  CHECK(!petInside && xpF == xp0, "a PWR tap wakes it (no trick while it was asleep)");
+  // tapping the house itself wakes it too
+  awakeUntil = 0; run(25000);
+  CHECK(petInside, "back indoors");
+  tap(doorX(), groundY(doorX()) - 20); run(700);
+  CHECK(!petInside, "tapping the house wakes it");
+  // morning
+  awakeUntil = 0; run(25000);
+  setHour(5.99f); run(2000);
+  CHECK(petInside && petAsleep(), "5:59 am: still asleep indoors");
+  run(60000);
+  CHECK(!petInside && !petAsleep(), "6 am: up and out");
+}
+static void t_home_scenes() {                       // every scene's home takes the creature in
+  bootLive(23);
+  const char* names[4] = { "sleep_desert2", "sleep_northwest", "sleep_beach", "sleep_city" };
+  for (int sc = 0; sc < 4; sc++) {
+    setScene(sc); awakeUntil = 0;
+    CHECK(!petInside && doorAnim == 0, "changing scene puts it outdoors in the new one");
+    run(400); dumpFrame((std::string("walkin_") + SCENE_NAME[sc]).c_str());
+    run(15000);
+    CHECK(petInside && petAsleep() && doorAnim >= 1, "goes in to sleep in this scene");
+    HomeSpot h = homeSpot();
+    float topY = h.ay + (h.topY - h.ay) * h.s, topX = h.ax + (h.topX - h.ax) * h.s;
+    CHECK(topY > 70 && topY < 150 && hypotf(topX + 14 - 120, topY - 35 - 120) < 112, "the Zzz stays on the round glass");
+    dumpFrame(names[sc]);
+  }
+  // all four creatures walk through the door without trouble
+  for (int k = 0; k < 4; k++) {
+    setPet(k); tap(60, 60); run(1200);
+    CHECK(!petInside, "out");
+    if (k == 0) { run(500); }
+    awakeUntil = 0; run(12000);
+    CHECK(petInside, "and back in");
+  }
+}
+static void t_home_storm() {
+  sim::wxCode = 95;
+  bootLive(13);
+  run(1000);
+  CHECK(weather == W_STORM, "storm outside");
+  run(9000);
+  CHECK(petInside && pet.mode == P_HIDE, "in a storm it shelters indoors");
+  CHECK(!petAsleep() && !asleepInside(), "sheltering is not sleeping: lights stay on");
+  CHECK(sim::backlight > 500, "and the screen stays bright");
+  dumpFrame("storm_desert");
+  for (int sc = 1; sc < 4; sc++) { setScene(sc); run(9000); CHECK(petInside && pet.mode == P_HIDE, "shelters in this scene too"); dumpFrame((std::string("storm_") + SCENE_NAME[sc]).c_str()); }
+  setScene(0); run(9000);
+  tap(60, 40); run(300);                            // (the first touch of the day is a hello)
+  CHECK(petInside, "a tap on the sky leaves it sheltering");
+  // tapping the ground calls it out, then it goes back
+  tap(90, 200); run(600);
+  CHECK(!petInside, "tapping the ground calls it out");
+  run(15000);
+  CHECK(petInside, "and it goes back in afterwards");
+  // the ball
+  swipe(100, 100, 50, 90, 200); run(500);
+  CHECK(!petInside && ball.on, "it comes out for the ball");
+  run(20000);
+  CHECK(petInside, "then back in");
+  // PWR tap: pops out for a moment
+  pwrPress(150); run(900);
+  CHECK(!petInside, "PWR tap in a storm: it pops out");
+  run(15000);
+  CHECK(petInside, "and returns");
+  // a boop on the house is harmless
+  tap(doorX(), groundY(doorX()) - 20); run(500);
+  CHECK(!halted, "booping the house is fine");
+  // storm passes
+  sim::wxCode = 0; key('r'); run(8000);
+  CHECK(weather == W_CLEAR && !petInside, "storm over: out it comes");
+}
+static void t_home_game_and_snack() {
+  bootLive(23);
+  run(15000);
+  CHECK(petInside && petAsleep(), "asleep indoors");
+  key('g'); run(300);
+  CHECK(gameOn && !petInside && doorAnim == 0, "starting the game from the menu brings it out to play");
+  key('g'); run(300);
+  // charging at night: fed in its sleep, no snack left lying outside
+  awakeUntil = 0; run(15000);
+  CHECK(petInside, "back in bed");
+  needFood = 50; charging = true; nextChargeSnackAt = 0; careTick(0.03f, millis());
+  CHECK(needFood > 59 && !treat.on, "charging at night feeds it in its sleep");
+}
+
+// ---------- PWR and BOOT buttons ----------
+static void t_pwr_tap() {
+  bootLive(12);
+  run(1600); fullNeeds(); needFun = 50; xpF = 0;
+  float fun0 = needFun;
+  pwrPress(150);
+  CHECK(needFun > fun0 && trickBusyUntil > millis(), "a PWR tap does a trick");
+  CHECK(xpF > 0, "tricks earn a little XP");
+  pwrPress(150);
+  CHECK(nearly(playKindXp[PLAY_OTHER], 0.5f), "tricks cannot be spammed (one every 1.6 s)");
+  int seenSpin = 0, seenHop = 0, seenDance = 0;
+  for (int i = 0; i < 12; i++) {
+    run(3500);
+    pwrPress(120);
+    if (spinUntil > millis()) seenSpin++;
+    if (hopT >= 0) seenHop++;
+    if (danceUntil > millis()) seenDance++;
+  }
+  CHECK(seenSpin > 0 && seenHop > 0 && seenDance > 0, "the tricks vary: spins, jumps and dances all turn up");
+  CHECK(!halted, "short presses never power it off");
+  // menu and cards
+  run(4000);
+  holdAt(120, 60, 1100);
+  CHECK(ui == UI_MENU, "hold = menu");
+  pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR tap closes the menu");
+  // the game
+  key('g'); run(2500);
+  pwrPress(100);
+  CHECK(petLift > 0 || jumpV > 0, "in the hop game the PWR button jumps");
+  key('g'); run(300);
+  // sulking: no tricks
+  run(4000); grumpyUntil = millis() + 8000; trickBusyUntil = 0; float fun1 = needFun = 50;
+  pwrPress(150);
+  CHECK(needFun <= fun1, "no tricks while it is sulking");
+  // 900 ms+ is not a tap
+  grumpyUntil = 0; trickBusyUntil = 0; fun1 = needFun = 50;
+  pwrPress(1300);
+  CHECK(needFun <= fun1 && trickBusyUntil == 0 && !halted, "a 1.3 s press is neither a tap nor a power-off");
+}
+static void t_pwr_hold_off() {
+  sim::usbPower = false; sim::batV = 3.9f;
+  bootLive(12);
+  run(5000);
+  xpF = 17;
+  pwrPress(2300);
+  CHECK(halted && haltWhy.find("power cut") != std::string::npos, "holding PWR 2 s on battery powers it off");
+  CHECK(fabsf(strtof(sim::nvs["xp"].c_str(), nullptr) - 17) < 0.01f, "progress is saved first");
+  CHECK(logText().find("power off") != std::string::npos && logText().find("PWR button") != std::string::npos, "battery log notes the power-off and why");
+}
+static void t_pwr_boot_press_ignored() {
+  sim::pwrKey = true;                               // the press that switched it on is still held
+  bootLive(12);
+  run(600); sim::pwrKey = false; run(2500);
+  CHECK(!halted && trickBusyUntil == 0, "the press that switched it on is not a trick or a power-off");
+}
+static void t_boot_button() {
+  bootLive(12);
+  run(1500);
+  int pk = petKind, sc = scene, portals = sim::portalsShown;
+  bootPress(200);
+  CHECK(strstr(labelBuf, "PM") != nullptr, "BOOT tap shows the time");
+  labelBuf[0] = 0;
+  bootPress(1200);
+  CHECK(strstr(labelBuf, "PM") != nullptr, "a slow tap still counts");
+  bootPress(2000); bootPress(3500); bootPress(5000);
+  CHECK(petKind == pk && scene == sc, "holds of 2 to 5 seconds no longer change the creature or the scene");
+  CHECK(sim::portalsShown == portals, "and do not open setup");
+  bootPress(6200); run(500);
+  CHECK(sim::portalsShown == portals + 1, "hold 6 s = setup screen");
+  CHECK(!halted, "still running afterwards");
+}
+
+// ---------- empty-battery shutoff ----------
+static void t_shutoff_normal() {
+  sim::usbPower = false; sim::batV = 3.9f;
+  bootLive(12);
+  run(20000);
+  CHECK(batSeenOk && !charging, "healthy battery seen, running on it");
+  for (int i = 0; i < 60 && !halted; i++) { sim::batV -= 0.01f; run(2000); }     // sinks to 3.30
+  sim::batV = 3.26f;
+  unsigned long t0 = sim::ms; run(60000);
+  CHECK(halted && sim::ms - t0 < 30000, "under 3.30 V for 15 s: saves and switches off (as before)");
+  CHECK(said("Powering off: battery is empty\n"), "and says why");
+}
+static void t_shutoff_lowstart_prep() {             // leave a note behind as a unit that died on the battery would
+  sim::usbPower = false; sim::batV = 3.9f;
+  bootLive(12); run(8000);
+  sim::batV = 3.27f; run(4000);
+  savePowerNote();
+}
+static void t_shutoff_lowstart() {                  // restarted while already low: the gap from the Dec 5 runtime test
+  sim::usbPower = false; sim::batV = 3.27f;
+  makeSetUp(); boot();
+  unsigned long t0 = sim::ms;
+  run(170000);
+  CHECK(!halted && !batSeenOk, "started low: no instant switch-off on the first readings");
+  run(60000);
+  CHECK(halted, "but after 3 steady minutes it saves and switches off");
+  CHECK(sim::ms - t0 > 178000 && sim::ms - t0 < 200000, "at about the 3-minute mark, not after another hour");
+  CHECK(said("already low at start-up"), "and the reason says it started low");
+  CHECK(logText().find("already low at start-up") != std::string::npos, "battery log has it too");
+}
+static void t_shutoff_lowstart_charging() {         // started low but on a wall charger that is lifting it
+  sim::usbPower = true; sim::batV = 3.22f;
+  makeSetUp(); boot();
+  for (int i = 0; i < 240 && !halted; i++) { sim::batV += 0.0007f; run(2000); }   // 0.02 V a minute, for 8 minutes
+  CHECK(!halted, "a low battery that is climbing on a charger is left alone");
+  CHECK(charging, "and it works out that it is charging");
+}
+static void t_shutoff_rebound() {                   // a rested empty cell reads high for a moment, then sags again
+  sim::usbPower = false; sim::batV = 3.45f;
+  makeSetUp(); boot();
+  run(20000);
+  for (int i = 0; i < 30 && !halted; i++) { sim::batV -= 0.006f; run(2000); }     // sags to 3.27 over a minute
+  unsigned long t0 = sim::ms;
+  run(9UL * 60000UL);
+  CHECK(halted, "a rebound at start-up does not fool it for long");
+  CHECK(sim::ms - t0 < 8UL * 60000UL, "off within a few minutes");
+}
+static void t_shutoff_usb_only() {
+  sim::usbPower = true; sim::batV = 0;
+  bootLive(12); run(5UL * 60000UL);
+  CHECK(!halted && !batPresent, "no battery fitted: never switches off for 'empty'");
+}
+
+// ---------- never set up and left alone (switched on inside the gift box) ----------
+static void t_idle_off_fresh() {
+  sim::usbPower = false; sim::batV = 4.0f;
+  boot();                                           // nobody at the setup page: two 3-minute waits, then demo mode
+  CHECK(!halted && demoMode, "runs in demo mode");
+  unsigned long t0 = sim::ms;
+  run(9UL * 60000UL);
+  CHECK(!halted, "9 minutes untouched: still on");
+  tap(120, 60);
+  run(9UL * 60000UL);
+  CHECK(!halted, "a touch restarts the 10 minutes");
+  run(2UL * 60000UL);
+  CHECK(halted && said("never set up and left alone"), "never set up, on battery, untouched 10 minutes: switches itself off");
+  (void)t0;
+}
+static void t_idle_off_not_when_setup() {
+  sim::usbPower = false; sim::batV = 4.0f;
+  bootLive(12);
+  run(25UL * 60000UL);
+  CHECK(!halted, "a unit that has been set up never does this");
+}
+static void t_idle_off_not_on_usb() {
+  sim::usbPower = true; sim::batV = 0;
+  boot(); run(25UL * 60000UL);
+  CHECK(!halted, "nor does a unit on USB power");
+}
+
+// ---------- reset for gift wrapping ----------
+static void t_wrap_1_use() {                        // a unit that has been played with on the bench
+  sim::portalUser = true; sim::portalOwner = "Alex"; sim::portalCity = "Springfield"; sim::portalPet = 0;
+  boot(); run(2000);
+  key('o'); key('o');                               // color combo 2
+  addXp(150); hatSel = HAT_CROWN; bestScore = 9; needFood = 40; soundOn = true;
+  saveCare(); savePowerNote();
+  run(11UL * 60000UL);
+  CHECK(logText().find("sample") != std::string::npos, "battery log has entries");
+  CHECK(sim::nvs.count("owner") && sim::nvs.count("born") && sim::nvs.count("seen") && sim::wifiSaved, "it knows the WiFi, the name, and how long it has been owned");
+  key('G');
+  CHECK(said("Type G again within 8 seconds") && !halted && sim::wifiSaved, "one G only asks");
+  run(9000);
+  key('G');
+  CHECK(!halted && sim::wifiSaved && sim::nvs.count("owner"), "a second G after 8 seconds only asks again");
+  netJob = 1; key('G');
+  CHECK(!halted && sim::wifiSaved && said("Busy fetching the weather"), "refuses while a weather request is in flight");
+  netJob = 0; run(9000);
+  key('G'); run(1000); key('G');
+  CHECK(halted && haltWhy == "deep sleep", "G twice: resets and switches off (on USB it sleeps until PWR is pressed)");
+  CHECK(sim::pwrHold == 0, "and lets go of the battery latch, so unplugging leaves it off");
+  CHECK(!sim::wifiSaved && sim::wifiErased == 1, "WiFi forgotten");
+  CHECK(!sim::nvs.count("owner") && !sim::nvs.count("city") && !sim::nvs.count("setupDone") && !sim::nvs.count("lat"), "name, city, location and the set-up mark are gone");
+  CHECK(!sim::nvs.count("xp") && !sim::nvs.count("hat") && !sim::nvs.count("best") && !sim::nvs.count("born") && !sim::nvs.count("seen"), "progress and the day count are gone");
+  CHECK(!sim::nvs.count("runMin") && !sim::nvs.count("lastV") && !sim::nvs.count("sound"), "battery counters and the sound setting are gone");
+  CHECK(sim::nvs["pet"] == "0" && sim::nvs["pal"] == "2", "the creature and its colors are kept");
+  CHECK(sim::nvs["food"] == "100" && sim::nvs["love"] == "100", "it will wake up full");
+  CHECK(sim::files.empty(), "battery log wiped, and nothing written back on the way out");
+  CHECK(said("Unit ID C3B2A1"), "prints the unit ID to write on the box");
+  dumpFrame("ready_to_wrap");
+  gapNext = 14 * 86400;                             // two weeks under the tree
+  sim::wifiSaved = false;
+}
+static void t_wrap_2_unwrap() {                     // Christmas morning
+  sim::resetReason = ESP_RST_POWERON;
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 0;
+  boot(); run(2000);
+  CHECK(sim::portalsShown >= 1, "the new owner gets the Setup screen");
+  CHECK(!said("Away for"), "the two weeks in the box do not count as neglect");
+  CHECK(needFood > 99.9f && needFun > 99.9f && needLove > 99.9f, "full needs");
+  CHECK(mood == M_HAPPY, "and happy");
+  CHECK(level == 1 && (int)xpF == 0 && hatSel == HAT_NONE && bestScore == 0 && !soundOn, "level 1, no XP, no hat picked, sound off");
+  CHECK(daysTogether() == 1, "Day 1 together");
+  CHECK(petKind == PK_DINO && petPal == 2, "the creature and colors picked for them");
+  CHECK(ownerName == "Sam" && !demoMode, "their name, their WiFi, live weather");
+  CHECK(logText().find("v0.5.5; power on") != std::string::npos, "a fresh battery log starts");
+}
+static void t_nowrap_compare_1() {                  // the same unit WITHOUT the reset, for contrast
+  sim::portalUser = true; sim::portalOwner = "Alex";
+  boot(); run(2000); fullNeeds(); saveCare();
+  gapNext = 14 * 86400;
+}
+static void t_nowrap_compare_2() {
+  sim::wifiInRange = false;                         // a different house
+  boot(); run(1000);
+  CHECK(sim::portalsShown == 0 && demoMode, "without the reset: no Setup screen at the new house, just demo mode");
+  sim::wifiInRange = true; sim::portalUser = true; key('p'); run(3000);
+  CHECK(needFun < 1 && needLove < 1, "and once it is online, two weeks in the box have emptied it");
+}
+
+// ---------- secure connection test ----------
+static void t_https_pass() {
+  bootLive(12); run(1000);
+  sim::urls.clear();
+  key('T'); run(8000);
+  CHECK(said("SECURE TEST 1 (weather service): PASS") && said("SECURE TEST 2 (GitHub): PASS"), "key T reports both secure tests");
+  bool sawGit = false; for (auto& u : sim::urls) if (u.find("https://raw.githubusercontent.com/") == 0) sawGit = true;
+  CHECK(sawGit, "it really asked GitHub over HTTPS");
+  CHECK(!halted && haveWx && netJob == 0, "and carries on with the weather afterwards");
+}
+static void t_https_fail() {
+  bootLive(12); run(1000);
+  sim::httpsWorks = false;
+  key('T'); run(20000);
+  CHECK(said("SECURE TEST 1 (weather service): FAIL") && said("SECURE TEST 2 (GitHub): FAIL"), "reports FAIL when secure connections do not work");
+  CHECK(said("secure connection error"), "with the reason");
+  CHECK(!halted && netFails == 0, "plain weather still works, nothing breaks");
+  long f0 = sim::frames; run(1000);
+  CHECK(sim::frames > f0, "picture keeps moving");
+}
+static void t_https_nowifi() {
+  boot(); key('T');
+  CHECK(said("needs WiFi set up first"), "with no WiFi it says so instead of trying");
+}
+
+// ---------- things that worked before and must still work ----------
+static void t_regress_touch() {
+  bootLive(12);
+  run(1500); fullNeeds(); needLove = 50; needFun = 50;
+  pet.x = 120; pet.mode = P_IDLE; pet.nextAt = millis() + 60000;
+  float love0 = needLove;
+  tap(pet.x, petMidY());
+  CHECK(hopT >= 0 || petLift > 0, "tap the creature: it hops");
+  CHECK(needLove > love0, "and likes it");
+  love0 = needLove;
+  run(1500); rub(2000);
+  CHECK(needLove > love0 + 5, "rubbing it is petting: Love goes up");
+  // grumpy
+  run(2000);
+  for (int i = 0; i < 5; i++) { key('b'); run(300); }
+  CHECK(grumpyUntil > millis(), "five fast pokes: grumpy");
+  grumpyUntil = 0; run(500);
+  // come here
+  pet.x = 120; pet.mode = P_IDLE;
+  tap(200, 40); run(300);                           // (the first touch of the day away from the creature is a hello)
+  tap(70, groundY(70) + 4);
+  run(4000);
+  CHECK(fabsf(pet.x - 70) < 6, "tap the ground: it walks over");
+  // status card and menu
+  swipe(120, 150, 120, 80, 150);
+  CHECK(ui == UI_STATUS, "swipe up: status card");
+  dumpFrame("status_card");
+  swipe(120, 80, 120, 150, 150);
+  CHECK(ui == UI_WORLD, "swipe down: closes it");
+  holdAt(120, 60, 1100);
+  CHECK(ui == UI_MENU && menuPage == 0, "hold: menu");
+  needFood = 50;
+  tap(120, 70);
+  CHECK(ui == UI_WORLD && treat.on, "Snack button drops a cookie");
+  run(9000);
+  CHECK(needFood > 60, "and it eats it");
+  holdAt(120, 60, 1100); tap(120, 116); run(300);
+  CHECK(gameOn, "Play starts the hop game");
+  int jumps = 0;
+  for (int i = 0; i < 400 && gameOn; i++) {
+    bool danger = false;
+    for (int k = 0; k < 3; k++) if (obst[k].on && obst[k].x - pet.x > 8 && obst[k].x - pet.x < 26) danger = true;
+    if (danger && petLift < 0.5f) { touchAt(120, 120); run(40); lift(); jumps++; }
+    run(60);
+  }
+  CHECK(jumps > 3 && gameScore > 2, "tapping jumps the obstacles and scores");
+  if (gameOn) { key('g'); run(200); }
+  CHECK(bestScore > 0, "best score is kept");
+  // Character screen
+  holdAt(120, 60, 1100); tap(100, 162); run(200);
+  CHECK(menuPage == 1, "More turns the page");
+  tap(120, 70); run(200);
+  CHECK(ui == UI_LOOK, "Character screen opens");
+  int pk = petKind; tap(185, lookRowY(0)); run(100);
+  CHECK(petKind == (pk + 1) % PK_COUNT, "arrows change the creature");
+  dumpFrame("character_screen");
+  tap(120, 203); run(100);
+  CHECK(ui == UI_WORLD, "OK closes it");
+  // shake
+  sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200);
+  CHECK(dizzyUntil > millis(), "shake: dizzy");
+}
+static void t_regress_power() {
+  sim::usbPower = true; sim::batV = 4.1f; simUsbHost = true;
+  bootLive(12); run(6000);
+  CHECK(charging && batPresent, "computer on the USB port: charging");
+  char bt[20]; batteryText(bt, sizeof(bt));
+  CHECK(strcmp(bt, "Charging") == 0, "card says Charging");
+  simUsbHost = false; sim::usbPower = false; sim::batV = 3.95f; run(6000);
+  CHECK(!charging, "unplugged: noticed within seconds");
+  CHECK(logText().find("unplugged") != std::string::npos, "logged");
+  run(70000);
+  batteryText(bt, sizeof(bt));
+  CHECK(strcmp(bt, "Battery 80%") == 0, "after it settles: percent in steps of 10");
+  sim::usbPower = true; sim::batV = 4.15f; run(6000);
+  CHECK(charging, "wall charger: noticed from the voltage step");
+  run(40000); needFood = 50; pet.x = 120;
+  nextChargeSnackAt = 0; run(400);
+  CHECK(treat.on && treat.bolt, "charging drops a lightning snack");
+  key('L');
+  CHECK(said("----- battery log: copy from here -----") && said("time,minutes_since_start,event"), "key L prints the log");
+  key('W');
+  CHECK(logText().find("log wiped") != std::string::npos && logText().find("unplugged") == std::string::npos, "key W wipes it");
+}
+static void t_regress_misc() {
+  bootLive(12); run(1000);
+  int mon, mday, yday, hour;
+  CHECK(localDate(mon, mday, yday, hour) && mon == 12, "it is December in this test");
+  CHECK(hatNow() == HAT_SANTA, "Santa hat in December with no hat picked");
+  xpF = 0; level = 1; addXp(10);
+  CHECK(level == 2 && strstr(labelBuf, "Level 2! New hat") != nullptr, "level-up message");
+  tap(60, 40);
+  CHECK(strstr(labelBuf, "Good") != nullptr || strstr(labelBuf, "Hi") != nullptr, "first touch of the day says hello");
+  run(3000); tap(60, 40);
+  CHECK(strstr(labelBuf, "PM") != nullptr, "tap the sky: the time");
+  tap(60, 40);
+  CHECK(strstr(labelBuf, "to Christmas") != nullptr, "tap again: Christmas countdown");
+  key('x'); CHECK(demoMode, "key x: demo on"); key('x'); CHECK(!demoMode, "and off");
+  key('u'); CHECK(soundOn, "sound on"); int n0 = sim::notes; key('b'); CHECK(sim::notes > n0, "boop makes a sound when sound is on");
+  sim::wxTemp = 104; key('r'); run(6000);
+  CHECK(weather == W_HOT, "104 F = hot");
+  sim::wxTemp = 70; sim::wxCode = 61; key('r'); run(6000);
+  CHECK(weather == W_RAIN, "rain code = rain");
+  dumpFrame("rain_umbrella");
+  sim::plainWorks = false; sim::httpsWorks = false; key('r'); run(30000);
+  CHECK(netFails >= 1 && !halted, "internet down: backs off, keeps running");
+  long f0 = sim::frames; run(1000); CHECK(sim::frames - f0 > 20, "picture never freezes");
+  key('z'); CHECK(viewZoom, "picture style swaps"); run(200); key('z');
+}
+
+// =====================================================================
+// A long random poking session, under the memory checkers
+// =====================================================================
+static void t_soak() {
+  const char* seedEnv = getenv("SOAK_SEED"); srand(seedEnv ? atoi(seedEnv) : 12345);
+  const char* minEnv = getenv("SOAK_MIN"); int minutes = minEnv ? atoi(minEnv) : 40;
+  bool demo = getenv("SOAK_DEMO") != nullptr;        // demo mode: 2-minute days and cycling weather, so it is in and out of its house constantly
+  if (demo) { sim::usbPower = true; sim::batV = 0; boot(); sim::portalUser = true; }
+  else { sim::usbPower = false; sim::batV = 3.95f; sim::portalUser = true; bootLive(12); }
+  long wentIn = 0; bool wasIn = false;
+  unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLT";
+  long pokes = 0; float xpPrev = xpF; int bad = 0;
+  while (sim::ms < end && !halted) {
+    int a = rand() % 100;
+    if (a < 22) tap(rand() % 240, rand() % 240);
+    else if (a < 30) tap(pet.x, petMidY());
+    else if (a < 38) swipe(rand() % 240, rand() % 240, rand() % 240, rand() % 240, 60 + rand() % 500);
+    else if (a < 44) rub(300 + rand() % 2500);
+    else if (a < 50) holdAt(rand() % 240, rand() % 240, 950 + rand() % 800);
+    else if (a < 66) key(keys[rand() % (sizeof(keys) - 1)]);
+    else if (a < 70) pwrPress(60 + rand() % 700);
+    else if (a < 73) bootPress(60 + rand() % 1300);
+    else if (a < 76) { sim::accelG = 3.0f; run(300 + rand() % 500); sim::accelG = 1.0f; }
+    else if (a < 79) sim::micLevel = (rand() % 3 == 0) ? 0.9f : (rand() % 100) / 100.0f;
+    else if (a < 82) setHour((rand() % 2400) / 100.0f);
+    else if (a < 84) { const float hrs[4] = { 21.98f, 5.98f, 22.5f, 23.99f }; setHour(hrs[rand() % 4]); }
+    else if (a < 87) { static const int codes[8] = { 0, 2, 3, 45, 61, 73, 95, 95 }; sim::wxCode = codes[rand() % 8]; sim::wxTemp = 20 + rand() % 95; sim::wxWind = rand() % 40; key('r'); }
+    else if (a < 90) { if (sim::usbPower) { sim::usbPower = false; simUsbHost = false; sim::batV = 3.6f + (rand() % 50) / 100.0f; } else { sim::usbPower = true; simUsbHost = rand() % 2; sim::batV = 4.0f + (rand() % 17) / 100.0f; } }
+    else if (a < 92) { sim::plainWorks = rand() % 4 != 0; sim::httpsWorks = rand() % 2; }
+    else if (a < 93) { if (!demo) key('p'); }
+    else if (a < 94) { needFood = rand() % 101; needFun = rand() % 101; needLove = rand() % 101; }
+    else run(200 + rand() % 4000);
+    run(rand() % 600);
+    pokes++;
+    if (needFood < 0 || needFood > 100 || needFun < 0 || needFun > 100 || needLove < 0 || needLove > 100) bad |= 1;
+    if (pet.x < 37.9f || pet.x > 202.1f) bad |= 2;
+    if (doorAnim < 0 || doorAnim > 1) bad |= 4;
+    if (petInside && !gameOn && pet.mode != P_SLEEP && pet.mode != P_HIDE) bad |= 8;
+    if (xpF < xpPrev - 0.001f) bad |= 16;
+    if (playXpToday > 30.001f) bad |= 32;
+    if (!(xpF == xpF) || !(pet.x == pet.x) || !(vbat == vbat)) bad |= 64;
+    xpPrev = xpF;
+    if (petInside && !wasIn) wentIn++;
+    wasIn = petInside;
+  }
+  printf("    went indoors %ld times\n", wentIn);
+  printf("    soak: %d simulated minutes, %ld pokes, %ld pictures drawn, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, level, xpF);
+  CHECK(!halted, "never switched itself off or stopped");
+  if (halted) printf("    halted: %s\n", haltWhy.c_str());
+  CHECK(!(bad & 1), "needs stayed between 0 and 100");
+  CHECK(!(bad & 2), "creature stayed on the screen");
+  CHECK(!(bad & 4), "door animation stayed in range");
+  CHECK(!(bad & 8), "indoors only ever while asleep or sheltering");
+  CHECK(!(bad & 16), "XP never went down");
+  CHECK(!(bad & 32), "play XP never passed the daily allowance");
+  CHECK(!(bad & 64), "no broken numbers");
+}
+
+// ---------- pictures to look at (not checks) ----------
+static void t_pictures() {
+  bootLive(23);
+  for (int sc = 0; sc < 4; sc++) {
+    for (int k = 0; k < 4; k++) {
+      setScene(sc); setPet(k); labelUntil = 0; awakeUntil = 0;
+      for (int i = 0; i < 600 && doorAnim < 0.45f; i++) run(33);
+      char name[48]; snprintf(name, sizeof(name), "door_%s_%s", SCENE_NAME[sc], PET_NAME[k]);
+      if (k == sc) dumpFrame(name);
+    }
+  }
+  // tricks at noon
+  setScene(0); setPet(2); setHour(12.5f); run(3000); labelUntil = 0;
+  pet.x = 110; pet.mode = P_IDLE; pet.nextAt = millis() + 600000;
+  for (int i = 0; i < 6; i++) { trickBusyUntil = 0; doTrick(millis()); run(350); char name[32]; snprintf(name, sizeof(name), "trick_%d", i); dumpFrame(name); run(3200); }
+}
+
+// =====================================================================
+struct Test { const char* name; std::vector<void (*)()> boots; };
+static std::vector<Test> tests = {
+  { "start-up: fresh unit", { t_boot_fresh } },
+  { "start-up: setup page", { t_boot_setup } },
+  { "needs: a week from full to empty", { t_needs_rate, t_needs_away } },
+  { "XP: levels", { t_xp_levels } },
+  { "XP: play, bonuses, daily allowance", { t_xp_play, t_xp_sameday, t_xp_nextday } },
+  { "XP: demo mode (no clock)", { t_xp_noclock } },
+  { "XP: gift morning", { t_xp_gift_morning } },
+  { "home: sleeps indoors", { t_home_sleep } },
+  { "home: every scene and creature", { t_home_scenes } },
+  { "home: shelters from storms", { t_home_storm } },
+  { "home: game and charging at night", { t_home_game_and_snack } },
+  { "PWR button: tap = trick", { t_pwr_tap } },
+  { "PWR button: hold = off", { t_pwr_hold_off } },
+  { "PWR button: switch-on press", { t_pwr_boot_press_ignored } },
+  { "BOOT button: rescue only", { t_boot_button } },
+  { "shutoff: normal", { t_shutoff_normal } },
+  { "shutoff: restarted while low", { t_shutoff_lowstart_prep, t_shutoff_lowstart } },
+  { "shutoff: low but charging", { t_shutoff_lowstart_charging } },
+  { "shutoff: rebound at start-up", { t_shutoff_lowstart_prep, t_shutoff_rebound } },
+  { "shutoff: no battery", { t_shutoff_usb_only } },
+  { "left alone: never set up", { t_idle_off_fresh } },
+  { "left alone: set up", { t_idle_off_not_when_setup } },
+  { "left alone: on USB", { t_idle_off_not_on_usb } },
+  { "gift-wrap reset", { t_wrap_1_use, t_wrap_2_unwrap } },
+  { "without the reset (for contrast)", { t_nowrap_compare_1, t_nowrap_compare_2 } },
+  { "secure test: pass", { t_https_pass } },
+  { "secure test: fail", { t_https_fail } },
+  { "secure test: no WiFi", { t_https_nowifi } },
+  { "still works: touch, menu, game", { t_regress_touch } },
+  { "still works: power and log", { t_regress_power } },
+  { "still works: misc", { t_regress_misc } },
+  { "soak", { t_soak } },
+  { "pictures", { t_pictures } },
+};
+
+int main(int argc, char** argv) {
+  const char* only = argc > 1 ? argv[1] : nullptr;
+  int totalChecks = 0, totalFails = 0, crashed = 0;
+  for (size_t ti = 0; ti < tests.size(); ti++) {
+    Test& t = tests[ti];
+    bool isSoak = strcmp(t.name, "soak") == 0;
+    if (only ? strstr(t.name, only) == nullptr : (isSoak || strcmp(t.name, "pictures") == 0)) continue;
+    char dir[64]; snprintf(dir, sizeof(dir), "/tmp/simstate_%d_%zu", (int)getpid(), ti);
+    std::string cmd = std::string("rm -rf ") + dir + " && mkdir -p " + dir; if (system(cmd.c_str()) != 0) return 2;
+    printf("%s\n", t.name); fflush(stdout);
+    for (size_t bi = 0; bi < t.boots.size(); bi++) {
+      int fd[2]; if (pipe(fd) != 0) return 2;
+      pid_t pid = fork();
+      if (pid == 0) {
+        close(fd[0]);
+        sim::dir = dir; srand(1000 + (unsigned)ti * 17 + (unsigned)bi);
+        loadSimState();
+        t.boots[bi]();
+        saveSimState();
+        fflush(stdout);
+        dprintf(fd[1], "%d %d\n", g_checks, g_fails);
+        _exit(0);
+      }
+      close(fd[1]);
+      char buf[64] = { 0 }; ssize_t n = read(fd[0], buf, sizeof(buf) - 1); close(fd[0]);
+      int status = 0; waitpid(pid, &status, 0);
+      int c = 0, f = 0;
+      if (n <= 0 || sscanf(buf, "%d %d", &c, &f) != 2 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) { crashed++; printf("    CRASHED in boot %zu\n", bi + 1); }
+      totalChecks += c; totalFails += f;
+    }
+    cmd = std::string("rm -rf ") + dir; if (system(cmd.c_str()) != 0) return 2;
+  }
+  printf("\n%d checks, %d failed, %d crashed\n", totalChecks, totalFails, crashed);
+  return (totalFails || crashed) ? 1 : 0;
+}

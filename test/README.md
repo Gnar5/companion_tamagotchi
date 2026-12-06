@@ -1,0 +1,41 @@
+# Desktop test rig
+
+This compiles the real sketch on a computer against fake hardware and checks how it behaves, so a new version is tested before it is flashed. It needs Linux (or WSL), `g++` and nothing else. Python with Pillow is only needed for the picture sheets.
+
+```
+./run.sh                 # all behavior checks, about 3 minutes
+./run.sh "home:"         # only checks whose name contains this
+./run.sh soak            # 40 simulated minutes of random poking
+./run.sh pictures        # save frames to out/ to look at
+SOAK_DEMO=1 SOAK_SEED=2 ./run.sh soak     # the soak in demo mode, with another seed
+SKETCH=/path/to/other.ino ./run.sh        # test a different copy of the sketch
+```
+
+Everything is built with the address and undefined-behavior checkers on, so bad memory use stops the run.
+
+## What is here
+
+| File | What it is |
+|---|---|
+| `fake/Arduino.h` | The fake board: clock, pins, battery voltage, buttons, touch chip, motion sensor, mic, speaker, settings storage, the FAT storage area, WiFi, the setup portal, HTTP, and a small software renderer standing in for the canvas. The `sim::` values at the top are what tests steer. |
+| `fake/*.h`, `fake/*.hpp` | One-line stubs so the sketch's `#include` lines resolve to the fake board. |
+| `tests.cpp` | The checks, a random soak, and the picture dumps. It includes the sketch directly, so tests can read and set the sketch's own variables. |
+| `run.sh` | Builds and runs. |
+| `sheet.py` | Tiles dumped frames into one picture: `python3 sheet.py out/sheet.png sleep_desert storm_city ...` |
+
+## How it works
+
+- **Every start-up runs in its own process**, so the sketch really starts from scratch each time. Settings, the storage area, the saved WiFi network and the wall clock are carried between start-ups in a temporary folder. A test is a list of start-ups; `gapNext` is how long the unit stays switched off before the next one.
+- **Time is simulated.** `delay()` moves the clock, so ten minutes of running takes a few seconds.
+- **Losing power or going to deep sleep** throws `SimHalt`; a test sees `halted` and the reason.
+- **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
+- **Text is drawn as blocks**, not letters. That is enough to see where text lands.
+- The sketch's `usbHostSeen()` reads `simUsbHost` when `SIM_USB_HOST` is defined, which is how tests plug a computer in.
+
+## What it cannot tell you
+
+That the sketch compiles in the Arduino IDE with the real libraries, how anything looks on the real glass, what the real touch chip, buttons, mic, speaker or battery do, frame rate, or whether secure connections work from the board. Those are only proven on hardware.
+
+## Adding a check
+
+Write a `static void t_something()` that calls `boot()` or `bootLive(hour)`, drives the board (`tap`, `swipe`, `rub`, `holdAt`, `key`, `pwrPress`, `bootPress`, `run(ms)`, or the `sim::` values), and uses `CHECK(condition, "what should be true")`. Add it to the `tests` list at the bottom. After changing the sketch, break the new behavior on purpose once and confirm a check fails.
