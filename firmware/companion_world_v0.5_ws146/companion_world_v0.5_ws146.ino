@@ -1,5 +1,7 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.2)
+// (v0.6.2: A TEST VERSION THAT FAILS ON PURPOSE when installed over the air, to prove the board goes back
+//          to the previous version by itself. Flashed over USB it behaves exactly like v0.6.1.)
 // (v0.6.1: no changes; the first version delivered over the air, to prove that updates work)
 // (v0.6.0: over-the-air updates. Once a day it asks GitHub whether a newer version is published, over a
 //          certificate-checked connection. It installs by itself while asleep or left alone, with enough
@@ -108,8 +110,9 @@
 #include <esp_ota_ops.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.6.1"
+#define FW_VERSION      "0.6.2"
 #endif
+#define OTA_CRASH_TEST  1         // v0.6.2 ONLY: crash on purpose when freshly installed over the air (see setup). Removed in the next version.
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
 #define OTA_BASE        "https://raw.githubusercontent.com/Gnar5/companion_tamagotchi/ota/"
@@ -3651,6 +3654,31 @@ void setup() {
   prefs.begin("world", false);
   viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
   buildMap();
+#if OTA_CRASH_TEST && !defined(SIM_USB_HOST)
+  {
+    // v0.6.2 only: a version built to fail, to prove the board goes back by itself after a bad update.
+    // It crashes at start-up only when it has just been installed over the air and is still on trial,
+    // and at most twice, so even if going back did not work the third start would run normally.
+    esp_ota_img_states_t trial;
+    const esp_partition_t* slot = esp_ota_get_running_partition();
+    uint8_t crashes = prefs.getUChar("crashTest", 0);
+    if (slot && esp_ota_get_state_partition(slot, &trial) == ESP_OK && trial == ESP_OTA_IMG_PENDING_VERIFY && crashes < 2) {
+      prefs.putUChar("crashTest", crashes + 1);
+      Serial.printf("CRASH TEST: v" FW_VERSION " is built to fail on purpose (%d of 2). Crashing now.\n", crashes + 1);
+      canvas.fillScreen(canvas.color565(60, 16, 20));
+      canvas.setTextDatum(middle_center);
+      canvas.setTextColor(TFT_WHITE);
+      canvas.setFont(&fonts::Font4);
+      canvas.drawString("Crash test", 120, 104);
+      canvas.setFont(&fonts::Font2);
+      canvas.drawString("failing on purpose", 120, 134);
+      presentFrame();
+      ledcWrite(PIN_BL, (uint32_t)(BRIGHT_DAY * 10.23f));
+      delay(3000);
+      abort();
+    }
+  }
+#endif
   canvas.fillScreen(TFT_BLACK);
   presentFrame();
 
