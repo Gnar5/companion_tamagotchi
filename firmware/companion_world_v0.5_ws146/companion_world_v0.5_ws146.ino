@@ -1,7 +1,10 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.2)
-// (v0.6.2: A TEST VERSION THAT FAILS ON PURPOSE when installed over the air, to prove the board goes back
-//          to the previous version by itself. Flashed over USB it behaves exactly like v0.6.1.)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.3)
+// (v0.6.3: battery percent re-measured from a real overnight run, so a full battery reads 100 and the last
+//          tenth is honest; "Charged" stays on the card once the charger has finished; pulling the plug on
+//          a full battery is noticed in seconds, not minutes)
+// (v0.6.2: a test version that crashed on purpose when installed over the air. It proved that the board goes
+//          back to the previous version by itself. The crash test is gone from this version on.)
 // (v0.6.1: no changes; the first version delivered over the air, to prove that updates work)
 // (v0.6.0: over-the-air updates. Once a day it asks GitHub whether a newer version is published, over a
 //          certificate-checked connection. It installs by itself while asleep or left alone, with enough
@@ -81,6 +84,7 @@
 //   b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP  q trick
 //   o next color combo   e Character screen   H try on the holiday hats (again to step, wraps to off)
 //   v print the battery reading   L print the battery log (copy it into a chat)   W wipe the battery log
+//   M battery log every minute for the next 3 hours (normally every 10 minutes)
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 //   T test the secure (HTTPS) connection
 //   U check for an over-the-air update now, and install it straight away if there is one
@@ -110,9 +114,8 @@
 #include <esp_ota_ops.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.6.2"
+#define FW_VERSION      "0.6.3"
 #endif
-#define OTA_CRASH_TEST  1         // v0.6.2 ONLY: crash on purpose when freshly installed over the air (see setup). Removed in the next version.
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
 #define OTA_BASE        "https://raw.githubusercontent.com/Gnar5/companion_tamagotchi/ota/"
@@ -379,6 +382,8 @@ int batPct = 100;
 bool batPresent = false, charging = false, batSeenOk = false;
 float lastBatV = 0;                // the previous reading, to spot the jump when USB is plugged in or pulled
 unsigned long batSettleUntil = 0, fullSince = 0, nextRunSaveAt = 0, stateSince = 0, chargeStartedAt = 0;
+bool chargedLatch = false;         // the charger has finished; the card says "Charged" until the plug is pulled
+uint8_t dropCount = 0;             // readings in a row that sit below where a resting battery had been
 bool hostWas = false;              // a computer was on the USB port at the last check
 uint16_t logTouches = 0;           // touches since the last battery-log line
 float runMin = 0;                  // minutes on the battery since it was last unplugged
@@ -2590,7 +2595,7 @@ void updateMotion(unsigned long now) {
 #define LOG_FILE        "/battlog.csv"
 #define LOG_OLD         "/battlog_old.csv"
 bool logOK = false, logBootPending = true, logWasAsleep = false, logHadClock = false;
-unsigned long nextLogAt = 0;
+unsigned long nextLogAt = 0, logFastUntil = 0;   // key M: a line every minute for a while, for watching the charger closely
 
 const char* resetWhy() {
   switch (esp_reset_reason()) {
@@ -2652,7 +2657,7 @@ void logTick(unsigned long now) {
   }
   if (timeOK && !logHadClock) { logHadClock = true; logLine("clock set", ""); }
   if (petAsleep() != logWasAsleep) { logWasAsleep = petAsleep(); logLine(logWasAsleep ? "fell asleep" : "woke up", ""); }
-  if (now >= nextLogAt) { nextLogAt = now + LOG_EVERY_MIN * 60000UL; logLine("sample", ""); }
+  if (now >= nextLogAt) { nextLogAt = now + (now < logFastUntil ? 60000UL : LOG_EVERY_MIN * 60000UL); logLine("sample", ""); }
 }
 
 void logPrint() {
@@ -2694,10 +2699,13 @@ void powerOff(const char* why) {
   esp_deep_sleep_start();
 }
 
-// How full a LiPo is at a given resting voltage. There is no gauge chip on this board, so voltage is all we have:
+// How full the battery is at a given voltage. There is no gauge chip on this board, so voltage is all we have:
 // good to about 10 points on the battery, and meaningless while charging (the charger props the voltage up).
+// The table was measured on this board with the 1100 mAh cell (an overnight run to empty, Dec 5-6, 2026):
+// each voltage is paired with the share of the run that was still to come. A full battery reads about
+// 4.06 V the moment it comes off the charger, so that is 100; the toy switches itself off at 3.30 V.
 int lipoPercent(float v) {
-  const float volts[12] = { 3.30f, 3.50f, 3.60f, 3.67f, 3.71f, 3.75f, 3.79f, 3.84f, 3.90f, 3.97f, 4.05f, 4.15f };
+  const float volts[12] = { 3.30f, 3.40f, 3.47f, 3.61f, 3.73f, 3.79f, 3.84f, 3.90f, 3.96f, 4.00f, 4.04f, 4.06f };
   const float pct[12]   = { 0,     5,     10,    20,    30,    40,    50,    60,    70,    80,    90,    100 };
   if (v <= volts[0]) return 0;
   for (int i = 1; i < 12; i++) {
@@ -2709,7 +2717,7 @@ int lipoPercent(float v) {
 // What the status card says about power
 void batteryText(char* out, size_t n) {
   if (!batPresent) snprintf(out, n, "USB power");
-  else if (charging) snprintf(out, n, "%s", (fullSince && millis() - fullSince > 20UL * 60000UL) ? "Charged" : "Charging");
+  else if (charging) snprintf(out, n, "%s", chargedLatch ? "Charged" : "Charging");
   else if (millis() < batSettleUntil) snprintf(out, n, "Battery ...");            // just unplugged: let the reading settle
   else if (batPct <= 5) snprintf(out, n, "Battery empty");
   else snprintf(out, n, "Battery %d%%", ((batPct + 5) / 10) * 10);                // nearest 10: finer would be false precision
@@ -2740,6 +2748,7 @@ void setCharging(bool on, unsigned long now) {
   if (!logBootPending) logLine(on ? "plugged in" : "unplugged", "");   // the start-up line already says which
   stateSince = now;
   for (int i = 0; i < 4; i++) vbatHist[i] = vbat;      // judge the trend from this moment, not from before the change
+  chargedLatch = false; dropCount = 0;
   if (on) { chargeStartedAt = now; fullSince = 0; }
   else batSettleUntil = now + 60000;                    // unplugged: wait a minute before trusting the percent
 }
@@ -2784,6 +2793,19 @@ void updatePower(unsigned long now) {
     else if (jump < -0.12f) setCharging(false, now);
     else if (settled && !charging && rising) setCharging(true, now);
     else if (settled && charging && falling) setCharging(false, now);   // unplugged from a wall charger when full: no step, but it sags
+    // A battery that has finished charging rests steady, a little under the charging voltage, and carries no load
+    // while the charger is there. Pull the plug and it reads a few hundredths of a volt lower at once. So: steady
+    // for the last few minutes, not in the middle of charging, and now lower for ten seconds = unplugged.
+    float restHigh = fmaxf(vbatHist[0], fmaxf(vbatHist[1], vbatHist[2]));
+    float restLow = fminf(vbatHist[0], fminf(vbatHist[1], vbatHist[2]));
+    bool resting = restLow > 2.5f && restHigh - restLow <= 0.012f && restHigh < 4.14f;
+    if (charging && !host && settled && resting && vbat < restHigh - 0.025f) { if (++dropCount >= 5) setCharging(false, now); }
+    else dropCount = 0;
+    // "Charged" on the card: after 20 minutes at the top, or once it is resting steady near the top (the board's
+    // CHG light has gone out). It stays until the plug is pulled.
+    if (!charging || vbat < 4.00f) chargedLatch = false;
+    else if (fullSince && now - fullSince > 20UL * 60000UL) chargedLatch = true;
+    else if (settled && resting && vbat > 4.05f) chargedLatch = true;
     // A stretch on the battery ends once charging has lasted 3 minutes (a blip does not reset the count)
     if (charging && runMin > 0 && now - chargeStartedAt > 180000UL) {
       if (runMin >= 5) { lastRunMin = (uint16_t)runMin; prefs.putUShort("lastRun", lastRunMin); }
@@ -3598,6 +3620,8 @@ void handleInput(unsigned long now) {
                                 (int)analogReadMilliVolts(PIN_BAT), lastBatV, vbat, batPct,
                                 !batPresent ? "no battery seen" : (charging ? "plugged in" : "on battery"), bt, (int)runMin, (int)lastRunMin); } break;
       case 'L': logPrint(); break;
+      case 'M': logFastUntil = now + 3UL * 3600000UL; nextLogAt = now;
+                Serial.println("Battery log: a line every minute for the next 3 hours (until a restart)."); break;
       case 'W': logWipe(); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
@@ -3654,31 +3678,6 @@ void setup() {
   prefs.begin("world", false);
   viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
   buildMap();
-#if OTA_CRASH_TEST && !defined(SIM_USB_HOST)
-  {
-    // v0.6.2 only: a version built to fail, to prove the board goes back by itself after a bad update.
-    // It crashes at start-up only when it has just been installed over the air and is still on trial,
-    // and at most twice, so even if going back did not work the third start would run normally.
-    esp_ota_img_states_t trial;
-    const esp_partition_t* slot = esp_ota_get_running_partition();
-    uint8_t crashes = prefs.getUChar("crashTest", 0);
-    if (slot && esp_ota_get_state_partition(slot, &trial) == ESP_OK && trial == ESP_OTA_IMG_PENDING_VERIFY && crashes < 2) {
-      prefs.putUChar("crashTest", crashes + 1);
-      Serial.printf("CRASH TEST: v" FW_VERSION " is built to fail on purpose (%d of 2). Crashing now.\n", crashes + 1);
-      canvas.fillScreen(canvas.color565(60, 16, 20));
-      canvas.setTextDatum(middle_center);
-      canvas.setTextColor(TFT_WHITE);
-      canvas.setFont(&fonts::Font4);
-      canvas.drawString("Crash test", 120, 104);
-      canvas.setFont(&fonts::Font2);
-      canvas.drawString("failing on purpose", 120, 134);
-      presentFrame();
-      ledcWrite(PIN_BL, (uint32_t)(BRIGHT_DAY * 10.23f));
-      delay(3000);
-      abort();
-    }
-  }
-#endif
   canvas.fillScreen(TFT_BLACK);
   presentFrame();
 
@@ -3766,7 +3765,7 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {

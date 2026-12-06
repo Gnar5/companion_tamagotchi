@@ -536,6 +536,10 @@ static void t_wrap_2_unwrap() {                     // Christmas morning
   CHECK(petKind == PK_DINO && petPal == 2, "the creature and colors picked for them");
   CHECK(ownerName == "Sam" && !demoMode, "their name, their WiFi, live weather");
   CHECK(logText().find("v" FW_VERSION "; power on") != std::string::npos, "a fresh battery log starts");
+  std::string before = logText(); size_t lines0 = std::count(before.begin(), before.end(), '\n');
+  key('M'); run(5UL * 60000UL + 2000);
+  std::string after = logText(); size_t lines1 = std::count(after.begin(), after.end(), '\n');
+  CHECK(lines1 - lines0 >= 5 && lines1 - lines0 <= 8, "key M: a log line every minute");
 }
 static void t_nowrap_compare_1() {                  // the same unit WITHOUT the reset, for contrast
   sim::portalUser = true; sim::portalOwner = "Alex";
@@ -705,6 +709,77 @@ static void t_ota_rollback_2() {
   CHECK(halted && haltWhy == "restart", "the next version after it is still welcome");
 }
 
+// ---------- battery percent and a full battery on a wall charger (voltages taken from the Dec 5-6 log) ----------
+static void ramp(float to, int seconds) {           // move the battery voltage steadily to a new value
+  int steps = seconds / 2; float from = sim::batV;
+  for (int i = 1; i <= steps && !halted; i++) { sim::batV = from + (to - from) * i / steps; run(2000); }
+}
+static void t_batt_curve() {
+  boot();
+  CHECK(lipoPercent(4.06f) == 100 && lipoPercent(4.11f) == 100, "a full battery just off the charger (4.06 V) reads 100");
+  CHECK(lipoPercent(4.04f) == 90 && lipoPercent(3.84f) == 50 && lipoPercent(3.47f) == 10 && lipoPercent(3.40f) == 5 && lipoPercent(3.30f) == 0, "the measured points: 4.04 = 90, 3.84 = 50, 3.47 = 10, 3.40 = 5, 3.30 = 0");
+  bool down = true; for (float v = 4.20f; v > 3.25f; v -= 0.01f) if (lipoPercent(v) < lipoPercent(v - 0.01f)) down = false;
+  CHECK(down, "percent never goes up as voltage goes down");
+  CHECK(lipoPercent(3.63f) >= 20 && lipoPercent(3.63f) <= 24, "3.63 V, which had 23 percent of the run left, no longer reads 14");
+}
+static void t_batt_full_wall() {
+  sim::usbPower = true; simUsbHost = false; sim::batV = 3.95f;      // a wall charger: no computer on the port
+  bootLive(12); run(8000);
+  CHECK(!charging, "on the battery to begin with");
+  sim::batV = 4.10f; run(4000);
+  CHECK(charging, "plugged into the wall: noticed from the step");
+  ramp(4.18f, 300); run(60000);
+  char bt[20]; batteryText(bt, sizeof(bt));
+  CHECK(charging && strcmp(bt, "Charging") == 0, "still charging near the top: the card says Charging");
+  run(22UL * 60000UL);
+  batteryText(bt, sizeof(bt));
+  CHECK(strcmp(bt, "Charged") == 0, "20 minutes at the top: Charged");
+  ramp(4.105f, 1200);                               // the charger finishes and the battery relaxes gently (how fast it really does is not known yet)
+  batteryText(bt, sizeof(bt));
+  CHECK(charging && strcmp(bt, "Charged") == 0, "the charger finishing gently does not look like unplugging, and the card still says Charged");
+  run(90UL * 60000UL);
+  batteryText(bt, sizeof(bt));
+  CHECK(charging && strcmp(bt, "Charged") == 0, "resting at 4.10 V for an hour and a half: still plugged in, still Charged");
+  sim::usbPower = false; sim::batV = 4.065f;        // pull the plug: no big step, just a small sag
+  unsigned long t0 = sim::ms;
+  for (int i = 0; i < 60 && charging; i++) run(2000);
+  CHECK(!charging && sim::ms - t0 <= 30000, "unplugging a full battery is noticed within 30 seconds");
+  CHECK(logText().find("unplugged") != std::string::npos, "and logged");
+  ramp(4.055f, 70);
+  batteryText(bt, sizeof(bt));
+  CHECK(strcmp(bt, "Battery 100%") == 0, "and after the reading settles the card says Battery 100%");
+  ramp(4.04f, 1800);
+  batteryText(bt, sizeof(bt));
+  CHECK(!charging && strcmp(bt, "Battery 90%") == 0, "an hour later: 90%");
+}
+static void t_batt_partial_wall() {                 // charging from half: passing through 4.05 to 4.14 V is not "Charged"
+  sim::usbPower = true; simUsbHost = false; sim::batV = 3.82f;
+  bootLive(12); run(8000);
+  sim::batV = 3.97f; run(4000);
+  CHECK(charging, "plugged in");
+  char bt[20]; bool early = false;
+  for (int i = 0; i < 160 && !halted; i++) { sim::batV += 0.0006f; run(2000); batteryText(bt, sizeof(bt)); if (sim::batV < 4.14f && strcmp(bt, "Charged") == 0) early = true; }
+  CHECK(!early && charging, "on the way up it says Charging, never Charged");
+  ramp(4.18f, 400); run(120000);                    // on up to the top, still charging
+  sim::usbPower = false; ramp(4.11f, 20); ramp(4.07f, 300);        // unplugged while the charger was still working
+  CHECK(!charging, "unplugging while it is still charging is noticed within a few minutes");
+}
+static void t_batt_resting_noise() {                // on a computer's port all morning, as on Dec 6
+  sim::usbPower = true; simUsbHost = true; sim::batV = 4.18f;
+  bootLive(12); run(60000);
+  ramp(4.10f, 600);
+  simUsbHost = false;                               // (same voltages, but as a wall charger)
+  run(1000);
+  CHECK(!charging, "a computer going away is taken as unplugged at once, as before");
+  run(200000);
+  sim::batV = 4.18f; run(240000);                   // plug into the wall near full: only a small step, so it takes a few minutes to be sure
+  CHECK(charging, "plugging a nearly full battery into the wall is noticed within a few minutes");
+  ramp(4.10f, 1200);                                // finish and rest
+  int flips = 0; bool was = charging;
+  for (int i = 0; i < 3600 && !halted; i++) { sim::batV = 4.10f + ((rand() % 5) - 2) * 0.004f; run(2000); if (charging != was) { flips++; was = charging; } }
+  CHECK(charging && flips == 0, "two hours resting on the charger with a jittery reading: it never decides it was unplugged");
+}
+
 // ---------- things that worked before and must still work ----------
 static void t_regress_touch() {
   bootLive(12);
@@ -778,7 +853,7 @@ static void t_regress_power() {
   CHECK(logText().find("unplugged") != std::string::npos, "logged");
   run(70000);
   batteryText(bt, sizeof(bt));
-  CHECK(strcmp(bt, "Battery 80%") == 0, "after it settles: percent in steps of 10");
+  CHECK(strcmp(bt, "Battery 70%") == 0, "after it settles: percent in steps of 10");
   sim::usbPower = true; sim::batV = 4.15f; run(6000);
   CHECK(charging, "wall charger: noticed from the voltage step");
   run(40000); needFood = 50; pet.x = 120;
@@ -933,6 +1008,10 @@ static std::vector<Test> tests = {
   { "update: certificate", { t_ota_cert } },
   { "update: no clock", { t_ota_noclock } },
   { "update: a version that will not start", { t_ota_rollback_1, t_ota_rollback_2 } },
+  { "battery: percent curve", { t_batt_curve } },
+  { "battery: full on a wall charger", { t_batt_full_wall } },
+  { "battery: unplugged mid-charge", { t_batt_partial_wall } },
+  { "battery: resting on the charger", { t_batt_resting_noise } },
   { "still works: touch, menu, game", { t_regress_touch } },
   { "still works: power and log", { t_regress_power } },
   { "still works: misc", { t_regress_misc } },

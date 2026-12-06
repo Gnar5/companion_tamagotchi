@@ -3,7 +3,7 @@
 This compiles the real sketch on a computer against fake hardware and checks how it behaves, so a new version is tested before it is flashed. It needs Linux (or WSL), `g++` and nothing else. Python with Pillow is only needed for the picture sheets.
 
 ```
-./run.sh                 # all behavior checks, about 3 minutes
+./run.sh                 # all behavior checks, about 15 minutes (the battery checks are the slow part)
 ./run.sh "home:"         # only checks whose name contains this
 ./run.sh soak            # 40 simulated minutes of random poking
 ./run.sh pictures        # save frames to out/ to look at

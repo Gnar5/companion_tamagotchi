@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the real sketch against the fake hardware and run the checks.
-#   ./run.sh                 all behavior checks (about 3 minutes)
+#   ./run.sh                 all behavior checks (about 15 minutes; the battery checks are the slow part)
 #   ./run.sh "home:"         only the checks whose name contains this
 #   ./run.sh soak            a 40-minute random poking session (about 1 minute to run)
 #   ./run.sh pictures        save frames of the houses, door and tricks to out/
