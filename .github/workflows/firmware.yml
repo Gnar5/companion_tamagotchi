@@ -1,0 +1,112 @@
+# Builds the firmware on every push, so each version is known to compile before it is flashed.
+# It also publishes over-the-air updates: when ota/release.json names the same version as the sketch,
+# the built file and a small manifest go to the "ota" branch, which is where the units look.
+name: Firmware
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/companion_world_v0.5_ws146/**'
+      - 'ota/release.json'
+      - '.github/workflows/firmware.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware
+  cancel-in-progress: false
+
+env:
+  SKETCH_DIR: firmware/companion_world_v0.5_ws146
+  SKETCH_NAME: companion_world_v0.5_ws146
+  # Same settings as the Arduino IDE: ESP32S3 Dev Module, OPI PSRAM, 16MB flash,
+  # "16M Flash (3MB APP/9.9MB FATFS)", USB CDC On Boot enabled, Hardware CDC.
+  FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
+  # Leave empty for the newest released core, or pin one, e.g. "3.3.4".
+  CORE_VERSION: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Cache the ESP32 core and libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ env.CORE_VERSION }}-v1
+
+      - name: Install the ESP32 core and libraries
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          if [ -n "$CORE_VERSION" ]; then arduino-cli core install "esp32:esp32@$CORE_VERSION"; else arduino-cli core install esp32:esp32; fi
+          arduino-cli lib install "GFX Library for Arduino" "LovyanGFX" "WiFiManager"
+          arduino-cli core list
+          arduino-cli lib list
+
+      - name: Compile
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default --output-dir build "$SKETCH_DIR"
+          ls -l build
+          VER=$(grep -m1 '#define FW_VERSION' "$SKETCH_DIR/$SKETCH_NAME.ino" | sed 's/.*"\(.*\)".*/\1/')
+          echo "FW_VER=$VER" >> "$GITHUB_ENV"
+          echo "Sketch version: $VER"
+
+      - name: Keep the built files
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ env.FW_VER }}
+          path: |
+            build/*.ino.bin
+            build/*.ino.merged.bin
+          if-no-files-found: warn
+
+      - name: Publish the over-the-air update
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -e
+          if [ ! -f ota/release.json ]; then echo "No ota/release.json: nothing to publish."; exit 0; fi
+          REL_VER=$(jq -r '.version // ""' ota/release.json)
+          if [ "$REL_VER" != "$FW_VER" ]; then
+            echo "ota/release.json names version '$REL_VER' and the sketch is '$FW_VER': not publishing."
+            exit 0
+          fi
+          UNITS=$(jq -r '.units // ""' ota/release.json | tr -d ' ' | tr 'a-z' 'A-Z' | tr -cd 'A-F0-9,')
+          NOTES=$(jq -r '.notes // ""' ota/release.json | cut -c1-40)
+          BIN="build/$SKETCH_NAME.ino.bin"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch origin ota 2>/dev/null; then
+            git worktree add ota-out FETCH_HEAD
+            (cd ota-out && git checkout -B ota)
+          else
+            git worktree add --detach ota-out
+            (cd ota-out && git checkout --orphan ota && git rm -rfq . )
+            printf '# Over-the-air updates\n\nBuilt and published by the Firmware workflow. Units read manifest.json from here.\n' > ota-out/README.md
+          fi
+          NAME="firmware-$FW_VER.bin"
+          if [ -f "ota-out/$NAME" ]; then
+            echo "$NAME is already published. A published version never changes; only who gets it and the note can."
+          else
+            cp "$BIN" "ota-out/$NAME"
+          fi
+          SIZE=$(stat -c %s "ota-out/$NAME")
+          MD5=$(md5sum "ota-out/$NAME" | cut -d' ' -f1)
+          jq -n --arg version "$FW_VER" --arg bin "$NAME" --argjson size "$SIZE" --arg md5 "$MD5" --arg units "$UNITS" --arg notes "$NOTES" \
+            '{version:$version, bin:$bin, size:$size, md5:$md5, units:$units, notes:$notes}' > ota-out/manifest.json
+          cat ota-out/manifest.json
+          cd ota-out
+          git add -A
+          if git diff --cached --quiet; then echo "Nothing changed on the ota branch."; exit 0; fi
+          git commit -q -m "Publish $FW_VER (units: ${UNITS:-everyone})"
+          git push origin ota
