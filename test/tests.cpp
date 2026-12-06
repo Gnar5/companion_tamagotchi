@@ -4,6 +4,10 @@
 #define SIM_USB_HOST 1
 #include "Arduino.h"
 #include <sys/wait.h>
+extern "C" {                                        // the certificate bundle the real core links in
+  extern const uint8_t _binary_x509_crt_bundle_start[4] = { 0, 0, 0, 0 };
+  extern const uint8_t _binary_x509_crt_bundle_end[1] = { 0 };
+}
 #include SKETCH
 
 static int g_checks = 0, g_fails = 0;
@@ -90,12 +94,12 @@ static void t_boot_fresh() {
   CHECK(!halted, "fresh unit starts");
   CHECK(sim::portalsShown == 2, "never set up: the Setup screen is offered (twice, as before)");
   CHECK(demoMode, "no WiFi: demo mode");
-  CHECK(said("Companion world v0.5.5 ready"), "ready line says v0.5.5");
+  CHECK(said("Companion world v" FW_VERSION " ready"), "ready line carries the version");
   CHECK(said("Unit ID C3B2A1"), "unit ID is the last three bytes of the chip address");
   CHECK(!everSetUp, "knows it has never been set up");
   long f0 = sim::frames; run(2000);
   CHECK(sim::frames - f0 > 40, "draws about 30 pictures a second");
-  CHECK(logText().find("v0.5.5; power on") != std::string::npos, "battery log start-up line carries the version");
+  CHECK(logText().find("v" FW_VERSION "; power on") != std::string::npos, "battery log start-up line carries the version");
 }
 static void t_boot_setup() {
   sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3;
@@ -531,7 +535,7 @@ static void t_wrap_2_unwrap() {                     // Christmas morning
   CHECK(daysTogether() == 1, "Day 1 together");
   CHECK(petKind == PK_DINO && petPal == 2, "the creature and colors picked for them");
   CHECK(ownerName == "Sam" && !demoMode, "their name, their WiFi, live weather");
-  CHECK(logText().find("v0.5.5; power on") != std::string::npos, "a fresh battery log starts");
+  CHECK(logText().find("v" FW_VERSION "; power on") != std::string::npos, "a fresh battery log starts");
 }
 static void t_nowrap_compare_1() {                  // the same unit WITHOUT the reset, for contrast
   sim::portalUser = true; sim::portalOwner = "Alex";
@@ -569,6 +573,136 @@ static void t_https_fail() {
 static void t_https_nowifi() {
   boot(); key('T');
   CHECK(said("needs WiFi set up first"), "with no WiFi it says so instead of trying");
+}
+
+// ---------- over-the-air updates ----------
+static const char* NEWER = "99.0.1";
+static std::string manifest(const char* ver, const char* units = "", const char* notes = "") {   // laid out the way the workflow writes it
+  char b[400];
+  snprintf(b, sizeof(b), "{\n  \"version\": \"%s\",\n  \"bin\": \"firmware-%s.bin\",\n  \"size\": %ld,\n  \"md5\": \"0123456789abcdef0123456789abcdef\",\n  \"units\": \"%s\",\n  \"notes\": \"%s\"\n}\n",
+           ver, ver, sim::otaBinSize, units, notes);
+  return b;
+}
+static void t_ota_versions() {
+  boot();
+  CHECK(versionCompare("0.6.10", "0.6.9") == 1 && versionCompare("0.6.9", "0.6.10") == -1, "0.6.10 is newer than 0.6.9");
+  CHECK(versionCompare("1.0.0", "0.9.9") == 1 && versionCompare("0.6.0", "0.6.0") == 0 && versionCompare("0.6", "0.6.0") == 0, "versions compare number by number");
+  CHECK(said("Going back after a bad update: available"), "says at start-up whether the core can go back after a bad update");
+}
+static void t_ota_uptodate() {
+  sim::otaManifest = manifest(FW_VERSION);
+  bootLive(12); run(2000);
+  CHECK(said("Up to date: this is v") && otaState == 0, "same version published: nothing to do");
+  bool sawChecked = false; for (auto& u : sim::checkedUrls) if (u.find("/ota/manifest.json") != std::string::npos) sawChecked = true;
+  CHECK(sawChecked, "the manifest is fetched with certificate checking on");
+  sim::otaManifest = manifest("0.1.0"); key('U'); run(8000);
+  CHECK(otaState == 0 && !otaInstallNow && !halted, "an older version published: ignored (no downgrades), and key U does not stay armed");
+  sim::otaManifest = "not a manifest at all"; key('U'); run(8000);
+  CHECK(otaState == 0 && said("could not read the manifest"), "garbage instead of a manifest: ignored");
+  sim::otaManifest = manifest(NEWER); sim::otaBinSize = 50; sim::otaManifest = manifest(NEWER); key('U'); run(8000);
+  CHECK(otaState == 0 && said("does not look right"), "a manifest with a silly size: ignored");
+  CHECK(!halted && sim::otaInstalled == 0, "nothing installed by any of that");
+}
+static void t_ota_install_idle() {
+  sim::otaManifest = manifest(NEWER, "", "Now with a house inside");
+  bootLive(12); run(2000);
+  CHECK(otaState == 1 && said("Update found: v99.0.1"), "a newer version is found at the first internet visit");
+  for (int i = 0; i < 5; i++) { tap(60, 40); run(60000); }
+  CHECK(!halted && sim::otaInstalled == 0, "while it is being played with, the update waits");
+  holdAt(120, 60, 1100); CHECK(ui == UI_MENU, "menu open");
+  ui = UI_MENU; uiUntil = millis() + 400000; lastTouchAt = millis() - 400000; run(3000);
+  CHECK(!halted, "it does not install over an open menu");
+  ui = UI_WORLD; key('g'); lastTouchAt = millis() - 400000; run(1500);
+  CHECK(!halted, "or in the middle of a game");
+  key('g'); run(300);
+  run(5UL * 60000UL + 5000);
+  CHECK(halted && haltWhy == "restart", "left alone for five minutes: it installs and restarts");
+  CHECK(sim::otaInstalled == 1 && sim::nvs["otaTry"] == NEWER && sim::nvs["otaNote"] == "Now with a house inside", "and notes which version it is becoming");
+  bool binChecked = false; for (auto& u : sim::checkedUrls) if (u.find("/ota/firmware-99.0.1.bin") != std::string::npos) binChecked = true;
+  CHECK(binChecked, "the file is downloaded with certificate checking on");
+  CHECK(logText().find("updated,") != std::string::npos, "battery log notes the update");
+  CHECK(sim::nvs.count("xp") && sim::nvs.count("food"), "progress is saved before it restarts");
+  dumpFrame("ota_done");
+}
+static void t_ota_after_ok() {                      // the next start-up, now running the new version
+  sim::nvsLoad(); sim::nvs["otaTry"] = FW_VERSION; sim::nvs["otaNote"] = "Now with a house inside"; sim::nvsSave();
+  sim::pendingVerify = true; sim::otaManifest = manifest(FW_VERSION);
+  makeSetUp(); setHour(12); boot();
+  CHECK(newTricks && otaUnconfirmed && sim::markedValid == 0, "the new version starts on trial");
+  CHECK(!sim::nvs.count("otaTry"), "and clears the note it left itself");
+  run(2000);
+  CHECK(sim::markedValid == 1 && !otaUnconfirmed, "once it has drawn the world it confirms itself, so the board will not go back");
+  tap(60, 40);
+  CHECK(strstr(labelBuf, "Now with a house inside") != nullptr && !newTricks, "the first tap shows the new-tricks note");
+  tap(200, 40); run(300);
+  CHECK(strstr(labelBuf, "house inside") == nullptr, "only once");
+}
+static void t_ota_units() {
+  sim::otaManifest = manifest(NEWER, "AAAAAA,BBBBBB");
+  bootLive(12); run(2000);
+  CHECK(otaState == 0 && said("not for this unit (C3B2A1) yet"), "published for other units only: this one leaves it alone");
+  sim::otaManifest = manifest(NEWER, "AAAAAA,C3B2A1"); key('U'); run(12000);
+  CHECK(halted && haltWhy == "restart" && sim::otaInstalled == 1, "published for this unit: key U installs it straight away");
+}
+static void t_ota_power() {
+  sim::usbPower = false; sim::batV = 3.62f;         // about 12 percent
+  sim::otaManifest = manifest(NEWER);
+  bootLive(12); run(8UL * 60000UL);
+  CHECK(otaState == 1 && !halted, "found, but the battery is under 40 percent: it waits");
+  sim::usbPower = true; sim::batV = 3.85f; run(3000); lastTouchAt = millis() - 400000; run(20000);
+  CHECK(halted && haltWhy == "restart", "plugged in: it goes ahead");
+}
+static void t_ota_asleep() {
+  sim::otaManifest = manifest(NEWER);
+  bootLive(23); run(40000);
+  CHECK(petAsleep() && !halted, "asleep, update waiting");
+  run(60000);
+  CHECK(halted && haltWhy == "restart", "asleep and untouched for a minute: it installs overnight");
+}
+static void t_ota_bad_download() {
+  sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // what arrives is not what the manifest promised
+  bootLive(12); run(2000); lastTouchAt = millis() - 400000; run(20000);
+  CHECK(!halted && sim::otaInstalled == 0 && said("MD5 Check Failed"), "wrong checksum: the old version stays");
+  CHECK(!sim::nvs.count("otaTry") && otaState == 1 && otaFails == 1, "nothing is switched, and it will try again later");
+  CHECK(logText().find("update failed") != std::string::npos, "battery log notes the failure");
+  long f0 = sim::frames; run(2000); CHECK(sim::frames > f0 && !demoMode, "the world carries on afterwards");
+  lastTouchAt = millis() - 400000; run(30UL * 60000UL);
+  CHECK(otaFails == 1, "no second try inside the hour");
+  sim::otaMd5 = "0123456789abcdef0123456789abcdef"; sim::otaDeliver = 700000;
+  lastTouchAt = millis() - 400000; run(35UL * 60000UL);
+  CHECK(otaFails == 2 && said("the download stopped partway") && !halted, "an hour later: this time the download stops partway, and that fails cleanly too");
+  sim::otaDeliver = -1; sim::otaBinSize = 1400000;
+  lastTouchAt = millis() - 400000; run(61UL * 60000UL);
+  CHECK(otaState == 0 && said("not the size the manifest says") && !halted, "third failure (wrong size): it gives up until tomorrow's check");
+}
+static void t_ota_cert() {
+  sim::certOk = false; sim::otaManifest = manifest(NEWER);
+  bootLive(12); run(3000);
+  CHECK(otaState == 0 && said("Update check failed"), "certificate does not check out: no update, and no falling back to an unchecked connection");
+  CHECK(haveWx && !demoMode && netFails == 0, "the weather is unaffected");
+  bool anyUnchecked = false; for (auto& u : sim::urls) if (u.find("/ota/") != std::string::npos && std::find(sim::checkedUrls.begin(), sim::checkedUrls.end(), u) == sim::checkedUrls.end()) anyUnchecked = true;
+  CHECK(!anyUnchecked, "update requests are never made without certificate checking");
+}
+static void t_ota_noclock() {
+  sim::ntpWorks = false; sim::otaManifest = manifest(NEWER);
+  bootLive(12); run(3000);
+  CHECK(otaState == 0 && said("the clock is not set"), "no clock: certificates cannot be checked, so no update check");
+}
+static void t_ota_rollback_1() {                    // this (old) version starts again after the new one failed to start
+  sim::nvsLoad(); sim::nvs["otaTry"] = NEWER; sim::nvsSave();
+  sim::otaManifest = manifest(NEWER);
+  bootLive(12); run(2000);
+  CHECK(said("was installed but did not start (1 time)") && !newTricks, "back on the old version: it knows the new one did not start");
+  CHECK(otaSkip.length() == 0 && otaState == 1, "one failure could be a fluke: it is allowed one more try");
+  sim::nvsLoad(); sim::nvs["otaTry"] = NEWER; sim::nvsSave();   // ...and the second try fails the same way
+}
+static void t_ota_rollback_2() {
+  sim::otaManifest = manifest(NEWER);
+  bootLive(12); run(2000);
+  CHECK(said("did not start (2 times)") && otaSkip == NEWER && sim::nvs["otaBad"] == NEWER, "second failure: that version is marked bad");
+  CHECK(otaState == 0 && said("would not start on this unit before"), "and skipped from then on");
+  sim::otaManifest = manifest("99.0.2"); key('U'); run(12000);
+  CHECK(halted && haltWhy == "restart", "the next version after it is still welcome");
 }
 
 // ---------- things that worked before and must still work ----------
@@ -690,9 +824,10 @@ static void t_soak() {
   bool demo = getenv("SOAK_DEMO") != nullptr;        // demo mode: 2-minute days and cycling weather, so it is in and out of its house constantly
   if (demo) { sim::usbPower = true; sim::batV = 0; boot(); sim::portalUser = true; }
   else { sim::usbPower = false; sim::batV = 3.95f; sim::portalUser = true; bootLive(12); }
+  sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLT";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTU";
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   while (sim::ms < end && !halted) {
     int a = rand() % 100;
@@ -788,6 +923,16 @@ static std::vector<Test> tests = {
   { "secure test: pass", { t_https_pass } },
   { "secure test: fail", { t_https_fail } },
   { "secure test: no WiFi", { t_https_nowifi } },
+  { "update: version numbers", { t_ota_versions } },
+  { "update: nothing to do", { t_ota_uptodate } },
+  { "update: installs when left alone", { t_ota_install_idle, t_ota_after_ok } },
+  { "update: only for listed units", { t_ota_units } },
+  { "update: needs enough battery", { t_ota_power } },
+  { "update: overnight", { t_ota_asleep } },
+  { "update: bad downloads", { t_ota_bad_download } },
+  { "update: certificate", { t_ota_cert } },
+  { "update: no clock", { t_ota_noclock } },
+  { "update: a version that will not start", { t_ota_rollback_1, t_ota_rollback_2 } },
   { "still works: touch, menu, game", { t_regress_touch } },
   { "still works: power and log", { t_regress_power } },
   { "still works: misc", { t_regress_misc } },

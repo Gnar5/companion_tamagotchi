@@ -68,6 +68,16 @@ namespace sim {
   inline uint64_t mac = 0x0000A1B2C3D4E5F6ULL;
   inline std::string serialOut;
   inline bool serialEcho = false;
+  // over-the-air updates
+  inline bool certOk = true;                  // GitHub's certificate checks out
+  inline std::string otaManifest;             // what the manifest request returns; empty = 404
+  inline long otaBinSize = 1500000;           // the size the server reports for the firmware file
+  inline long otaDeliver = -1;                // how many bytes actually arrive; -1 = all of them
+  inline std::string otaMd5 = "0123456789abcdef0123456789abcdef";   // the checksum of what arrives
+  inline bool otaBeginFails = false;
+  inline int otaInstalled = 0, markedValid = 0;
+  inline bool pendingVerify = false;          // this start-up is a freshly installed version on trial
+  inline std::vector<std::string> checkedUrls;   // requests made with certificate checking on
 }
 inline bool simUsbHost = false;
 
@@ -178,6 +188,7 @@ inline void ledcWrite(int pin, uint32_t duty) { if (pin == SIM_PIN_BL) sim::back
 struct EspFake {
   uint64_t getEfuseMac() { return sim::mac; }
   uint32_t getFreeHeap() { return 200000; }
+  [[noreturn]] void restart() { throw SimHalt{ "restart" }; }
 };
 inline EspFake ESP;
 enum esp_reset_reason_t { ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST_SW, ESP_RST_PANIC, ESP_RST_INT_WDT, ESP_RST_TASK_WDT,
@@ -186,6 +197,16 @@ inline esp_reset_reason_t esp_reset_reason() { return (esp_reset_reason_t)sim::r
 typedef int gpio_num_t;
 inline void esp_sleep_enable_ext0_wakeup(gpio_num_t, int) {}
 [[noreturn]] inline void esp_deep_sleep_start() { throw SimHalt{ "deep sleep" }; }
+
+// ---------- Flash slots and going back after a bad update ----------
+#define CONFIG_APP_ROLLBACK_ENABLE 1
+#define ESP_OK 0
+#define ESP_ARDUINO_VERSION_STR "sim"
+struct esp_partition_t { char label[17]; };
+enum esp_ota_img_states_t { ESP_OTA_IMG_NEW, ESP_OTA_IMG_PENDING_VERIFY, ESP_OTA_IMG_VALID };
+inline const esp_partition_t* esp_ota_get_running_partition() { static esp_partition_t p = { "app0" }; return &p; }
+inline int esp_ota_get_state_partition(const esp_partition_t*, esp_ota_img_states_t* st) { *st = sim::pendingVerify ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID; return ESP_OK; }
+inline int esp_ota_mark_app_valid_cancel_rollback() { sim::pendingVerify = false; sim::markedValid++; return ESP_OK; }
 
 // ---------- FreeRTOS bits ----------
 struct SimQueue { int waiting = 0; };
@@ -403,25 +424,40 @@ class WiFiManager {
   void resetSettings() { WiFi.on = true; delay(500); WiFi.disconnect(true, true); }
 };
 
-class WiFiClient { public: virtual ~WiFiClient() {} };
+class Stream { public: virtual ~Stream() {} };
+class WiFiClient : public Stream { public: virtual ~WiFiClient() {} };
 class WiFiClientSecure : public WiFiClient {
  public:
+  bool checked = false;
+  void setCACertBundle(const uint8_t*, size_t) { checked = true; }
   void setInsecure() {}
   void setHandshakeTimeout(int) {}
   int lastError(char* buf, size_t n) { snprintf(buf, n, "simulated handshake failure"); return -1; }
 };
 class HTTPClient {
-  std::string url, body;
+  std::string url, body; bool checked = false; long binSize = -1; WiFiClient stream;
  public:
   void setConnectTimeout(int) {}
   void setTimeout(int) {}
-  bool begin(WiFiClient&, const String& u) { url = u.s; return true; }
+  bool begin(WiFiClient& c, const String& u) {
+    url = u.s; binSize = -1;
+    WiFiClientSecure* s = dynamic_cast<WiFiClientSecure*>(&c);
+    checked = s && s->checked;
+    return true;
+  }
   int GET() {
     sim::urls.push_back(url);
+    if (checked) sim::checkedUrls.push_back(url);
     bool secure = url.rfind("https://", 0) == 0;
     delay(secure ? 900 : 300);
     if (!sim::wifiConnected) return -1;
     if (secure ? !sim::httpsWorks : !sim::plainWorks) { delay(4000); return -1; }
+    if (checked && !sim::certOk) { delay(1500); return -1; }
+    if (url.find("/ota/manifest.json") != std::string::npos) {
+      if (sim::otaManifest.empty()) return 404;
+      body = sim::otaManifest; return 200;
+    }
+    if (url.find("/ota/firmware-") != std::string::npos) { body.clear(); binSize = sim::otaBinSize; return 200; }
     char b[700];
     if (url.find("geocoding-api") != std::string::npos) {
       snprintf(b, sizeof(b), "{\"results\":[{\"id\":1,\"name\":\"Testville\",\"latitude\":40.0000,\"longitude\":-100.000,\"admin1\":\"%s\"}]}", sim::wxRegion.c_str());
@@ -439,9 +475,29 @@ class HTTPClient {
     return 200;
   }
   String getString() { return String(body); }
-  int getSize() { return (int)body.size(); }
+  int getSize() { return binSize >= 0 ? (int)binSize : (int)body.size(); }
+  WiFiClient* getStreamPtr() { return &stream; }
   void end() {}
 };
+
+// ---------- Writing a new version into the spare flash slot ----------
+struct UpdateFake {
+  size_t size = 0; std::string md5, err; std::function<void(size_t, size_t)> cb;
+  bool begin(size_t s) { if (sim::otaBeginFails) { err = "Not Enough Space"; return false; } size = s; err = ""; return true; }
+  bool setMD5(const char* m) { md5 = m; return true; }
+  UpdateFake& onProgress(std::function<void(size_t, size_t)> f) { cb = f; return *this; }
+  size_t writeStream(Stream&) {
+    size_t deliver = sim::otaDeliver < 0 ? size : std::min(size, (size_t)sim::otaDeliver);
+    for (size_t done = 0; done < deliver; done += 4096) { delay(20); if (cb) cb(done, size); }
+    if (cb) cb(deliver, size);
+    if (deliver < size) { delay(2000); err = "Stream Read Timeout"; }
+    return deliver;
+  }
+  bool end(bool = false) { if (md5 != sim::otaMd5) { err = "MD5 Check Failed"; return false; } sim::otaInstalled++; return true; }
+  void abort() {}
+  const char* errorString() { return err.c_str(); }
+};
+inline UpdateFake Update;
 
 // ---------- Microphone and speaker ----------
 #define I2S_MODE_STD 0

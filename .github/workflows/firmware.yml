@@ -25,8 +25,9 @@ env:
   # Same settings as the Arduino IDE: ESP32S3 Dev Module, OPI PSRAM, 16MB flash,
   # "16M Flash (3MB APP/9.9MB FATFS)", USB CDC On Boot enabled, Hardware CDC.
   FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
-  # Leave empty for the newest released core, or pin one, e.g. "3.3.4".
-  CORE_VERSION: ""
+  # The ESP32 core version to build with. Keep it the same as the one in the Arduino IDE that flashes
+  # the units over USB (the firmware prints "Built with ESP32 core ..." at start-up).
+  CORE_VERSION: "3.3.12"
 
 jobs:
   build:
@@ -53,6 +54,8 @@ jobs:
           arduino-cli lib install "GFX Library for Arduino" "LovyanGFX" "WiFiManager"
           arduino-cli core list
           arduino-cli lib list
+          # For the record: does this core support going back after a bad update, and does it carry the certificate bundle?
+          grep -h "CONFIG_APP_ROLLBACK_ENABLE\|CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE\|CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=" ~/.arduino15/packages/esp32/tools/esp32-arduino-libs/*/esp32s3/sdkconfig || true
 
       - name: Compile
         run: |
@@ -82,7 +85,7 @@ jobs:
             exit 0
           fi
           UNITS=$(jq -r '.units // ""' ota/release.json | tr -d ' ' | tr 'a-z' 'A-Z' | tr -cd 'A-F0-9,')
-          NOTES=$(jq -r '.notes // ""' ota/release.json | cut -c1-40)
+          NOTES=$(jq -r '.notes // ""' ota/release.json | cut -c1-28)
           BIN="build/$SKETCH_NAME.ino.bin"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
