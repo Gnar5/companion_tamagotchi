@@ -37,10 +37,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.5.4 | A battery log. It keeps a diary in its own storage: a line every 10 minutes, plus every start-up, plug-in, bedtime and power-off. First real result: about 9 hours on a charge, mostly asleep overnight. |
 | v0.5.5 | It moved indoors. At bedtime it walks into its house, the lights go out and the Zzz drifts up from the roof; in a storm it shelters inside and peeks out of the door. Needs now run down in about a week. Playing earns XP as well as care, with a bonus for the first pet, fetch, dance, game and snack of each day. The PWR button does a random trick. A reset gets a unit ready to give away. |
 | v0.6.0 | Updates over WiFi. Once a day it asks this repository whether a newer version is published. It installs by itself while asleep or left alone, checks the download, and goes back to the old version if the new one fails to start. GitHub builds every version, and a release is one small file edit (see [`ota/`](ota/)). |
+| v0.6.1 | No changes. The first version delivered over the air, to prove that updates work. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.6.0 on Serial)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.6.1 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.

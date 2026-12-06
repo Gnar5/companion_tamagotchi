@@ -27,7 +27,7 @@ env:
   FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
   # The ESP32 core version to build with. Keep it the same as the one in the Arduino IDE that flashes
   # the units over USB (the firmware prints "Built with ESP32 core ..." at start-up).
-  CORE_VERSION: "3.3.12"
+  CORE_VERSION: "4.0.0"
 
 jobs:
   build:

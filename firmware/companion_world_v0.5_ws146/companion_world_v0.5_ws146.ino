@@ -1,5 +1,6 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.0)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.1)
+// (v0.6.1: no changes; the first version delivered over the air, to prove that updates work)
 // (v0.6.0: over-the-air updates. Once a day it asks GitHub whether a newer version is published, over a
 //          certificate-checked connection. It installs by itself while asleep or left alone, with enough
 //          battery, checks the download, and goes back to the old version if the new one fails to start.
@@ -107,7 +108,7 @@
 #include <esp_ota_ops.h>
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.6.0"
+#define FW_VERSION      "0.6.1"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
