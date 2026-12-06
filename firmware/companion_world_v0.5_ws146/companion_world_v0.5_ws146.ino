@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.5.5)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.0)
+// (v0.6.0: over-the-air updates. Once a day it asks GitHub whether a newer version is published, over a
+//          certificate-checked connection. It installs by itself while asleep or left alone, with enough
+//          battery, checks the download, and goes back to the old version if the new one fails to start.
+//          Key U checks and installs now.)
 // (v0.5.5: needs run down in about a week; XP for playing as well as for care, with a daily allowance
 //          and earlier levels; it sleeps and shelters inside its house; PWR tap = a trick; BOOT is
 //          rescue-only; the empty-battery shutoff also works after a restart while low; key G resets a
@@ -59,6 +63,10 @@
 // New Year, Valentine's, St. Patrick's, Easter, July 4th, Halloween, Thanksgiving, Christmas.
 // Sound is OFF until you turn it on in the menu.
 //
+// UPDATES: new versions are built by GitHub from this repository and published on its "ota" branch
+// (see ota/README.md there). A unit only takes a version newer than its own, and only one published
+// for it. After an update, the first tap shows a "new tricks" note.
+//
 // FIRST RUN: the screen shows "Setup". On a phone, join the WiFi network
 // "Companion-Setup" and a page opens: pick the home WiFi, type a city (or
 // leave it blank to find it automatically), a name, a scene, and a creature.
@@ -71,7 +79,8 @@
 //   o next color combo   e Character screen   H try on the holiday hats (again to step, wraps to off)
 //   v print the battery reading   L print the battery log (copy it into a chat)   W wipe the battery log
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
-//   T test the secure (HTTPS) connection, which over-the-air updates will need
+//   T test the secure (HTTPS) connection
+//   U check for an over-the-air update now, and install it straight away if there is one
 //   G reset for gift wrapping (type it twice): forgets the WiFi, name, city, progress and battery log,
 //     keeps the creature and its colors, then switches off. The next start is the Setup screen.
 //
@@ -94,8 +103,18 @@
 #include <esp_sleep.h>
 #include <time.h>
 #include <FFat.h>                 // the board's 9.9 MB storage area, for the battery log
+#include <Update.h>               // over-the-air updates
+#include <esp_ota_ops.h>
 
-#define FW_VERSION      "0.5.5"
+#ifndef FW_VERSION
+#define FW_VERSION      "0.6.0"
+#endif
+
+// Where published updates live: the "ota" branch of the project's GitHub repository
+#define OTA_BASE        "https://raw.githubusercontent.com/Gnar5/companion_tamagotchi/ota/"
+#define OTA_CHECK_HOURS 24        // how often it asks whether there is a newer version
+#define OTA_IDLE_MIN    5         // awake: install only after this many minutes untouched (asleep: one minute)
+#define OTA_MIN_BATTERY 40        // on the battery: install only at or above this percent
 
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
@@ -320,6 +339,19 @@ float tempF = 0, windMph = 0, gustMph = 0;
 int wxCode = 0;
 int sceneSel = 0;                  // 0 = match location, 1..4 = desert, northwest, beach, city
 char infoText[48];
+
+// ---------- State: over-the-air updates ----------
+char otaVersion[16] = "", otaBin[40] = "", otaMd5[36] = "", otaNotes[32] = "";   // the update on offer
+long otaSize = 0;
+volatile uint8_t otaState = 0;     // 0 = nothing waiting, 1 = a newer version is waiting to be installed
+volatile bool otaCheckNow = false; // key U: ask GitHub at the next internet visit, whatever the schedule
+volatile bool otaInstallNow = false;   // key U: install as soon as it is found, without waiting to be left alone
+unsigned long otaNextCheckAt = 0, otaNextTryAt = 0;
+uint8_t otaFails = 0;              // failed installs of the version on offer
+String otaSkip = "";               // a version that would not start on this unit: never try it again
+bool newTricks = false;            // it has just been updated; the first tap says so
+bool otaUnconfirmed = false;       // running a freshly installed version that has not proved itself yet
+int otaFrames = 0;
 
 // ---------- State: microphone and speaker ----------
 float micLevel = 0;
@@ -2349,6 +2381,13 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_STATUS) { ui = UI_WORLD; return; }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
+  if (newTricks) {                                                     // first tap after an over-the-air update
+    newTricks = false;
+    showLabelFor(otaNotes[0] ? otaNotes : "I learned new tricks!", 5000);
+    confetti(pet.x, petTopY());
+    sfxJingle();
+    return;
+  }
   if (nearPet(x, y, 40)) { doBoop(now); return; }
   if (greet()) return;
   if (y > groundY(x) - 14 && !petAsleep()) {                           // tapped the ground: come here
@@ -3051,7 +3090,235 @@ void wifiOff() {
   wifiBusy = false;
 }
 
-// Serial key T: can this board make secure (HTTPS) connections? Over-the-air updates will need them.
+// ---------- Over-the-air updates ----------
+// Once a day, while WiFi is on for the weather, it reads a small manifest from the project's GitHub repository:
+// the newest published version, its file name, size and checksum, and optionally which units it is for.
+// A newer version waits until the toy is asleep or has been left alone, then downloads into the spare half of
+// the flash, is checked against the checksum, and only then takes over. Both requests check GitHub's
+// certificate, so nothing on the owner's WiFi can pass itself off as GitHub. If the new version fails to
+// start, the board goes back to the old one and that version is skipped.
+
+// The certificate authorities the board trusts, built into the ESP32 core
+extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
+extern const uint8_t rootca_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
+
+#ifdef CONFIG_APP_ROLLBACK_ENABLE
+// Tell the core not to approve a freshly installed version the moment it starts. It has to get as far as
+// drawing the world first (see loop); if it crashes or hangs before that, the next start is the old version.
+extern "C" bool verifyRollbackLater() { return true; }
+#endif
+
+// Is version a newer than b? Compares "0.6.10" and "0.6.9" number by number. Returns 1, 0 or -1.
+int versionCompare(const char* a, const char* b) {
+  for (int i = 0; i < 3; i++) {
+    char* end;
+    long x = strtol(a, &end, 10); a = end;
+    long y = strtol(b, &end, 10); b = end;
+    if (x != y) return x > y ? 1 : -1;
+    if (*a == '.') a++;
+    if (*b == '.') b++;
+  }
+  return 0;
+}
+
+// A secure request that checks the server's certificate. Used for everything to do with updates.
+bool httpsGetChecked(const String& url, String& body) {
+  WiFiClientSecure tls;
+  HTTPClient http;
+  tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
+  tls.setHandshakeTimeout(8);
+  http.setConnectTimeout(6000);
+  http.setTimeout(8000);
+  if (!http.begin(tls, url)) return false;
+  int code = http.GET();
+  if (code == 200) body = http.getString();
+  Serial.printf("GET %s -> %d (certificate checked)\n", url.c_str(), code);
+  if (code < 0) {
+    char why[96] = "";
+    tls.lastError(why, sizeof(why));
+    Serial.printf("  secure connection error: %s (free memory %u)\n", why, (unsigned)ESP.getFreeHeap());
+  }
+  http.end();
+  return code == 200;
+}
+
+// Ask GitHub whether a newer version is published for this unit. Runs on the internet task.
+void otaCheck() {
+  if (!timeOK) { Serial.println("Update check skipped: the clock is not set, so certificates cannot be checked."); return; }
+  String body;
+  if (!httpsGetChecked(String(OTA_BASE) + "manifest.json", body)) {
+    otaNextCheckAt = millis() + 3600000UL;
+    Serial.println("Update check failed; trying again in an hour.");
+    return;
+  }
+  otaNextCheckAt = millis() + OTA_CHECK_HOURS * 3600000UL;
+  String ver, bin, md5, units, notes;
+  float size = 0;
+  if (!jsonString(body, 0, "version", ver) || !jsonString(body, 0, "bin", bin) || !jsonString(body, 0, "md5", md5) || !jsonNumber(body, 0, "size", size)) {
+    Serial.println("Update check: could not read the manifest.");
+    return;
+  }
+  jsonString(body, 0, "units", units);
+  jsonString(body, 0, "notes", notes);
+  if (versionCompare(ver.c_str(), FW_VERSION) <= 0) {
+    Serial.printf("Up to date: this is v%s and the newest published is v%s.\n", FW_VERSION, ver.c_str());
+    return;
+  }
+  if (units.length() && units.indexOf(unitId) < 0) {
+    Serial.printf("v%s is published, but not for this unit (%s) yet.\n", ver.c_str(), unitId);
+    return;
+  }
+  if (ver == otaSkip) {
+    Serial.printf("v%s would not start on this unit before, so it is being skipped.\n", ver.c_str());
+    return;
+  }
+  if (size < 100000 || size > 3000000 || md5.length() != 32 || ver.length() > 15 || bin.length() > 39 || bin.indexOf('/') >= 0) {
+    Serial.println("Update check: the manifest does not look right; ignoring it.");
+    return;
+  }
+  strlcpy(otaVersion, ver.c_str(), sizeof(otaVersion));
+  strlcpy(otaBin, bin.c_str(), sizeof(otaBin));
+  strlcpy(otaMd5, md5.c_str(), sizeof(otaMd5));
+  strlcpy(otaNotes, notes.c_str(), sizeof(otaNotes));
+  otaSize = (long)size;
+  otaFails = 0;
+  otaState = 1;
+  Serial.printf("Update found: v%s (%ld bytes). It installs when the toy is asleep or left alone.\n", otaVersion, otaSize);
+}
+
+// The screen while an update installs
+void otaScreen(const char* line, int percent) {
+  canvas.fillScreen(canvas.color565(16, 20, 40));
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(canvas.color565(255, 194, 77));
+  canvas.setFont(&fonts::Font4);
+  canvas.drawString("Updating", 120, 84);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setFont(&fonts::Font2);
+  canvas.drawString(line, 120, 116);
+  if (percent >= 0) {
+    fRR(50, 138, 140, 12, 6, { 60, 66, 100 });
+    if (percent >= 4) fRR(50, 138, 140 * percent / 100.0f, 12, 6, { 96, 196, 120 });
+  }
+  presentFrame();
+}
+
+void otaProgress(size_t done, size_t total) {
+  static int shown = -1;
+  int percent = total ? (int)(done * 100 / total) : 0;
+  if (percent / 4 == shown) return;                  // redraw every 4 percent
+  shown = percent / 4;
+  otaScreen("Learning new tricks", percent);
+}
+
+// Download the waiting version and switch to it. Stops everything else for about a minute.
+// Returns only if it failed; on success the board restarts into the new version.
+void otaInstall() {
+  const char* why = nullptr;
+  Serial.printf("Installing v%s...\n", otaVersion);
+  logLine("update", otaVersion);
+  saveCare();
+  savePowerNote();
+  otaScreen("Learning new tricks", 0);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin();
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) delay(100);
+  if (WiFi.status() != WL_CONNECTED) why = "no WiFi";
+  else {
+    WiFiClientSecure tls;
+    HTTPClient http;
+    tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
+    tls.setHandshakeTimeout(8);
+    http.setConnectTimeout(6000);
+    http.setTimeout(10000);
+    if (!http.begin(tls, String(OTA_BASE) + otaBin)) why = "could not start the download";
+    else {
+      int code = http.GET();
+      if (code != 200) why = "the download was refused";
+      else if (http.getSize() != otaSize) why = "the file is not the size the manifest says";
+      else if (!Update.begin((size_t)otaSize)) why = Update.errorString();
+      else {
+        Update.setMD5(otaMd5);
+        Update.onProgress(otaProgress);
+        size_t written = Update.writeStream(*http.getStreamPtr());
+        if (written != (size_t)otaSize) { why = "the download stopped partway"; Update.abort(); }
+        else if (!Update.end()) why = Update.errorString();          // this is where the checksum is checked
+      }
+      http.end();
+    }
+  }
+  wifiOff();
+  if (!why) {
+    prefs.putString("otaTry", otaVersion);           // so the next start knows what it was trying to become
+    prefs.putString("otaNote", otaNotes);
+    logLine("updated", otaVersion);
+    Serial.printf("v%s installed. Restarting into it.\n", otaVersion);
+    otaScreen("Done. Restarting", 100);
+    delay(1500);
+    ESP.restart();
+  }
+  otaFails++;
+  Serial.printf("Update to v%s failed: %s (try %d of 3).\n", otaVersion, why, (int)otaFails);
+  logLine("update failed", why);
+  if (otaFails >= 3) { otaState = 0; otaFails = 0; otaNextCheckAt = millis() + OTA_CHECK_HOURS * 3600000UL; }   // leave it until tomorrow's check
+  else otaNextTryAt = millis() + 3600000UL;                                                                     // or try again in an hour
+}
+
+// Called every frame: install a waiting update once the moment is right
+void otaTick(unsigned long now) {
+  if (otaState != 1 || netJob != 0 || wifiBusy || gameOn || ui != UI_WORLD) return;
+  if (!otaInstallNow) {
+    if (now < otaNextTryAt) return;
+    bool leftAlone = now - lastTouchAt > (petAsleep() ? 60000UL : OTA_IDLE_MIN * 60000UL);
+    bool enoughPower = !batPresent || charging || batPct >= OTA_MIN_BATTERY;
+    if (!leftAlone || !enoughPower) return;
+  }
+  otaInstallNow = false;
+  otaInstall();
+  lastFrame = millis();
+}
+
+// At start-up: did the last update take?
+void otaAfterStart() {
+  otaSkip = prefs.getString("otaBad", "");
+  String tried = prefs.getString("otaTry", "");
+  if (tried.length()) {
+    if (tried == FW_VERSION) {                       // yes: this is the new version
+      newTricks = true;
+      strlcpy(otaNotes, prefs.getString("otaNote", "").c_str(), sizeof(otaNotes));
+      prefs.remove("otaFails");
+      Serial.printf("Updated over the air to v%s.\n", FW_VERSION);
+    } else {                                         // no: the new version did not start, and the board came back to this one
+      uint8_t fails = prefs.getUChar("otaFails", 0) + 1;
+      Serial.printf("v%s was installed but did not start (%d time%s). Still on v%s.\n", tried.c_str(), (int)fails, fails == 1 ? "" : "s", FW_VERSION);
+      if (fails >= 2) { otaSkip = tried; prefs.putString("otaBad", otaSkip); prefs.remove("otaFails"); }
+      else prefs.putUChar("otaFails", fails);
+    }
+    prefs.remove("otaTry");
+    prefs.remove("otaNote");
+  }
+  const esp_partition_t* part = esp_ota_get_running_partition();
+#ifdef CONFIG_APP_ROLLBACK_ENABLE
+  esp_ota_img_states_t state;
+  if (part && esp_ota_get_state_partition(part, &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY) otaUnconfirmed = true;
+  Serial.printf("Running from flash slot %s. Going back after a bad update: available%s.\n", part ? part->label : "?", otaUnconfirmed ? " (this version is on trial)" : "");
+#else
+  Serial.printf("Running from flash slot %s. Going back after a bad update: not available in this ESP32 core.\n", part ? part->label : "?");
+#endif
+}
+
+// Called at the end of every frame: a freshly installed version that has drawn 30 pictures has proved itself
+void otaConfirmTick() {
+#ifdef CONFIG_APP_ROLLBACK_ENABLE
+  if (!otaUnconfirmed || ++otaFrames < 30) return;
+  otaUnconfirmed = false;
+  esp_ota_mark_app_valid_cancel_rollback();
+  Serial.println("The new version starts and draws, so it is staying.");
+#endif
+}
+
+// Serial key T: can this board make secure (HTTPS) connections? Over-the-air updates need them.
 // Tries the weather service and GitHub, and says how long each took and how much memory was left.
 void httpsTest() {
   const char* names[2] = { "weather service", "GitHub" };
@@ -3074,6 +3341,11 @@ bool refreshFromInternet() {
   if (city.length()) { if (!haveLoc) geocodeCity(); }
   else if (!locatedThisBoot) locateByInternet();      // moves with the toy: new place, new scene and weather
   bool ok = fetchWeather();
+  if (otaState == 0 && (otaCheckNow || (long)(millis() - otaNextCheckAt) >= 0)) {   // once a day, or when key U asks
+    otaCheckNow = false;
+    otaCheck();
+    if (otaState == 0) otaInstallNow = false;        // nothing newer: key U has nothing to install
+  }
   return ok;
 }
 
@@ -3303,6 +3575,13 @@ void handleInput(unsigned long now) {
       case 'T': if (!haveWifi) Serial.println("The secure connection test needs WiFi set up first.");
                 else { wantHttpsTest = true; fetchNow = true; Serial.println("Testing the secure (HTTPS) connection. Results in a few seconds..."); }
                 break;
+      case 'U': if (!haveWifi) Serial.println("Updates need WiFi set up first.");
+                else {
+                  otaInstallNow = true;
+                  if (otaState == 1) Serial.printf("Installing v%s now.\n", otaVersion);
+                  else { otaCheckNow = true; fetchNow = true; Serial.println("Checking GitHub for a newer version. If there is one it installs straight away..."); }
+                }
+                break;
       case 'G': if (wrapAskAt && now - wrapAskAt < 8000) wrapReset();
                 else {
                   wrapAskAt = now;
@@ -3401,6 +3680,7 @@ void setup() {
   makePersonality();
   uint64_t chip = ESP.getEfuseMac();       // the unit ID is the last three bytes of the chip's address, as usually written
   snprintf(unitId, sizeof(unitId), "%02X%02X%02X", (unsigned)((chip >> 24) & 0xFF), (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
+  otaAfterStart();
 
 #if USE_MIC
   mic.setPins(MIC_SCK, MIC_WS, -1, MIC_SD);
@@ -3454,7 +3734,10 @@ void setup() {
   lastTouchAt = now;
   Serial.printf("Companion world v" FW_VERSION " ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
   Serial.printf("Unit ID %s. This one is %s and loves %s weather. Level %d.\n", unitId, pepWord(), WX_NAME[favWeather], level);
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it | T secure test | G G gift-wrap reset");
+#ifdef ESP_ARDUINO_VERSION_STR
+  Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
+#endif
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
@@ -3481,6 +3764,7 @@ void loop() {
   updateTouch(now);
   updateMotion(now);
   updatePower(now);
+  otaTick(now);
   if (ui != UI_WORLD && now > uiUntil) ui = UI_WORLD;   // cards close by themselves
 
   if (demoMode || !timeOK) {
@@ -3523,6 +3807,7 @@ void loop() {
   else if (ui == UI_LOOK) drawLook();
   drawLabel(now);
   presentFrame();
+  otaConfirmTick();
 
   // About 30 pictures a second; 10 while it sleeps, to save the battery
   unsigned long budget = (petAsleep() && now - lastTouchAt > 12000) ? 100 : 33;
