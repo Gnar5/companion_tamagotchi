@@ -34,10 +34,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.4.1 to v0.4.3 | First night on real hardware. Internet requests moved to the background so the picture never freezes, bedtime became 10 pm to 6 am, and the menu got big enough to read at arm's length. |
 | v0.5 | A bigger creature and proper houses: an adobe house, a log cabin, a beach hut on stilts, a brownstone. A Character screen for picking the creature, its colors and its hat on the device. Holiday hats that turn up by the calendar, from New Year to Christmas. |
 | v0.5.1 to v0.5.3 | Honesty about the battery. The board has no fuel gauge, so the percent comes from voltage: shown in steps of 10, hidden while charging, with a counter for time on battery. |
+| v0.5.4 | A battery log. It keeps a diary in its own storage: a line every 10 minutes, plus every start-up, plug-in, bedtime and power-off. First real result: about 9 hours on a charge, mostly asleep overnight. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.3 on Serial)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (reports itself as v0.5.4 on Serial)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed.
@@ -131,6 +132,7 @@ w next weather (demo)  d noon (demo)  n midnight (demo)
 b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP
 o next color combo   e Character screen   H try on the holiday hats
 v print the battery reading
+L print the battery log (CSV)   W wipe the battery log
 z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 ```
 

@@ -5,6 +5,8 @@
 // (v0.4.3: bigger bold menu on two pages, bigger status card text, battery percent while charging, key v)
 // (v0.5.1: battery shown honestly: LiPo curve in steps of 10, no percent while charging, plug and unplug
 //          noticed within seconds, time-on-battery counter on the status card)
+// (v0.5.4: battery log kept in the board's storage: a line every 10 minutes plus start-ups, plug-ins,
+//          bedtime and power-offs. Key L prints it.)
 // (v0.5.3: a full battery off the charger no longer flips between "Charging" and "Battery ..."; the
 //          time-on-battery count survives a brief plug-in)
 // (v0.5.2: knows it is plugged in straight after a restart or an upload; mic dance level 0.65)
@@ -58,7 +60,7 @@
 //   w next weather (demo)  d noon (demo)  n midnight (demo)
 //   b boop  t pet  f snack  g game  j jump  h hat  u sound  i status  k shake  l +10 XP
 //   o next color combo   e Character screen   H try on the holiday hats (again to step, wraps to off)
-//   v print the battery reading
+//   v print the battery reading   L print the battery log (copy it into a chat)   W wipe the battery log
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 //
 // NOT YET RUN ON THE BOARD. If the picture is wrong on first flash:
@@ -79,6 +81,7 @@
 #include <ESP_I2S.h>
 #include <esp_sleep.h>
 #include <time.h>
+#include <FFat.h>                 // the board's 9.9 MB storage area, for the battery log
 
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
@@ -317,6 +320,7 @@ bool batPresent = false, charging = false, batSeenOk = false;
 float lastBatV = 0;                // the previous reading, to spot the jump when USB is plugged in or pulled
 unsigned long batSettleUntil = 0, fullSince = 0, nextRunSaveAt = 0, stateSince = 0, chargeStartedAt = 0;
 bool hostWas = false;              // a computer was on the USB port at the last check
+uint16_t logTouches = 0;           // touches since the last battery-log line
 float runMin = 0;                  // minutes on the battery since it was last unplugged
 uint16_t lastRunMin = 0;           // how long the previous stretch on the battery lasted
 float vbatHist[4] = { 0, 0, 0, 0 };
@@ -2309,6 +2313,7 @@ void updateTouch(unsigned long now) {
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
       tp.onPet = nearPet(wx, wy, 40);
       bool wasAsleep = petAsleep();
+      logTouches++;
       stayUp(now);
       if (wasAsleep && isBedtime()) sfxYawn();
       if (gameOn) gameJump();                         // in the game, jump the moment the finger lands
@@ -2363,9 +2368,105 @@ void updateMotion(unsigned long now) {
   }
 }
 
+// ---------- Battery log: what happened, for learning how long a charge lasts ----------
+// One line every 10 minutes, plus a line for each event: start-up (with the reason), plugged in, unplugged,
+// fell asleep, woke up, clock set, and powered off. Kept in the board's storage across restarts and power-offs.
+// Serial key L prints it (paste it into a chat), W wipes it.
+#define LOG_EVERY_MIN   10
+#define LOG_MAX_BYTES   250000            // about two weeks; then the oldest half is set aside
+#define LOG_FILE        "/battlog.csv"
+#define LOG_OLD         "/battlog_old.csv"
+bool logOK = false, logBootPending = true, logWasAsleep = false, logHadClock = false;
+unsigned long nextLogAt = 0;
+
+const char* resetWhy() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON:   return "power on";
+    case ESP_RST_SW:        return "restart (upload or software)";
+    case ESP_RST_DEEPSLEEP: return "woke from power-off sleep";
+    case ESP_RST_BROWNOUT:  return "BROWNOUT (battery too low)";
+    case ESP_RST_PANIC:     return "CRASH";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT:       return "FROZE (watchdog)";
+    case ESP_RST_USB:       return "USB reset";
+    case ESP_RST_EXT:       return "reset pin";
+    default:                return "unknown";
+  }
+}
+
+void logLine(const char* event, const char* note) {
+  if (!logOK) return;
+  char when[24] = "-";
+  if (timeOK) {
+    time_t local = time(nullptr) + utcOffset;
+    struct tm t;
+    gmtime_r(&local, &t);
+    strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &t);
+  }
+  const char* power = !batPresent ? "usb only" : (charging ? "charging" : "battery");
+  char line[200];
+  snprintf(line, sizeof(line), "%s,%lu,%s,%.2f,%d,%s,%d,%s,%u,%s\n", when, millis() / 60000UL, event, lastBatV, batPct,
+           power, (int)runMin, petAsleep() ? "asleep" : "awake", (unsigned)logTouches, note ? note : "");
+  logTouches = 0;
+  File f = FFat.open(LOG_FILE, FILE_APPEND);
+  if (!f) return;
+  bool fresh = f.size() == 0;
+  if (fresh) f.print("time,minutes_since_start,event,volts,percent,power,battery_minutes,creature,touches,note\n");
+  f.print(line);
+  bool full = f.size() > LOG_MAX_BYTES;
+  f.close();
+  if (full) { FFat.remove(LOG_OLD); FFat.rename(LOG_FILE, LOG_OLD); }   // keep the last stretch, drop the one before
+}
+
+void logBegin() {
+  Serial.println("Opening the battery log (the very first time this can take a little while)...");
+  logOK = FFat.begin(true);
+  Serial.println(logOK ? "Battery log ready." : "Battery log storage not available; running without it.");
+}
+
+// Called every frame from the main loop
+void logTick(unsigned long now) {
+  if (!logOK) return;
+  if (logBootPending) {                    // wait for the first battery reading so the start-up line has a voltage
+    if (lastBatV < 0.1f && now < 10000) return;
+    logBootPending = false;
+    logWasAsleep = petAsleep();
+    char note[64];
+    snprintf(note, sizeof(note), "v0.5.4; %s", resetWhy());
+    logLine("start", note);
+    nextLogAt = now + LOG_EVERY_MIN * 60000UL;
+  }
+  if (timeOK && !logHadClock) { logHadClock = true; logLine("clock set", ""); }
+  if (petAsleep() != logWasAsleep) { logWasAsleep = petAsleep(); logLine(logWasAsleep ? "fell asleep" : "woke up", ""); }
+  if (now >= nextLogAt) { nextLogAt = now + LOG_EVERY_MIN * 60000UL; logLine("sample", ""); }
+}
+
+void logPrint() {
+  if (!logOK) { Serial.println("No battery log on this board."); return; }
+  Serial.println("----- battery log: copy from here -----");
+  const char* files[2] = { LOG_OLD, LOG_FILE };
+  for (int i = 0; i < 2; i++) {
+    if (!FFat.exists(files[i])) continue;
+    File f = FFat.open(files[i], FILE_READ);
+    if (!f) continue;
+    while (f.available()) Serial.write(f.read());
+    f.close();
+  }
+  Serial.println("----- end of battery log -----");
+}
+
+void logWipe() {
+  if (!logOK) return;
+  FFat.remove(LOG_FILE); FFat.remove(LOG_OLD);
+  Serial.println("Battery log wiped.");
+  logLine("log wiped", "");
+}
+
 // ---------- Power: battery, backlight, PWR button ----------
 void powerOff(const char* why) {
   Serial.printf("Powering off: %s\n", why);
+  logLine("power off", why);
   saveCare();
   savePowerNote();
   ledcWrite(PIN_BL, 0);
@@ -2421,6 +2522,7 @@ void setCharging(bool on, unsigned long now) {
   if (on == charging) return;
   charging = on;
   prefs.putBool("plugged", on);
+  if (!logBootPending) logLine(on ? "plugged in" : "unplugged", "");   // the start-up line already says which
   stateSince = now;
   for (int i = 0; i < 4; i++) vbatHist[i] = vbat;      // judge the trend from this moment, not from before the change
   if (on) { chargeStartedAt = now; fullSince = 0; }
@@ -2961,6 +3063,8 @@ void handleInput(unsigned long now) {
                   Serial.printf("Battery pin %d mV -> %.2f V now, %.2f V smoothed, %d%%, %s. Card says \"%s\". On battery %d min, last stretch %d min.\n",
                                 (int)analogReadMilliVolts(PIN_BAT), lastBatV, vbat, batPct,
                                 !batPresent ? "no battery seen" : (charging ? "plugged in" : "on battery"), bt, (int)runMin, (int)lastRunMin); } break;
+      case 'L': logPrint(); break;
+      case 'W': logWipe(); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -3075,6 +3179,7 @@ void setup() {
   wm.setAPCallback(onPortalStarted);
   wm.setSaveParamsCallback(onParamsSaved);
   drawSetupScreen("Looking for WiFi...", "", "");
+  logBegin();
   bool connected = runPortal(false);
   if (!connected && !prefs.getBool("setupDone", false)) connected = runPortal(true);   // never set up: show setup even if an old network is saved
   if (connected) afterConnect();
@@ -3091,9 +3196,9 @@ void setup() {
   nextSaveAt = now + 15UL * 60UL * 1000UL;
   nextChargeSnackAt = now + 20000;
   lastTouchAt = now;
-  Serial.printf("Companion world v0.5.3 ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
+  Serial.printf("Companion world v0.5.4 ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
   Serial.printf("This one is %s and loves %s weather. Level %d.\n", pepWord(), WX_NAME[favWeather], level);
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l v z");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l v z | L battery log, W wipe it");
 }
 
 void loop() {
@@ -3141,6 +3246,7 @@ void loop() {
   else { updatePet(dt, now); updateHop(dt); }
   updateToys(dt, now);
   careTick(dt, now);
+  logTick(now);
 
   drawSky(now);
   sceneBack();
