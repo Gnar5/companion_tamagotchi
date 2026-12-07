@@ -494,6 +494,7 @@ static void t_idle_off_not_on_usb() {
 static void t_wrap_1_use() {                        // a unit that has been played with on the bench
   sim::portalUser = true; sim::portalOwner = "Alex"; sim::portalCity = "Springfield"; sim::portalPet = 0;
   boot(); run(2000);
+  noNaps = true;                                    // on the bench with the Serial Monitor open (a nap drops it)
   key('o'); key('o');                               // color combo 2
   addXp(150); hatSel = HAT_CROWN; bestScore = 9; needFood = 40; soundOn = true;
   saveCare(); savePowerNote();
@@ -767,6 +768,7 @@ static void t_batt_partial_wall() {                 // charging from half: passi
 static void t_batt_resting_noise() {                // on a computer's port all morning, as on Dec 6
   sim::usbPower = true; simUsbHost = true; sim::batV = 4.18f;
   bootLive(12); run(60000);
+  noNaps = true;                                    // watching the charger at the bench (naps are checked on their own)
   ramp(4.10f, 600);
   simUsbHost = false;                               // (same voltages, but as a wall charger)
   run(1000);
@@ -893,6 +895,155 @@ static void t_regress_misc() {
 // =====================================================================
 // A long random poking session, under the memory checkers
 // =====================================================================
+
+// ---------- naps (v0.6.4) ----------
+static bool logHas(const char* t) { return logText().find(t) != std::string::npos; }
+static void t_nap_day() {
+  bootLive(12);
+  fullNeeds();
+  run(9UL * 60000UL);
+  CHECK(!napping, "9 minutes untouched: still up");
+  run(2UL * 60000UL);
+  CHECK(napping, "past 10 minutes untouched and still: napping");
+  CHECK(sim::backlight == 0, "screen dark");
+  CHECK(sim::holdPwr && sim::holdBl, "power latch and backlight held while the processor sleeps");
+  CHECK(sim::timerWakeUs == NAP_POLL_MS * 1000UL && sim::gpioWake && sim::wakePwr, "wakes on a timer and the PWR button");
+  CHECK(sim::wakeTouch, "and the touch pin, which was quiet");
+  CHECK(logHas(",nap,"), "battery log notes the nap");
+  long f0 = sim::frames; float food0 = needFood; float x0 = pet.x;
+  run(60UL * 60000UL);
+  CHECK(napping && sim::frames == f0, "an hour later: still napping, no pictures drawn");
+  CHECK(sim::sleptMs > 59UL * 60000UL, "the processor slept nearly all of it");
+  CHECK(fabsf((food0 - needFood) - FOOD_PER_DAY / 24.0f) < 0.05f, "needs drained for the hour napped");
+  CHECK(pet.x == x0, "the world stood still");
+  CHECK(logHas("sample") && logHas(",napping"), "10-minute log lines keep coming, marked napping");
+  // a bump on the desk does not wake it
+  sim::accelG = 1.03f; run(2000);
+  CHECK(napping, "a small bump does not wake it");
+  // picking it up does
+  sim::accelX = 0.25f; run(600);
+  CHECK(!napping, "tilted: awake");
+  CHECK(said("Woke from a nap: moved"), "says why");
+  CHECK(logHas("nap over") && logHas("moved; 6"), "battery log notes how it woke and how long it napped");
+  CHECK(!sim::holdPwr && !sim::holdBl && !sim::gpioWake && sim::timerWakeUs == 0, "pins released and wake-ups cleared");
+  CHECK(hopT >= 0 || petLift > 0, "wakes with a stretch");
+  run(2500);
+  CHECK(sim::backlight > 600, "screen fades back up");
+  CHECK(sim::frames > f0 + 50, "drawing again");
+  run(9UL * 60000UL);
+  CHECK(!napping, "not straight back to sleep: 10 more minutes first");
+  run(2UL * 60000UL);
+  CHECK(napping, "then it naps again");
+}
+static void t_nap_touch_pwr() {
+  bootLive(12);
+  run(11UL * 60000UL);
+  CHECK(napping, "napping");
+  tap(120, 60);
+  CHECK(!napping && said("Woke from a nap: touch"), "a touch wakes it");
+  run(11UL * 60000UL);
+  CHECK(napping, "napping again");
+  float xp0 = xpF; unsigned long tb0 = trickBusyUntil;
+  pwrPress(200); run(300);
+  CHECK(!napping && said("Woke from a nap: PWR"), "a PWR tap wakes it");
+  CHECK(trickBusyUntil != tb0 || xpF != xp0, "and does its trick");
+  // the touch pin stuck low: it falls back to looking for touches on each timer wake
+  run(11UL * 60000UL);
+  CHECK(napping, "napping again");
+  sim::tpIntStuck = true;                              // pin low with nothing to read
+  long s0 = sim::lightSleeps; run(3000);
+  CHECK(napping, "a touch pin waking it for nothing does not end the nap");
+  CHECK(!sim::wakeTouch && sim::lightSleeps - s0 < 30, "after a few of those it stops listening to the pin and looks instead");
+  sim::tpIntStuck = false;
+  tap(120, 60);
+  CHECK(!napping, "a real touch still wakes it, found on the next look");
+}
+static void t_nap_night() {
+  bootLive(21.99f);
+  run(80000);
+  CHECK(petAsleep() && petInside, "bedtime: asleep indoors");
+  run(60000);
+  CHECK(!napping, "not the moment it falls asleep");
+  run(90000);
+  CHECK(napping, "a couple of minutes asleep: napping");
+  CHECK(asleepInside(), "still asleep in its house");
+  run(3UL * 3600000UL);
+  CHECK(napping, "napping through the night");
+  sim::accelX = 0.3f; run(600);
+  CHECK(!napping && petAsleep(), "moved at night: the screen comes on, it stays asleep");
+  run(3000);
+  CHECK(sim::backlight > 0 && sim::backlight < 200, "dimly");
+  run(3UL * 60000UL);
+  CHECK(napping, "and it goes back to napping");
+  tap(60, 60); run(1500);
+  CHECK(!napping && !petAsleep() && !petInside, "a touch at night brings it out, as before");
+}
+static void t_nap_settings() {
+  bootLive(12);
+  key('N');
+  run(20UL * 60000UL);
+  CHECK(!napping && said("Naps off"), "key N: no naps");
+  key('N');
+  run(11UL * 60000UL);
+  CHECK(napping, "key N again: naps back on");
+  // music keeps it up
+  sim::accelX = 0.3f; run(600); sim::accelX = 0.0f;
+  CHECK(!napping, "awake");
+  sim::micLevel = 0.9f;
+  run(15UL * 60000UL);
+  CHECK(!napping, "dancing to music: no nap");
+  sim::micLevel = 0;
+  run(11UL * 60000UL);
+  CHECK(napping, "music stopped: naps again");
+}
+static void t_nap_weather() {
+  bootLive(12);
+  run(11UL * 60000UL);
+  CHECK(napping, "napping");
+  size_t u0 = sim::urls.size();
+  run(60UL * 60000UL);
+  CHECK(sim::urls.size() == u0 && !sim::wifiConnected, "no WiFi and no weather while napping");
+  sim::accelX = 0.3f; run(600);
+  run(30000);
+  bool fetched = false;
+  for (size_t i = u0; i < sim::urls.size(); i++) if (sim::urls[i].find("open-meteo") != std::string::npos) fetched = true;
+  CHECK(fetched, "weather is fetched right after it wakes");
+}
+static void t_nap_usb_host() {
+  sim::usbPower = true; sim::batV = 4.15f; simUsbHost = true;
+  bootLive(12);
+  run(11UL * 60000UL);
+  CHECK(napping && charging, "napping on a computer's port, charging");
+  run(40UL * 60000UL);
+  sim::accelX = 0.3f; run(600); run(20000);
+  CHECK(charging && !logHas("unplugged"), "the USB link dropping during the nap is not read as unplugged");
+}
+static void t_nap_battery() {
+  sim::usbPower = false; sim::batV = 3.9f;
+  bootLive(12);
+  run(20000);
+  float run0 = runMin;
+  run(11UL * 60000UL);
+  CHECK(napping && !charging, "napping on the battery");
+  run(30UL * 60000UL);
+  CHECK(runMin - run0 > 40, "time on the battery keeps counting while napping");
+  sim::batV = 3.25f;
+  run(5UL * 60000UL);
+  CHECK(halted && haltWhy.find("power cut") != std::string::npos, "an empty battery still switches it off mid-nap");
+  CHECK(said("Powering off: battery is empty"), "and says why");
+}
+static void t_nap_off_usb() {
+  bootLive(12);
+  run(11UL * 60000UL);
+  CHECK(napping, "napping on USB");
+  sim::pwrKey = true; run(2600); sim::pwrKey = false;
+  CHECK(halted && haltWhy == "deep sleep", "PWR hold from a nap: off, with the nap's wake-ups cleared");
+}
+static void t_nap_setup_none() {
+  boot();                                              // never set up: demo mode
+  run(9UL * 60000UL);
+  CHECK(!napping, "a unit that was never set up does not nap (it switches itself off on the battery instead)");
+}
 static void t_soak() {
   const char* seedEnv = getenv("SOAK_SEED"); srand(seedEnv ? atoi(seedEnv) : 12345);
   const char* minEnv = getenv("SOAK_MIN"); int minutes = minEnv ? atoi(minEnv) : 40;
@@ -902,9 +1053,17 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTU";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUN";
   long pokes = 0; float xpPrev = xpF; int bad = 0;
+  bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
+  long naps0 = 0; bool wasNapping = false;
   while (sim::ms < end && !halted) {
+    if (naps && rand() % 25 == 0) {
+      run((unsigned long)(9 + rand() % 20) * 60000UL);
+      if (rand() % 2) { sim::accelX = (rand() % 2) ? 0.3f : 0.0f; run(400); }   // picked up
+    }
+    if (napping && !wasNapping) naps0++;
+    wasNapping = napping;
     int a = rand() % 100;
     if (a < 22) tap(rand() % 240, rand() % 240);
     else if (a < 30) tap(pet.x, petMidY());
@@ -937,7 +1096,7 @@ static void t_soak() {
     if (petInside && !wasIn) wentIn++;
     wasIn = petInside;
   }
-  printf("    went indoors %ld times\n", wentIn);
+  printf("    went indoors %ld times, napped %ld times (seen between pokes)\n", wentIn, naps0);
   printf("    soak: %d simulated minutes, %ld pokes, %ld pictures drawn, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, level, xpF);
   CHECK(!halted, "never switched itself off or stopped");
   if (halted) printf("    halted: %s\n", haltWhy.c_str());
@@ -1015,6 +1174,15 @@ static std::vector<Test> tests = {
   { "still works: touch, menu, game", { t_regress_touch } },
   { "still works: power and log", { t_regress_power } },
   { "still works: misc", { t_regress_misc } },
+  { "naps: daytime", { t_nap_day } },
+  { "naps: touch and PWR", { t_nap_touch_pwr } },
+  { "naps: at night", { t_nap_night } },
+  { "naps: key N and music", { t_nap_settings } },
+  { "naps: weather after waking", { t_nap_weather } },
+  { "naps: on a computer's port", { t_nap_usb_host } },
+  { "naps: on the battery", { t_nap_battery } },
+  { "naps: power off from a nap", { t_nap_off_usb } },
+  { "naps: never set up", { t_nap_setup_none } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
 };

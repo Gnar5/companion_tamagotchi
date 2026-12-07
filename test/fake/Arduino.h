@@ -50,9 +50,11 @@ namespace sim {
   inline int resetReason = 1;
   // touch
   inline bool tDown = false, tLift = false;
+  inline bool tpIntStuck = false;             // the touch pin held low with nothing to report
   inline int tX = 0, tY = 0;
   // motion and sound
   inline float accelG = 1.0f;
+  inline float accelX = 0.0f;                 // sideways tilt, in g
   inline float micLevel = 0;
   inline int notes = 0;
   // network
@@ -142,6 +144,7 @@ struct SerialFake {
   std::deque<char> in;
   void begin(int) {}
   int available() { return (int)in.size(); }
+  void flush() {}
   int read() { if (in.empty()) return -1; char c = in.front(); in.pop_front(); return (unsigned char)c; }
   void emit(const char* t) { sim::serialOut += t; if (sim::serialEcho) fputs(t, stdout); }
   size_t write(uint8_t c) { char b[2] = { (char)c, 0 }; emit(b); return 1; }
@@ -166,6 +169,7 @@ inline void pinMode(int, int) {}
 inline int digitalRead(int pin) {
   if (pin == SIM_PIN_PWR_KEY) return sim::pwrKey ? LOW : HIGH;
   if (pin == SIM_PIN_BTN) return sim::bootKey ? LOW : HIGH;
+  if (pin == 4) return (sim::tDown || sim::tLift || sim::tpIntStuck) ? LOW : HIGH;     // touch chip's interrupt pin
   return HIGH;
 }
 inline void digitalWrite(int pin, int v) {
@@ -195,8 +199,39 @@ enum esp_reset_reason_t { ESP_RST_UNKNOWN, ESP_RST_POWERON, ESP_RST_EXT, ESP_RST
                           ESP_RST_WDT, ESP_RST_DEEPSLEEP, ESP_RST_BROWNOUT, ESP_RST_SDIO, ESP_RST_USB };
 inline esp_reset_reason_t esp_reset_reason() { return (esp_reset_reason_t)sim::resetReason; }
 typedef int gpio_num_t;
-inline void esp_sleep_enable_ext0_wakeup(gpio_num_t, int) {}
-[[noreturn]] inline void esp_deep_sleep_start() { throw SimHalt{ "deep sleep" }; }
+namespace sim {
+  inline unsigned long timerWakeUs = 0;       // light sleep: the timer wake-up that is set, 0 = none
+  inline bool gpioWake = false, wakePwr = false, wakeTouch = false, extWake = false;
+  inline bool holdPwr = false, holdBl = false;
+  inline long lightSleeps = 0; inline unsigned long sleptMs = 0;
+  inline int lastCause = 0;
+}
+enum esp_sleep_wakeup_cause_t { ESP_SLEEP_WAKEUP_UNDEFINED, ESP_SLEEP_WAKEUP_ALL, ESP_SLEEP_WAKEUP_EXT0, ESP_SLEEP_WAKEUP_EXT1,
+                                ESP_SLEEP_WAKEUP_TIMER, ESP_SLEEP_WAKEUP_TOUCHPAD, ESP_SLEEP_WAKEUP_ULP, ESP_SLEEP_WAKEUP_GPIO };
+enum gpio_int_type_t { GPIO_INTR_DISABLE, GPIO_INTR_POSEDGE, GPIO_INTR_NEGEDGE, GPIO_INTR_ANYEDGE, GPIO_INTR_LOW_LEVEL, GPIO_INTR_HIGH_LEVEL };
+inline void esp_sleep_enable_ext0_wakeup(gpio_num_t, int) { sim::extWake = true; }
+inline int esp_sleep_enable_timer_wakeup(uint64_t us) { sim::timerWakeUs = (unsigned long)us; return 0; }
+inline int esp_sleep_enable_gpio_wakeup() { sim::gpioWake = true; return 0; }
+inline int esp_sleep_disable_wakeup_source(esp_sleep_wakeup_cause_t) { sim::timerWakeUs = 0; sim::gpioWake = false; sim::extWake = false; return 0; }
+inline int gpio_wakeup_enable(gpio_num_t pin, gpio_int_type_t) { if (pin == 6) sim::wakePwr = true; if (pin == 4) sim::wakeTouch = true; return 0; }
+inline int gpio_wakeup_disable(gpio_num_t pin) { if (pin == 6) sim::wakePwr = false; if (pin == 4) sim::wakeTouch = false; return 0; }
+inline int gpio_hold_en(gpio_num_t pin) { if (pin == 7) sim::holdPwr = true; if (pin == 5) sim::holdBl = true; return 0; }
+inline int gpio_hold_dis(gpio_num_t pin) { if (pin == 7) sim::holdPwr = false; if (pin == 5) sim::holdBl = false; return 0; }
+inline int gpio_sleep_sel_dis(gpio_num_t) { return 0; }
+// Light sleep: wakes at once for a pressed PWR button or a finger (if those wake-ups are on), else after the timer
+inline int esp_light_sleep_start() {
+  sim::lightSleeps++;
+  if (sim::gpioWake && ((sim::wakePwr && sim::pwrKey) || (sim::wakeTouch && (sim::tDown || sim::tLift || sim::tpIntStuck)))) {
+    sim::ms += 1; sim::sleptMs += 1; sim::lastCause = ESP_SLEEP_WAKEUP_GPIO; return 0;
+  }
+  unsigned long d = sim::timerWakeUs ? sim::timerWakeUs / 1000 : 1000;
+  sim::ms += d; sim::sleptMs += d; sim::lastCause = ESP_SLEEP_WAKEUP_TIMER; return 0;
+}
+inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return (esp_sleep_wakeup_cause_t)sim::lastCause; }
+[[noreturn]] inline void esp_deep_sleep_start() {
+  if (sim::timerWakeUs || sim::gpioWake) throw SimHalt{ "deep sleep WITH NAP WAKE-UPS STILL SET" };
+  throw SimHalt{ "deep sleep" };
+}
 
 // ---------- Flash slots and going back after a bad update ----------
 #define CONFIG_APP_ROLLBACK_ENABLE 1
@@ -245,6 +280,8 @@ struct TwoWire {
       else if (imuReg == 0x35 && n >= 6) {
         int16_t z = (int16_t)(sim::accelG * 8192.0f > 32000 ? 32000 : sim::accelG * 8192.0f);
         d[4] = (uint8_t)(z & 0xFF); d[5] = (uint8_t)((z >> 8) & 0xFF);
+        int16_t x = (int16_t)(sim::accelX * 8192.0f);
+        d[0] = (uint8_t)(x & 0xFF); d[1] = (uint8_t)((x >> 8) & 0xFF);
       }
     } else if (a == 0x53) {
       bool event = sim::tDown || sim::tLift;

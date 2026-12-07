@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.3)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.4)
+// (v0.6.4: naps to save the battery. Left alone and still for 10 minutes (2 minutes once it is asleep at
+//          night) the screen goes dark and the processor sleeps. Any movement, a touch, or the PWR button
+//          wakes it, with a stretch. Weather is fetched after it wakes. Key N: no naps until a restart)
 // (v0.6.3: battery percent re-measured from a real overnight run, so a full battery reads 100 and the last
 //          tenth is honest; "Charged" stays on the card once the charger has finished; pulling the plug on
 //          a full battery is noticed in seconds, not minutes)
@@ -57,6 +60,9 @@
 // PWR button: tap = it does a trick (in the hop game: jump). Hold 2 s = save and power off (on battery).
 // BOOT button (a pinhole once it is in its case): tap = time (demo: next weather), hold 6 s = setup screen.
 //
+// NAPS: left alone and still for 10 minutes (at night: 2 minutes after it has gone to sleep), the screen
+// goes dark and it naps. Pick it up, move it, touch it, or press PWR and it wakes with a stretch.
+//
 // HOME: at bedtime it walks into its house, the lights go out, and the Zzz drifts up from the roof.
 // In a storm it shelters indoors and peeks out of the door. A touch brings it back out.
 //
@@ -87,6 +93,7 @@
 //   M battery log every minute for the next 3 hours (normally every 10 minutes)
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 //   T test the secure (HTTPS) connection
+//   N no naps until the next restart (for working at the bench: a nap drops the Serial Monitor)
 //   U check for an over-the-air update now, and install it straight away if there is one
 //   G reset for gift wrapping (type it twice): forgets the WiFi, name, city, progress and battery log,
 //     keeps the creature and its colors, then switches off. The next start is the Setup screen.
@@ -112,9 +119,10 @@
 #include <FFat.h>                 // the board's 9.9 MB storage area, for the battery log
 #include <Update.h>               // over-the-air updates
 #include <esp_ota_ops.h>
+#include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.6.3"
+#define FW_VERSION      "0.6.4"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -140,6 +148,11 @@
 #define STAY_UP_MIN     10        // a touch after bedtime keeps it up this many minutes
 #define BRIGHT_DAY      75        // backlight percent when awake
 #define BRIGHT_SLEEP    10        // backlight percent while it sleeps at night
+#define NAP_AFTER_MIN   10        // awake: nap after this many minutes with no touch and no movement
+#define NAP_NIGHT_MIN   2         // asleep at night: nap after this many minutes
+#define NAP_POLL_MS     250       // while napping, it looks for movement this often
+#define NAP_WAKE_G      0.10f     // movement that wakes it: tilt away from where it lay (in g). Raise if bumps wake it.
+#define NAP_JOLT_G      0.07f     // ...or a change between two looks (in g)
 #define FOOD_PER_DAY    14.0f     // how many points (of 100) each need loses per day: about a week from full to empty
 #define FUN_PER_DAY     15.0f
 #define LOVE_PER_DAY    15.0f
@@ -223,6 +236,7 @@ enum Play { PLAY_PET, PLAY_FETCH, PLAY_DANCE, PLAY_GAME, PLAY_SNACK, PLAY_KINDS,
 #define PIN_BTN      0    // BOOT button
 #define EXIO_ADDR    0x20 // I/O expander: bit 0 = touch reset, bit 1 = screen reset
 #define TOUCH_ADDR   0x53
+#define PIN_TP_INT   4    // the touch chip pulls this low when there is something to report
 #define IMU_ADDR     0x6B
 
 #define SPK_RATE     44100 // speaker samples per second
@@ -373,6 +387,12 @@ volatile unsigned long soundBusyUntil = 0;
 // ---------- State: touch, motion, power ----------
 TouchState tp = { false, false, false, false, false, 0, 0, 0, 0, 0, 0, 0, 0 };
 bool touchOK = false, imuOK = false;
+float accPrev[3] = { 0, 0, 0 };    // the last motion sensor reading, in g
+unsigned long lastMotionAt = 0;    // when it last felt itself being moved
+bool napping = false, napEnded = false, noNaps = false, napTouchWake = false;
+unsigned long napStartAt = 0, napEndAt = 0, napDrainedAt = 0, asleepSince = 0;
+float napRef[3] = { 0, 0, 1 };     // which way up it was lying when the nap started
+uint8_t napOddWakes = 0;           // touch-pin wakes with no touch behind them
 uint8_t exioOut = 0xFF;
 unsigned long lastTouchAt = 0, lastInfoTapAt = 0;
 unsigned long joltAt[3] = { 0, 0, 0 };
@@ -2569,17 +2589,32 @@ bool imuBegin() {
   if (!i2cRead(IMU_ADDR, 0x00, &id, 1) || id != 0x05) return false;    // QMI8658 answers 0x05
   i2cWrite(IMU_ADDR, 0x02, 0x40);       // CTRL1: address auto-increment
   i2cWrite(IMU_ADDR, 0x03, 0x16);       // CTRL2: accelerometer, +-4 g, about 120 readings a second
-  i2cWrite(IMU_ADDR, 0x08, 0x03);       // CTRL7: accelerometer and gyro on
+  i2cWrite(IMU_ADDR, 0x08, 0x01);       // CTRL7: accelerometer only (the gyro is never used, and costs power)
   return true;
 }
 
-// A shake = three hard jolts inside a second
+// One reading from the motion sensor, in g. False if it did not answer.
+bool readAccel(float a[3]) {
+  uint8_t b[6];
+  if (!i2cRead(IMU_ADDR, 0x35, b, 6)) return false;
+  a[0] = (int16_t)(b[0] | (b[1] << 8)) / 8192.0f;
+  a[1] = (int16_t)(b[2] | (b[3] << 8)) / 8192.0f;
+  a[2] = (int16_t)(b[4] | (b[5] << 8)) / 8192.0f;
+  return true;
+}
+static inline float gDist(const float a[3], const float b[3]) {
+  return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+// A shake = three hard jolts inside a second. Any smaller movement counts as someone being there (no nap).
 void updateMotion(unsigned long now) {
   if (!imuOK) return;
-  uint8_t b[6];
-  if (!i2cRead(IMU_ADDR, 0x35, b, 6)) return;
-  float ax = (int16_t)(b[0] | (b[1] << 8)), ay = (int16_t)(b[2] | (b[3] << 8)), az = (int16_t)(b[4] | (b[5] << 8));
-  float g = sqrtf(ax * ax + ay * ay + az * az) / 8192.0f;              // 1.0 when sitting still
+  float a[3];
+  if (!readAccel(a)) return;
+  bool seen = accPrev[0] != 0 || accPrev[1] != 0 || accPrev[2] != 0;
+  if (seen && gDist(a, accPrev) > NAP_JOLT_G) lastMotionAt = now;
+  accPrev[0] = a[0]; accPrev[1] = a[1]; accPrev[2] = a[2];
+  float g = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);             // 1.0 when sitting still
   if (fabsf(g - 1.0f) > 0.85f && now - joltAt[2] > 60) {
     joltAt[0] = joltAt[1]; joltAt[1] = joltAt[2]; joltAt[2] = now;
     if (joltAt[0] && now - joltAt[0] < 1000 && now - lastShakeAt > 2500) { lastShakeAt = now; doShake(now); }
@@ -2657,7 +2692,7 @@ void logTick(unsigned long now) {
   }
   if (timeOK && !logHadClock) { logHadClock = true; logLine("clock set", ""); }
   if (petAsleep() != logWasAsleep) { logWasAsleep = petAsleep(); logLine(logWasAsleep ? "fell asleep" : "woke up", ""); }
-  if (now >= nextLogAt) { nextLogAt = now + (now < logFastUntil ? 60000UL : LOG_EVERY_MIN * 60000UL); logLine("sample", ""); }
+  if (now >= nextLogAt) { nextLogAt = now + (now < logFastUntil ? 60000UL : LOG_EVERY_MIN * 60000UL); logLine("sample", napping ? "napping" : ""); }
 }
 
 void logPrint() {
@@ -2682,8 +2717,13 @@ void logWipe() {
 }
 
 // ---------- Power: battery, backlight, PWR button ----------
+void napSettle(unsigned long now);
 void powerOff(const char* why) {
   Serial.printf("Powering off: %s\n", why);
+  if (napping) napSettle(millis());     // count the nap so far before saving
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);   // a nap's wake-ups must not wake it from power-off
+  gpio_hold_dis((gpio_num_t)PIN_BL);
+  gpio_hold_dis((gpio_num_t)PIN_PWR_HOLD);
   if (!noSaves) {
     logLine("power off", why);
     saveCare();
@@ -2753,8 +2793,8 @@ void setCharging(bool on, unsigned long now) {
   else batSettleUntil = now + 60000;                    // unplugged: wait a minute before trusting the percent
 }
 
-void updatePower(unsigned long now) {
-  // Battery voltage every 2 seconds
+// Battery voltage every 2 seconds (also called while napping)
+void updateBattery(unsigned long now) {
   if (now > nextBatAt) {
     float dtMin = (nextBatAt == 0) ? 0 : (now - (nextBatAt - 2000)) / 60000.0f;
     nextBatAt = now + 2000;
@@ -2777,7 +2817,10 @@ void updatePower(unsigned long now) {
     // So only believe changes: a computer appearing or leaving, a step up or down, or a steady drift after things settle.
     bool rising  = vbatHist[0] > 2.5f && vbat - vbatHist[0] > 0.06f;
     bool falling = vbatHist[0] > 2.5f && vbat - vbatHist[0] < -0.03f;
-    bool host = usbHostSeen();
+    // While napping, and for a few seconds after, the USB link is down even with a computer attached:
+    // keep the last answer rather than read that as "unplugged".
+    bool hostTrusted = !napping && (!napEnded || now - napEndAt > 10000UL);
+    bool host = hostTrusted ? usbHostSeen() : hostWas;
     bool settled = now - stateSince > 180000UL;                  // no second-guessing for 3 minutes after a change
     if (!batPresent) setCharging(true, now);
     else if (host) { hostWas = true; setCharging(true, now); }   // a computer is attached: no guessing needed
@@ -2831,6 +2874,10 @@ void updatePower(unsigned long now) {
     // by accident inside its gift box. Switch off rather than run the battery flat before it is unwrapped.
     if (!everSetUp && batPresent && !charging && now - lastTouchAt > 600000UL) powerOff("never set up and left alone");
   }
+}
+
+void updatePower(unsigned long now) {
+  updateBattery(now);
   // Backlight: dim while it sleeps, wake up for a touch
   float target = (petAsleep() && now - lastTouchAt > 12000) ? BRIGHT_SLEEP : BRIGHT_DAY;
   blNow += (target - blNow) * 0.08f;
@@ -2844,6 +2891,139 @@ void updatePower(unsigned long now) {
   } else {
     if (pwrDownAt && now - pwrDownAt >= 40 && now - pwrDownAt < 900) pwrTap(now);
     pwrDownAt = 0;
+  }
+}
+
+// ---------- Naps: dark screen, sleeping processor, wakes when moved, touched, or on PWR ----------
+// The battery log showed that dimming does little: the processor drawing pictures is the big cost. So when
+// nobody is around it stops drawing, switches the backlight off and puts the processor into light sleep,
+// waking every NAP_POLL_MS to feel for movement. Light sleep keeps everything in memory, so waking is instant
+// and the world carries on where it was. The clock keeps running; the needs drain for the time napped.
+
+// How long since anyone was around: touched, moved, or music it was dancing to
+unsigned long quietFor(unsigned long now) {
+  unsigned long last = lastTouchAt;
+  if (lastMotionAt > last) last = lastMotionAt;
+  if (napEnded && napEndAt > last) last = napEndAt;
+  if (danceUntil > last) last = danceUntil;
+  return (long)(now - last) > 0 ? now - last : 0;
+}
+
+bool napWanted(unsigned long now) {
+  if (noNaps || !everSetUp || gameOn || ui != UI_WORLD) return false;
+  if (netJob != 0 || wifiBusy || otaInstallNow) return false;
+  if (otaState == 1 && (!batPresent || charging || batPct >= OTA_MIN_BATTERY)) return false;   // let a waiting update go in first
+  if (now < eatUntil || now < dizzyUntil || hopT >= 0 || ball.on || treat.on) return false;
+  if (isBedtime() && !petAsleep()) return false;         // up past bedtime: let it go back to bed first
+  if (petAsleep()) return now - asleepSince > NAP_NIGHT_MIN * 60000UL && quietFor(now) > NAP_NIGHT_MIN * 60000UL;
+  return quietFor(now) > NAP_AFTER_MIN * 60000UL;
+}
+
+// Count the time napped so far against the needs (the frame loop only counts time it draws)
+void napSettle(unsigned long now) {
+  float days = (now - napDrainedAt) / 86400000.0f;
+  napDrainedAt = now;
+  needFood = fmaxf(0.0f, needFood - FOOD_PER_DAY * days);
+  needFun  = fmaxf(0.0f, needFun - FUN_PER_DAY * days);
+  needLove = fmaxf(0.0f, needLove - LOVE_PER_DAY * days);
+}
+
+void napBegin(unsigned long now) {
+  napping = true;
+  napStartAt = napDrainedAt = now;
+  napOddWakes = 0;
+  saveCare();
+  logLine("nap", petAsleep() ? "asleep" : "awake");
+  Serial.printf("Napping (left alone %lu min). Move it, touch it, or press PWR to wake it.\n", quietFor(now) / 60000UL);
+  Serial.flush();
+  if (!imuOK || !readAccel(napRef)) { napRef[0] = accPrev[0]; napRef[1] = accPrev[1]; napRef[2] = accPrev[2]; }
+  accPrev[0] = napRef[0]; accPrev[1] = napRef[1]; accPrev[2] = napRef[2];
+  ledcWrite(PIN_BL, 0);
+  blNow = 0;                                             // it fades back up after waking
+  // Keep the power latch and the dark backlight exactly as they are while the processor sleeps
+  gpio_sleep_sel_dis((gpio_num_t)PIN_PWR_HOLD);
+  gpio_sleep_sel_dis((gpio_num_t)PIN_BL);
+  gpio_sleep_sel_dis((gpio_num_t)PIN_PWR_KEY);
+  gpio_sleep_sel_dis((gpio_num_t)PIN_TP_INT);
+  gpio_hold_en((gpio_num_t)PIN_PWR_HOLD);
+  gpio_hold_en((gpio_num_t)PIN_BL);
+  // Wake-ups: a timer to feel for movement, the PWR button, and the touch chip's pin if it is quiet now
+  // (if it is already low, the chip would wake us at once, so touch is checked on each timer wake instead)
+  esp_sleep_enable_timer_wakeup((uint64_t)NAP_POLL_MS * 1000ULL);
+  gpio_wakeup_enable((gpio_num_t)PIN_PWR_KEY, GPIO_INTR_LOW_LEVEL);
+  pinMode(PIN_TP_INT, INPUT_PULLUP);
+  napTouchWake = touchOK && digitalRead(PIN_TP_INT) == HIGH;
+  if (napTouchWake) gpio_wakeup_enable((gpio_num_t)PIN_TP_INT, GPIO_INTR_LOW_LEVEL);
+  esp_sleep_enable_gpio_wakeup();
+}
+
+void napEnd(unsigned long now, const char* why) {
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  gpio_wakeup_disable((gpio_num_t)PIN_PWR_KEY);
+  gpio_wakeup_disable((gpio_num_t)PIN_TP_INT);
+  gpio_hold_dis((gpio_num_t)PIN_PWR_HOLD);
+  gpio_hold_dis((gpio_num_t)PIN_BL);
+  napSettle(now);
+  napping = false;
+  napEnded = true;
+  napEndAt = now;
+  lastFrame = now;
+  unsigned long mins = (now - napStartAt) / 60000UL;
+  char note[40];
+  snprintf(note, sizeof(note), "%s; %lu min", why, mins);
+  logLine("nap over", note);
+  Serial.printf("Woke from a nap: %s, after %lu min.\n", why, mins);
+  if (!petAsleep()) {                                    // a stretch and a blink, as if it had dozed off too
+    startHop(5);
+    blinkUntil = now + 450;
+    pet.mode = P_IDLE; pet.nextAt = now + 2000;
+    sfxYawn();
+  }
+}
+
+// One look while napping: sleep until the next poll (or a button or touch), then decide whether to wake
+void napStep() {
+  static bool refusedShown = false;
+  int r = esp_light_sleep_start();
+  if (r != 0) {                                          // the chip would not sleep: at least do not spin
+    if (!refusedShown) {
+      refusedShown = true;
+      char note[32]; snprintf(note, sizeof(note), "error %d", r);
+      Serial.printf("Light sleep refused (%s); napping with the screen off only.\n", note);
+      logLine("light sleep refused", note);
+    }
+    delay(NAP_POLL_MS);
+  }
+  unsigned long now = millis();
+  esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  const char* why = nullptr;
+  if (digitalRead(PIN_PWR_KEY) == LOW) why = "PWR";
+  if (!why && cause == ESP_SLEEP_WAKEUP_GPIO) {
+    int x, y;
+    if (touchPoll(x, y) != 0) why = "touch";
+    else if (++napOddWakes >= 3 && napTouchWake) {       // the pin is waking us for nothing: fall back to looking
+      napTouchWake = false;
+      gpio_wakeup_disable((gpio_num_t)PIN_TP_INT);
+    }
+  }
+  if (!why && imuOK) {
+    float a[3];
+    if (readAccel(a)) {
+      if (gDist(a, napRef) > NAP_WAKE_G || gDist(a, accPrev) > NAP_JOLT_G) why = "moved";
+      accPrev[0] = a[0]; accPrev[1] = a[1]; accPrev[2] = a[2];
+    }
+  }
+  if (!why && !napTouchWake && touchOK) { int x, y; if (touchPoll(x, y) != 0) why = "touch"; }
+  napSettle(now);                                        // needs keep draining, so a save or a power-off is up to date
+  updateBattery(now);                                    // keeps counting time on the battery, and can switch off when empty
+  logTick(now);
+  if (why) {
+    if (strcmp(why, "moved") == 0) lastMotionAt = now;     // at night: the screen comes on, it stays asleep
+    else {
+      lastTouchAt = now;
+      if (strcmp(why, "touch") == 0) { logTouches++; if (petAsleep() && isBedtime()) sfxYawn(); stayUp(now); }   // as any touch: out it comes
+    }
+    napEnd(now, why);
   }
 }
 
@@ -3623,6 +3803,7 @@ void handleInput(unsigned long now) {
       case 'M': logFastUntil = now + 3UL * 3600000UL; nextLogAt = now;
                 Serial.println("Battery log: a line every minute for the next 3 hours (until a restart)."); break;
       case 'W': logWipe(); break;
+      case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -3765,10 +3946,11 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
+  if (napping) { napStep(); return; }
   unsigned long now = millis();
   float dt = (now - lastFrame) / 1000.0f;
   if (dt > 0.1f) dt = 0.1f;
@@ -3836,6 +4018,8 @@ void loop() {
   drawLabel(now);
   presentFrame();
   otaConfirmTick();
+  if (petAsleep() != (asleepSince != 0)) asleepSince = petAsleep() ? now : 0;
+  if (napWanted(now)) { napBegin(now); return; }
 
   // About 30 pictures a second; 10 while it sleeps, to save the battery
   unsigned long budget = (petAsleep() && now - lastTouchAt > 12000) ? 100 : 33;
