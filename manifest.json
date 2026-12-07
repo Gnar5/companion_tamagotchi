@@ -1,8 +1,8 @@
 {
-  "version": "0.6.4",
-  "bin": "firmware-0.6.4.bin",
-  "size": 1597440,
-  "md5": "519e89d1d1be52b2d82d638e5f1cade2",
+  "version": "0.7.0",
+  "bin": "firmware-0.7.0.bin",
+  "size": 1620448,
+  "md5": "969d3ab5a42ce8280e5d08cdf5f769b1",
   "units": "774924",
-  "notes": "Naps now: move me to wake"
+  "notes": "Tap my house to come in!"
 }
