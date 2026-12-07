@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.6.4)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.0)
+// (v0.7.0: tap the house to go inside: a room per scene with a weather window, and furniture that comes with
+//          levels; levels now run to 20 (about 3 months), with rewards through level 8: hats, furniture, a
+//          flip trick, a little buddy that follows it, Sparkle colors; sunglasses in the sun; hide and seek;
+//          a secret tap-tap-hold trick; the owner's birthday (setup page) and its yearly gotcha day)
 // (v0.6.4: naps to save the battery. Left alone and still for 10 minutes (2 minutes once it is asleep at
 //          night) the screen goes dark and the processor sleeps. Any movement, a touch, or the PWR button
 //          wakes it, with a stretch. Weather is fetched after it wakes. Key N: no naps until a restart)
@@ -63,6 +67,12 @@
 // NAPS: left alone and still for 10 minutes (at night: 2 minutes after it has gone to sleep), the screen
 // goes dark and it naps. Pick it up, move it, touch it, or press PWR and it wakes with a stretch.
 //
+// HOUSE: tap the house to look inside. Furniture comes with levels. Pet it, boop it, tap the bowl for a snack.
+// Tap the door or swipe down to go back out. At night it is asleep in bed and can be petted without waking.
+// LEVELS run to 20. Rewards so far: hats and furniture (2-6), the flip trick (6), a little buddy (7), Sparkle colors (8).
+// HIDE AND SEEK: now and then it hides; tap where it peeks out. SECRET: tap, tap, hold on it.
+// BIRTHDAYS: the owner's (setup page) and its gotcha day (a year from Day 1): party hat, confetti, a greeting.
+//
 // HOME: at bedtime it walks into its house, the lights go out, and the Zzz drifts up from the roof.
 // In a storm it shelters indoors and peeks out of the door. A touch brings it back out.
 //
@@ -122,7 +132,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.6.4"
+#define FW_VERSION      "0.7.0"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -185,11 +195,12 @@ struct Pet { float x; int dir; PetMode mode; float tx; unsigned long nextAt; };
 // What a creature needs to know to draw itself this frame
 struct Pose { float cx, gy; int d; float sy, t, ph, bob, f1, f2; bool walking, sleep, dance, blink; };
 // Where its head, neck, and face ended up, so the umbrella, scarf, hat, and Zzz fit any body
-struct Anchor { float hx, top, neck, w, front, fy; };
+struct Anchor { float hx, top, neck, w, front, fy, ex, ey, es; };   // ex, ey: between the eyes; es: half the eye spacing (0 = one eye, side view)
 
 // A color combo for a creature: its name, four body colors (what each means depends on the creature), and eye color
 struct Pal { const char* name; Col a, b, c, d, eye; };
-#define PAL_COUNT 4
+#define PAL_COUNT 5          // the fifth combo, Sparkle, unlocks at level 8
+#define PAL_FREE  4
 
 enum Mood { M_SAD, M_GLUM, M_OKAY, M_HAPPY };
 enum Icon { IC_NONE, IC_FOOD, IC_FUN, IC_LOVE, IC_SIGH, IC_BATTERY };
@@ -201,13 +212,13 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK };
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE };
 struct Btn { int x, y, w, h; };
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
 struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
 struct Obstacle { bool on, scored; float x; };
 struct Note { uint16_t hz, ms; };
-struct TouchState { bool down, wasDown, onPet, stroked, longFired; float x, y, x0, y0, path; unsigned long t0, lastSeen, lastStroke; };
+struct TouchState { bool down, wasDown, onPet, stroked, longFired; float x, y, x0, y0, path; unsigned long t0, lastSeen, lastStroke; bool secret; };
 // Where the creature's home is: the point it is enlarged around, how much, its door, and the top of its roof
 // (door and roof are in the art's own coordinates, before enlarging)
 struct HomeSpot { float ax, ay, s, doorX, doorY, doorW, doorH, topX, topY; };
@@ -279,24 +290,40 @@ const Pal PALS[PK_COUNT][PAL_COUNT] = {
   { { "Classic",  { 104, 190, 96 },  { 58, 138, 72 },   { 206, 232, 164 }, { 255, 152, 72 },  { 0, 0, 0 } },
     { "Ocean",    { 96, 164, 232 },  { 56, 108, 184 },  { 204, 228, 250 }, { 255, 214, 96 },  { 0, 0, 0 } },
     { "Berry",    { 174, 124, 224 }, { 120, 78, 172 },  { 228, 208, 246 }, { 255, 150, 190 }, { 0, 0, 0 } },
-    { "Ember",    { 238, 124, 86 },  { 180, 74, 58 },   { 255, 222, 172 }, { 255, 214, 96 },  { 0, 0, 0 } } },
+    { "Ember",    { 238, 124, 86 },  { 180, 74, 58 },   { 255, 222, 172 }, { 255, 214, 96 },  { 0, 0, 0 } },
+    { "Sparkle",  { 186, 150, 255 }, { 124, 92, 220 },  { 240, 226, 255 }, { 255, 214, 96 },  { 0, 0, 0 } } },
   { { "Classic",  { 124, 88, 60 },   { 84, 58, 40 },    { 210, 172, 132 }, { 0, 0, 0 },       { 30, 24, 34 } },
     { "Yeti",     { 234, 238, 246 }, { 178, 188, 208 }, { 168, 196, 228 }, { 0, 0, 0 },       { 30, 24, 34 } },
     { "Ginger",   { 200, 114, 58 },  { 144, 74, 36 },   { 238, 194, 154 }, { 0, 0, 0 },       { 30, 24, 34 } },
-    { "Shadow",   { 88, 88, 102 },   { 56, 56, 68 },    { 196, 176, 166 }, { 0, 0, 0 },       { 30, 24, 34 } } },
+    { "Shadow",   { 88, 88, 102 },   { 56, 56, 68 },    { 196, 176, 166 }, { 0, 0, 0 },       { 30, 24, 34 } },
+    { "Sparkle",  { 214, 200, 250 }, { 150, 128, 214 }, { 250, 232, 246 }, { 0, 0, 0 },       { 30, 24, 34 } } },
   { { "Classic",  { 255, 160, 198 }, { 232, 84, 142 },  { 255, 200, 224 }, { 255, 118, 160 }, { 30, 24, 34 } },
     { "Golden",   { 255, 216, 124 }, { 240, 150, 62 },  { 255, 236, 184 }, { 255, 168, 112 }, { 30, 24, 34 } },
     { "Sky",      { 154, 204, 250 }, { 88, 134, 232 },  { 204, 228, 255 }, { 255, 150, 190 }, { 30, 24, 34 } },
-    { "Mint",     { 150, 226, 190 }, { 60, 168, 132 },  { 204, 244, 224 }, { 255, 150, 170 }, { 30, 24, 34 } } },
+    { "Mint",     { 150, 226, 190 }, { 60, 168, 132 },  { 204, 244, 224 }, { 255, 150, 170 }, { 30, 24, 34 } },
+    { "Sparkle",  { 120, 220, 236 }, { 236, 120, 214 }, { 214, 246, 255 }, { 255, 170, 220 }, { 30, 24, 34 } } },
   { { "Classic",  { 247, 239, 231 }, { 212, 196, 194 }, { 255, 150, 182 }, { 255, 92, 150 },  { 30, 24, 34 } },
     { "Ginger",   { 246, 174, 100 }, { 208, 128, 62 },  { 255, 176, 176 }, { 96, 170, 255 },  { 30, 24, 34 } },
     { "Midnight", { 74, 70, 90 },    { 50, 48, 64 },    { 255, 150, 182 }, { 255, 214, 96 },  { 236, 232, 130 } },
-    { "Smoke",    { 180, 184, 198 }, { 134, 138, 156 }, { 255, 160, 186 }, { 150, 112, 240 }, { 30, 24, 34 } } },
+    { "Smoke",    { 180, 184, 198 }, { 134, 138, 156 }, { 255, 160, 186 }, { 150, 112, 240 }, { 30, 24, 34 } },
+    { "Sparkle",  { 226, 206, 250 }, { 186, 160, 230 }, { 255, 170, 200 }, { 255, 204, 64 },  { 30, 24, 34 } } },
 };
 
 const Btn MENU_BTN[4] = { { 45, 50, 150, 40 }, { 45, 96, 150, 40 },      // two wide buttons
                           { 38, 142, 79, 40 }, { 123, 142, 79, 40 } };   // and two half-width ones
-const uint16_t LEVEL_XP[] = { 0, 10, 35, 90, 200, 400 };    // XP needed for level 1, 2, 3...
+// XP needed for level 1, 2, 3 ... 20. About 3 months to level 20 for someone who plays most days (~20 XP a day).
+const uint16_t LEVEL_XP[] = { 0, 10, 35, 90, 200, 400, 480, 560, 650, 740, 840, 940, 1050, 1160, 1280, 1400, 1520, 1650, 1780, 1900 };
+// What each level brings (shown on level-up and as "Next" on the status card). Levels past 8 arrive in later updates.
+const char* REWARD[21] = { "", "", "Flower hat + rug", "Party hat + lamp", "Crown + wall art", "Spinner hat + plant",
+                           "Trophy shelf + flip", "A little buddy", "Sparkle colors", "", "", "", "", "", "", "", "", "", "", "", "" };
+#define LV_RUG 2
+#define LV_LAMP 3
+#define LV_ART 4
+#define LV_PLANT 5
+#define LV_SHELF 6
+#define LV_FLIP 6
+#define LV_BUDDY 7
+#define LV_SPARKLE 8
 const int LEVEL_N = sizeof(LEVEL_XP) / sizeof(LEVEL_XP[0]);
 
 // ---------- State: world ----------
@@ -338,6 +365,7 @@ unsigned long btnDownAt = 0;
 WiFiManager wm;
 WiFiManagerParameter pCity("city", "City (leave blank to find it automatically)", "", 40);
 WiFiManagerParameter pOwner("owner", "Your name (optional)", "", 16);
+WiFiManagerParameter pBday("bday", "Your birthday, month/day like 4/17 (optional)", "", 6);
 WiFiManagerParameter pScene, pPet;                // dropdowns, built at runtime
 char sceneHtml[520], petHtml[420];
 bool demoMode = true;              // true = fast clock + cycling weather
@@ -440,6 +468,25 @@ int quirk = 0;                     // personality: 0 hops, 1 spins, 2 looks arou
 unsigned long nextSaveAt = 0, nextBubbleAt = 0, bubbleUntil = 0, nextQuirkAt = 0, quirkUntil = 0;
 unsigned long nextChargeSnackAt = 0, nextJoyAt = 0;
 Icon bubbleIcon = IC_NONE;
+
+// ---------- State: the house, hide and seek, the buddy, birthdays ----------
+float roomX = 105, roomTx = 105;   // where it is in its room (tap the house to go in)
+int roomDir = 1;
+unsigned long roomNextAt = 0, roomEatUntil = 0, roomShhAt = 0;
+bool roomWantsBowl = false;        // a snack is in the bowl and it is on its way
+uint8_t hideState = 0;             // hide and seek: 0 = not playing, 1 = hiding
+int hideKind = 0;                  // 0 = round the side of its house, 1 = behind the tree (or cactus, palm, lamp), 2 = up from the bottom edge
+float hideX = 0, hideY = 0;
+unsigned long hideUntil = 0, nextHideAt = 0, notHereAt = 0;
+float buddyX = 90, buddyLift = 0;  // level 7: its own little buddy that follows it around
+int buddyDir = 1;
+unsigned long petTapAt[2] = { 0, 0 };   // the last two taps on the creature, for the secret tap-tap-hold
+uint8_t bdayMonth = 0, bdayDay = 0;     // the owner's birthday, from the setup page (0 = not given)
+unsigned long nextPartyAt = 0;
+bool birthdayToday();
+bool gotchaToday(int* years);
+bool overHouse(float x, float y);
+void enterHouse(unsigned long now);
 
 // ---------- State: reactions and toys ----------
 Fx fx[28];
@@ -875,7 +922,7 @@ Anchor drawDino(const Pose& P) {
   drawEye(hx + d * 2, hy - 1.5f, 2.6f, d, shut);
   dot(hx + d * 8, hy + 1, D);
   if (!P.sleep) fRect(cx + d * 7, by - 1, d * 5, 2, D);
-  return { hx, hy - 8, by - 7 * sy, 11, hx + d * 11, hy + 2 };
+  return { hx, hy - 8, by - 7 * sy, 11, hx + d * 11, hy + 2, hx + d * 2, hy - 1.5f, 0 };
 }
 
 Anchor drawSquatch(const Pose& P) {
@@ -890,7 +937,7 @@ Anchor drawSquatch(const Pose& P) {
     fEll(hx + d * 2, gy - 8, 5, 4, face);
     drawDot(hx + d * 0.5f, gy - 9, 1.2f, true);
     drawDot(hx + d * 4, gy - 9, 1.2f, true);
-    return { hx, gy - 18, gy - 8, 12, hx + d * 10, gy - 8 };
+    return { hx, gy - 18, gy - 8, 12, hx + d * 10, gy - 8, hx + d * 2, gy - 9, 1.8f };
   }
   float H = 33 * P.sy, top = gy - H - P.bob;
   float sw = (P.walking || P.dance) ? sinf(P.ph) * 3.5f : 0;
@@ -908,7 +955,7 @@ Anchor drawSquatch(const Pose& P) {
   drawDot(fx0 - 2.6f, top + 9.5f, 1.3f, shut);
   drawDot(fx0 + 2.6f, top + 9.5f, 1.3f, shut);
   fRect(fx0 - 1.5f, top + 13, 3, 1, Dk);
-  return { cx, top - 1, top + 17, 10, cx + d * 14, top + 11 };
+  return { cx, top - 1, top + 17, 10, cx + d * 14, top + 11, fx0, top + 9.5f, 2.6f };
 }
 
 Anchor drawAxolotl(const Pose& P) {
@@ -941,7 +988,7 @@ Anchor drawAxolotl(const Pose& P) {
   int mx = ri(hx + d), my = ri(hy + 3 * sy);
   dot(mx - 2, my, mouth); dot(mx + 2, my, mouth);
   fRect(mx - 1, my + 1, 3, 1, mouth);
-  return { hx, hy - 9 * sy - 3, by - 2 * sy, 11, hx + d * 12, hy + 1 };
+  return { hx, hy - 9 * sy - 3, by - 2 * sy, 11, hx + d * 12, hy + 1, hx + d, hy - 1, 5 };
 }
 
 Anchor drawKitten(const Pose& P) {
@@ -972,7 +1019,7 @@ Anchor drawKitten(const Pose& P) {
   fTri(bx, bY, bx - 5.5f, bY - 3.5f, bx - 5.5f, bY + 3.5f, bow);
   fTri(bx, bY, bx + 5.5f, bY - 3.5f, bx + 5.5f, bY + 3.5f, bow);
   fCirc(bx, bY, 1.8f, blend(bow, C_WHITE, 0.4f));
-  return { hx, hy - 14, by - 7 * sy, 9, hx + d * 12, hy + 2 };
+  return { hx, hy - 14, by - 7 * sy, 9, hx + d * 12, hy + 2, hx + d, hy - 0.5f, 4 };
 }
 
 // ---------- Clock helpers ----------
@@ -1080,6 +1127,7 @@ void updateFx(float dt) {
 // ---------- Hats and thought bubbles ----------
 int hatNow() {
   if (hatPreview) return hatPreview;
+  if (birthdayToday() || gotchaToday(nullptr)) return HAT_PARTY;            // party hat all day on a birthday
   if (hatSel != HAT_NONE) return hatSel;
   return holidayHat(nullptr);                // nothing picked: wear the holiday hat when there is one
 }
@@ -1249,7 +1297,7 @@ void drawAtHome(unsigned long now) {
       canvas.drawString("z", ri(topX + 4 + p * 10), ri(topY - 5 - p * 30));
     }
     if (now < bubbleUntil) {                                           // a dream
-      Anchor A = { topX - 4, topY - 2, topY, 8, topX, topY };
+      Anchor A = { topX - 4, topY - 2, topY, 8, topX, topY, topX, topY, 0 };
       drawBubble(A, -1, bubbleIcon);
     }
     return;
@@ -1265,7 +1313,88 @@ void drawAtHome(unsigned long now) {
   scaleOff();
 }
 
+// Sunglasses on a sunny day outdoors (like the scarf and umbrella, nobody has to pick them)
+bool sunnyOut() {
+  return !petInside && !gameOn && dayAmt > 0.6f && cloudAmt < 0.3f && (weather == W_CLEAR || weather == W_HOT);
+}
+void drawSunglasses(const Anchor& A, int d) {
+  Col lens = { 24, 24, 34 }, shine = { 120, 130, 160 };
+  if (A.es <= 0) {                                       // side view: one lens and the arm back over the head
+    fRR(A.ex - 3.5f, A.ey - 2.5f, 7, 5, 2, lens);
+    ln(A.ex - d * 3.5f, A.ey - 1.5f, A.ex - d * 9, A.ey - 2.5f, lens);
+    dot(A.ex + d * 1, A.ey - 1.5f, shine);
+    return;
+  }
+  float r = A.es < 3 ? 2.3f : 3.0f;
+  fRR(A.ex - A.es - r, A.ey - r * 0.8f, r * 2, r * 1.6f, r * 0.6f, lens);
+  fRR(A.ex + A.es - r, A.ey - r * 0.8f, r * 2, r * 1.6f, r * 0.6f, lens);
+  ln(A.ex - A.es + r - 0.5f, A.ey - 0.6f, A.ex + A.es - r + 0.5f, A.ey - 0.6f, lens);
+  dot(A.ex - A.es - r * 0.4f, A.ey - r * 0.4f, shine);
+  dot(A.ex + A.es - r * 0.4f, A.ey - r * 0.4f, shine);
+}
+
+// Level 7: a little buddy, a different one in each scene: beetle (desert), snail (forest), crab (beach), pigeon (city)
+void drawBuddySprite(float x, float gy, int d, bool sleeping) {
+  switch (scene) {
+    case SC_NORTHWEST: {                                 // snail
+      fEll(x + d * 1, gy - 1.5f, 5, 1.8f, lite({ 196, 170, 140 }));
+      fCirc(x - d * 1, gy - 4.5f, 3.6f, lite({ 168, 110, 60 }));
+      oCirc(x - d * 1, gy - 4.5f, 1.8f, lite({ 110, 70, 40 }));
+      if (!sleeping) { ln(x + d * 4, gy - 2, x + d * 5, gy - 5, lite({ 160, 140, 120 })); dot(x + d * 5, gy - 6, C_INK); }
+      break;
+    }
+    case SC_BEACH: {                                     // crab
+      Col red = lite({ 232, 84, 64 });
+      fEll(x, gy - 3, 4.5f, 2.8f, red);
+      fCirc(x - 5, gy - 5, 1.6f, red); fCirc(x + 5, gy - 5, 1.6f, red);
+      for (int i = -1; i <= 1; i += 2) { ln(x + i * 2, gy - 1, x + i * 4, gy + 0.5f, red); }
+      if (!sleeping) { dot(x - 1, gy - 6, C_INK); dot(x + 1, gy - 6, C_INK); }
+      break;
+    }
+    case SC_CITY: {                                      // pigeon
+      Col grey = lite({ 150, 156, 172 });
+      fEll(x - d * 1, gy - 3.5f, 4.5f, 3, grey);
+      fCirc(x + d * 3, gy - 6.5f, 2.2f, lite({ 120, 128, 150 }));
+      dot(x + d * 5, gy - 6.5f, lite({ 240, 160, 70 }));
+      if (!sleeping) dot(x + d * 3, gy - 7, C_INK);
+      fTri(x - d * 5, gy - 4, x - d * 8, gy - 2, x - d * 4, gy - 2, grey);
+      break;
+    }
+    default: {                                           // beetle
+      Col shell = lite({ 52, 120, 96 });
+      fEll(x, gy - 3, 4, 3, shell);
+      fCirc(x + d * 4, gy - 3, 1.8f, lite({ 40, 44, 52 }));
+      ln(x, gy - 6, x, gy, lite({ 30, 80, 64 }));
+      for (int i = -1; i <= 1; i++) dot(x + i * 2.5f, gy + 0.5f, lite({ 40, 44, 52 }));
+      break;
+    }
+  }
+  if (sleeping) {                                        // a tiny z
+    float p = fmodf(nowS * 0.4f, 1.0f);
+    dot(x + 3 + p * 4, gy - 8 - p * 8, blend(skyAt(gy - 10), C_WHITE, sinf(p * PI)));
+  }
+}
+
+// Hide and seek: only a bit of its head and two eyes show
+void drawPeek(unsigned long now) {
+  const Pal& L = PALS[petKind][petPal];
+  Col body = pc(L.a);
+  float bob = sinf(nowS * 3) * 1.2f, x = hideX, y = hideY + bob;
+  if (hideKind == 2) {                                   // up from the bottom edge
+    fEll(x, y + 6, 13, 10, body);
+  } else {                                               // round the side of something
+    fEll(x, y, 8, 10, body);
+  }
+  bool blink = now < blinkUntil;
+  for (int s = -1; s <= 1; s += 2) {
+    float ex = x + s * 3.5f, ey = y - 2;
+    if (blink) fRect(ex - 1.5f, ey, 3, 1, C_INK);
+    else { fCirc(ex, ey, 2, C_WHITE); fCirc(ex + 0.6f, ey, 1.1f, C_INK); }
+  }
+}
+
 void drawPet(unsigned long now) {
+  if (hideState) { drawPeek(now); return; }
   if (petInside && doorAnim >= 1.0f) { drawAtHome(now); return; }
   bool going = doorAnim > 0;                                           // on its way in or out of the door
   bool dance = (pet.mode == P_DANCE), walking = (pet.mode == P_WALK) || going;
@@ -1301,7 +1430,10 @@ void drawPet(unsigned long now) {
   scaleOn(P.cx, P.gy, PET_SCALE * (1.0f - 0.5f * doorAnim));           // enlarge it around its feet (it shrinks away through the door)
   Anchor A = drawCreature(P);
   drawHat(A, P.d, hatNow());
+  if (sunnyOut() && !going && !dizzy) drawSunglasses(A, P.d);
   if (going) { scaleOff(); return; }                                   // no umbrella or bubbles in the doorway
+  if (petPal == PAL_FREE && random(100) < 4)           // Sparkle colors twinkle
+    spawnFx(FX_STAR, wX(P.cx + random(-12, 13)), wY(A.top + random(4, 24)), 0, -10, 0.6f, { 255, 248, 210 });
   if (dance) {
     for (int i = 0; i < 2; i++) {
       float p = fmodf(nowS * 0.5f + i / 2.0f, 1.0f);
@@ -1668,7 +1800,7 @@ void addXp(float points) {
   if (lv > level) {
     level = lv;
     char msg[40];
-    if (level - 1 < HAT_COUNT) snprintf(msg, sizeof(msg), "Level %d! New hat", level);
+    if (level < 21 && REWARD[level][0]) snprintf(msg, sizeof(msg), "Level %d! %s", level, REWARD[level]);
     else snprintf(msg, sizeof(msg), "Level %d!", level);
     showLabelFor(msg, 3500);
     confetti(pet.x, petTopY());
@@ -1794,8 +1926,9 @@ void doTrick(unsigned long now) {
     return;
   }
   trickBusyUntil = now + 1600;
-  int t = (int)random(5);
-  if (t == lastTrick) t = (t + 1) % 5;                // never the same one twice running
+  int kinds = level >= LV_FLIP ? 6 : 5;               // level 6 adds the flip
+  int t = (int)random(kinds);
+  if (t == lastTrick) t = (t + 1) % kinds;            // never the same one twice running
   lastTrick = t;
   switch (t) {
     case 0: spinUntil = now + 1100; sfxPoint(); break;                                             // a spin
@@ -1805,6 +1938,7 @@ void doTrick(unsigned long now) {
       for (int i = 0; i < 5; i++) spawnFx(FX_HEART, pet.x + random(-10, 11), petTopY(), random(-14, 15), -34, 1.1f, { 236, 64, 100 });
       sfxPurr();
       break;
+    case 5: startHop(24); spinUntil = now + 700; burst(FX_STAR, pet.x, petTopY(), 8, { 255, 226, 110 }); sfxJump(); break;   // a flip
     default: startHop(10); confetti(pet.x, petTopY()); sfxCatch(); break;                          // party popper
   }
   gotoUntil = 0;
@@ -2018,6 +2152,12 @@ void drawGameHud(unsigned long now) {
 // ---------- Creature behavior ----------
 void updatePet(float dt, unsigned long now) {
   bool night = isBedtime() && now > awakeUntil;      // asleep 10 pm to 6 am, unless someone is keeping it up
+  if (ui == UI_HOUSE || hideState) {                 // looking into its room, or it is hiding: the room or the peek is the picture
+    if (ui == UI_HOUSE) { petInside = true; doorAnim = 1; pet.x = doorX(); pet.mode = night ? P_SLEEP : P_HIDE; }
+    else pet.mode = P_IDLE;
+    if (now > nextBlinkAt) { blinkUntil = now + 140; nextBlinkAt = now + random(2000, 6000); }
+    return;
+  }
   float speed = 24 * pep;
   if (weather == W_HOT)   speed = 12;
   if (weather == W_WIND)  speed = 16;
@@ -2155,6 +2295,12 @@ void careTick(float dt, unsigned long now) {
     }
   }
 
+  // A birthday or gotcha day: confetti now and then, all day
+  if (idle && now > nextPartyAt && (birthdayToday() || gotchaToday(nullptr))) {
+    nextPartyAt = now + random(120000, 240000);
+    startHop(10);
+    confetti(pet.x, petTopY());
+  }
   // Happy moments, and the one habit this unit has
   if (idle && now > nextJoyAt) {
     nextJoyAt = now + random(25000, 60000);
@@ -2185,6 +2331,313 @@ void careTick(float dt, unsigned long now) {
   if (now > nextSaveAt) { nextSaveAt = now + 15UL * 60UL * 1000UL; saveCare(); }
 }
 
+// ---------- Birthdays ----------
+// The owner's birthday comes from the setup page. The creature's "gotcha day" is the yearly anniversary of its Day 1.
+bool birthdayToday() {
+  int mon, mday, yday, hour;
+  if (!bdayMonth || !localDate(mon, mday, yday, hour)) return false;
+  if (mon == bdayMonth && mday == bdayDay) return true;
+  return bdayMonth == 2 && bdayDay == 29 && mon == 2 && mday == 28;   // a leap-day birthday gets the 28th too
+}
+bool gotchaToday(int* years) {
+  int mon, mday, yday, hour;
+  if (!bornEpoch || !localDate(mon, mday, yday, hour)) return false;
+  time_t b = (time_t)bornEpoch + utcOffset, n = time(nullptr) + utcOffset;
+  struct tm tb, tn;
+  gmtime_r(&b, &tb); gmtime_r(&n, &tn);
+  if (tb.tm_mon != tn.tm_mon || tb.tm_mday != tn.tm_mday || tn.tm_year <= tb.tm_year) return false;
+  if (years) *years = tn.tm_year - tb.tm_year;
+  return true;
+}
+// "4/17", "04/17", "4-17" -> month and day. Anything else, or blank, clears it.
+void parseBirthday(const String& t) {
+  int m = 0, d = 0;
+  if (sscanf(t.c_str(), "%d%*[/.-]%d", &m, &d) != 2 || m < 1 || m > 12 || d < 1 || d > 31) m = d = 0;
+  bdayMonth = (uint8_t)m; bdayDay = (uint8_t)d;
+  prefs.putUChar("bdM", bdayMonth); prefs.putUChar("bdD", bdayDay);
+}
+
+// ---------- The secret trick: tap, tap, hold on the creature ----------
+void doSecret(unsigned long now) {
+  petTapAt[0] = petTapAt[1] = 0;
+  spinUntil = now + 900;
+  startHop(16);
+  blinkUntil = now + 300;
+  for (int i = 0; i < 12; i++)                           // hearts rain down
+    spawnFx(FX_HEART, random(50, 191), random(20, 60), random(-6, 7), random(30, 60), 1.8f, { 236, 64, 100 });
+  showLabelFor("Secret trick!", 2500);
+  sfxJingle();
+  gainNeed(needLove, 3.0f);
+  playXp(PLAY_OTHER, 1.0f);
+}
+
+// ---------- Level 7: the little buddy follows it around ----------
+void updateBuddy(float dt, unsigned long now) {
+  if (level < LV_BUDDY) return;
+  float target;
+  if (hideState) target = hideX;                         // it gives the hiding place away, a little
+  else if (petInside) target = doorX() - 22;
+  else target = pet.x - pet.dir * 20;
+  target = clampf(target, 40, 200);
+  float d = target - buddyX;
+  bool moving = fabsf(d) > 2 && !(petAsleep() && petInside && fabsf(d) < 6);
+  if (moving) {
+    buddyDir = d > 0 ? 1 : -1;
+    buddyX += buddyDir * fminf(fabsf(d), (fabsf(d) > 30 ? 34.0f : 18.0f) * dt);
+    buddyLift = fabsf(sinf(nowS * 12)) * 2;
+  } else buddyLift = 0;
+}
+void drawBuddy() {
+  if (level < LV_BUDDY || gameOn) return;
+  drawBuddySprite(buddyX, groundY(buddyX) - buddyLift, buddyDir, petAsleep() && petInside);
+}
+
+// ---------- Hide and seek ----------
+// Now and then, while someone is around (touched in the last 3 minutes, but not the last 15 seconds), it runs off
+// and hides: round the side of its house, behind the tree (cactus, palm, lamp), or down below the bottom edge.
+// Tap where it peeks out to find it. After 90 seconds it gives up and pops out.
+float propX() { return scene == SC_DESERT ? 58 : (scene == SC_NORTHWEST ? 66 : (scene == SC_BEACH ? 44 : 52)); }
+void endHide(unsigned long now, bool found) {
+  hideState = 0;
+  nextHideAt = now + random(10, 21) * 60000UL;
+  pet.x = clampf(hideX, 40, 200);
+  pet.mode = P_IDLE; pet.nextAt = now + 2500;
+  startHop(found ? 14 : 9);
+  if (found) {
+    confetti(pet.x, petTopY());
+    sfxCatch();
+    showLabelFor("Found me!", 2200);
+    gainNeed(needFun, 4.0f);
+    playXp(PLAY_OTHER, 2.0f);
+  } else {
+    showLabelFor("Peekaboo!", 2200);
+    sfxBoop();
+  }
+}
+void hideTick(unsigned long now) {
+  if (hideState) {
+    if (gameOn || ui == UI_HOUSE || isBedtime() || weather == W_STORM) { hideState = 0; return; }
+    if (now > hideUntil) endHide(now, false);
+    return;
+  }
+  if (!nextHideAt) { nextHideAt = now + random(6, 13) * 60000UL; return; }
+  if (now < nextHideAt || ui != UI_WORLD || gameOn || petInside || petAsleep() || isBedtime() || weather == W_STORM) return;
+  if (mood < M_OKAY || ball.on || treat.on || now < eatUntil || now < dizzyUntil || now < grumpyUntil) return;
+  if (pet.mode != P_IDLE && pet.mode != P_WALK) return;
+  if (now - lastTouchAt > 180000UL) { nextHideAt = now + 60000UL; return; }      // nobody around to look for it
+  if (now - lastTouchAt < 15000UL) return;                                         // in the middle of something
+  hideKind = (int)random(3);
+  if (hideKind == 0) {
+    HomeSpot h = homeSpot();
+    hideX = h.ax - 22 * h.s; hideY = groundY(hideX) - 14;
+  } else if (hideKind == 1) {
+    hideX = propX() + 11; hideY = groundY(hideX) - 20;
+  } else {
+    hideX = random(92, 149); hideY = 224;
+  }
+  hideState = 1;
+  hideUntil = now + 90000UL;
+  spawnFx(FX_PUFF, pet.x, petMidY(), 0, -10, 0.5f, C_WHITE);
+  showLabelFor("Hide and seek!", 2200);
+  sfxPoint();
+}
+// A tap while it is hiding: found it, or not there
+void hideTap(float x, float y, unsigned long now) {
+  if (hypotf(x - hideX, y - hideY) < 24) { endHide(now, true); return; }
+  spawnFx(FX_PUFF, x, y, 0, -6, 0.4f, C_WHITE);
+  if (now - notHereAt > 4000) { notHereAt = now; showLabel("Not there!"); }
+}
+
+// ---------- Inside the house: tap the house to look in ----------
+// One room per scene, with a window that shows the real weather. Furniture comes with levels: bed from the start,
+// rug (2), lamp (3), wall art (4), plant (5), trophy shelf with the best hop score (6). Its buddy (7) sits on the rug.
+// Inside: petting, boops and snacks (tap the bowl). The ball and the game stay outside. Tap the door, or swipe
+// down, to go back out. At night it is asleep in bed and can be petted without waking it.
+#define ROOM_FLOOR 200           // where its feet are
+#define ROOM_BOWL_X 168
+bool overHouse(float x, float y) {
+  HomeSpot h = homeSpot();
+  float top = h.ay + (h.topY - h.ay) * h.s - 4;
+  return fabsf(x - h.ax) < 24 * h.s && y > top && y < h.ay + 4;
+}
+void enterHouse(unsigned long now) {
+  ui = UI_HOUSE; uiUntil = now + 60000;
+  hideState = 0; ball.on = false; treat.on = false; gotoUntil = 0;
+  if (!petInside) {                                      // it runs in ahead of you
+    petInside = true; doorAnim = 1; pet.x = doorX();
+    if (!petAsleep()) pet.mode = P_HIDE;
+  }
+  roomX = roomTx = 105; roomDir = 1; roomNextAt = now + 1500; roomWantsBowl = false; roomEatUntil = 0;
+  beep(523, 40); beep(659, 60);
+}
+void leaveHouse(unsigned long now) {
+  ui = UI_WORLD;
+  roomWantsBowl = false;
+  spawnFx(FX_PUFF, doorX(), groundY(doorX()) - 8, 0, -10, 0.5f, C_WHITE);
+  (void)now;
+}
+float roomPetTop() { return ROOM_FLOOR - (petKind == PK_SQUATCH ? 40 : 30) * 1.7f - petLift; }
+bool nearRoomPet(float x, float y, float r) {
+  if (petAsleep()) return hypotf(x - 142, y - 158) < r;
+  return hypotf(x - roomX, y - (ROOM_FLOOR - 26 - petLift)) < r;
+}
+bool onCreature(float x, float y, float r) { return ui == UI_HOUSE ? nearRoomPet(x, y, r) : nearPet(x, y, r); }
+void roomPet(unsigned long now) {                        // one stroke, indoors
+  float hx = petAsleep() ? 142 : roomX, hy = petAsleep() ? 140 : roomPetTop();
+  spawnFx(FX_HEART, hx + random(-8, 9), hy, random(-8, 9), -30, 1.0f, { 236, 64, 100 });
+  if (!petAsleep() && millis() > soundBusyUntil) sfxPurr();
+  gainNeed(needLove, 3.0f);
+  playXp(PLAY_PET, 0.5f);
+  uiUntil = now + 60000;
+}
+void houseTap(float x, float y, unsigned long now) {
+  uiUntil = now + 60000;
+  if (x > 176 && x < 214 && y > 98 && y < 178) { leaveHouse(now); return; }       // the door
+  if (hypotf(x - ROOM_BOWL_X, y - (ROOM_FLOOR + 2)) < 16) {                       // the bowl: a snack
+    if (petAsleep()) { showLabel("Asleep"); return; }
+    if (needFood > 96) { showLabel("Not hungry"); return; }
+    roomWantsBowl = true; roomTx = ROOM_BOWL_X - 16;
+    return;
+  }
+  if (nearRoomPet(x, y, 30)) {
+    if (petAsleep()) {                                   // shh: a heart, no waking
+      spawnFx(FX_HEART, 142, 140, 0, -20, 0.9f, { 236, 64, 100 });
+      if (now - roomShhAt > 4000) { roomShhAt = now; showLabel("Shh... asleep"); }
+      return;
+    }
+    startHop(9);
+    spawnFx(FX_HEART, roomX, roomPetTop(), 0, -26, 0.9f, { 236, 64, 100 });
+    sfxBoop();
+    gainNeed(needFun, 1.5f);
+    gainNeed(needLove, 1.0f);
+    playXp(PLAY_OTHER, 0.5f);
+    return;
+  }
+  if (!petAsleep() && y > 150) { roomTx = clampf(x, 64, 160); roomNextAt = now + 4000; }   // come here
+}
+void updateRoom(float dt, unsigned long now) {
+  if (petAsleep()) return;
+  if (now < roomEatUntil) return;
+  float d = roomTx - roomX;
+  if (fabsf(d) > 1.5f) { roomDir = d > 0 ? 1 : -1; roomX += roomDir * fminf(fabsf(d), 30 * dt); return; }
+  if (roomWantsBowl) {                                   // got to the bowl
+    roomWantsBowl = false;
+    roomDir = 1;
+    roomEatUntil = now + 2400;
+    sfxMunch();
+    gainNeed(needFood, 12.0f);
+    playXp(PLAY_SNACK, 1.0f);
+    return;
+  }
+  if (now > roomNextAt) { roomTx = random(64, 161); roomNextAt = now + random(2500, 7000); }
+}
+void drawRoom(unsigned long now) {
+  bool asleep = petAsleep();
+  bool lampOn = level >= LV_LAMP && !asleep && dayAmt < 0.5f;
+  float k = asleep ? 0.38f : fmaxf(fmaxf(dayAmt, 0.55f), lampOn ? 0.8f : 0.0f);   // how lit the room is
+  Col wall, wall2, floor, trim;
+  switch (scene) {
+    case SC_NORTHWEST: wall = { 172, 118, 76 };  wall2 = { 140, 92, 58 };   floor = { 118, 84, 58 };  trim = { 96, 62, 40 };   break;
+    case SC_BEACH:     wall = { 230, 242, 246 }; wall2 = { 150, 206, 232 }; floor = { 222, 198, 152 }; trim = { 84, 140, 184 };  break;
+    case SC_CITY:      wall = { 214, 196, 170 }; wall2 = { 190, 168, 142 }; floor = { 140, 96, 70 };  trim = { 112, 58, 52 };   break;
+    default:           wall = { 232, 196, 150 }; wall2 = { 214, 172, 126 }; floor = { 176, 120, 80 }; trim = { 64, 170, 168 };  break;
+  }
+  fRect(0, 0, 240, 172, lit(wall, k));
+  if (scene == SC_NORTHWEST) for (int y = 14; y < 168; y += 12) fRect(0, y, 240, 2, lit(wall2, k));       // log walls
+  else if (scene == SC_BEACH) for (int x = 6; x < 240; x += 20) fRect(x, 0, 8, 168, lit(wall2, k));       // stripes
+  else if (scene == SC_CITY) for (int x = 10; x < 240; x += 16) fRect(x, 0, 2, 168, lit(wall2, k));        // wallpaper
+  else fRect(0, 140, 240, 28, lit(wall2, k));                                                             // adobe wainscot
+  fRect(0, 168, 240, 4, lit(trim, k));
+  fRect(0, 172, 240, 68, lit(floor, k));
+  for (int x = 0; x < 240; x += 26) fRect(x, 172, 1, 68, lit(blend(floor, C_BLACK, 0.2f), k));
+
+  // The window shows the real sky and weather
+  fRect(38, 62, 56, 50, lit(trim, k));
+  for (int y = 0; y < 44; y += 4) fRect(41, 65 + y, 50, 4, blend(skyTop, skyBot, y / 44.0f));
+  if (dayAmt < 0.4f && cloudAmt < 0.5f) { dot(50, 72, { 255, 255, 230 }); dot(76, 70, { 255, 255, 230 }); dot(84, 84, { 255, 255, 230 }); }
+  if (cloudAmt > 0.3f) { Col c = lit((weather == W_RAIN || weather == W_STORM) ? Col{ 110, 116, 132 } : Col{ 236, 238, 244 }, fmaxf(dayAmt, 0.3f));
+                         fEll(58 + fmodf(nowS * 3, 40), 74, 10, 4, c); }
+  if (weather == W_RAIN || weather == W_STORM) for (int i = 0; i < 9; i++) { float x = 42 + fmodf(i * 13.7f, 48), y = 65 + fmodf(nowS * 70 + i * 17, 42); ln(x, y, x - 1, y + 3, { 170, 200, 255 }); }
+  if (weather == W_SNOW) for (int i = 0; i < 9; i++) { float x = 42 + fmodf(i * 13.7f + sinf(nowS + i) * 2, 48), y = 65 + fmodf(nowS * 14 + i * 17, 42); dot(x, y, C_WHITE); }
+  if (weather == W_STORM && (int)(nowS * 2) % 7 == 0) fRect(41, 65, 50, 44, { 230, 230, 250 });
+  fRect(64, 65, 3, 44, lit(trim, k)); fRect(41, 85, 50, 3, lit(trim, k));
+  fRect(34, 111, 64, 4, lit(blend(trim, C_WHITE, 0.2f), k));                     // sill
+
+  // The door, out
+  fRR(182, 104, 26, 68, 4, lit({ 120, 78, 50 }, k));
+  fRR(186, 110, 18, 24, 3, lit({ 140, 92, 60 }, k));
+  fCirc(203, 142, 1.8f, lit({ 230, 190, 110 }, k));
+
+  if (level >= LV_ART) {                                 // wall art: a little landscape
+    fRect(104, 46, 42, 30, lit({ 92, 62, 40 }, k));
+    fRect(107, 49, 36, 24, lit({ 150, 200, 240 }, k));
+    fTri(107, 73, 122, 56, 137, 73, lit({ 90, 150, 110 }, k));
+    fTri(124, 73, 134, 62, 143, 73, lit({ 70, 120, 92 }, k));
+    fCirc(136, 55, 3, lit({ 255, 214, 96 }, k));
+  }
+  if (level >= LV_SHELF) {                               // trophy shelf with the best hop score
+    fRect(150, 92, 30, 3, lit({ 112, 72, 46 }, k));
+    Col gold = lit({ 255, 204, 64 }, k);
+    fRR(156, 80, 9, 8, 3, gold); fRect(159, 88, 3, 3, gold); fRect(156, 90, 9, 2, gold);
+    char num[8]; snprintf(num, sizeof(num), "%d", bestScore);
+    canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center);
+    canvas.setTextColor(c565(lit({ 60, 40, 30 }, k))); canvas.drawString(num, 172, 86);
+  }
+  if (level >= LV_LAMP) {                                // floor lamp
+    if (lampOn) fCirc(32, 118, 22, blend(lit(wall, k), { 255, 220, 140 }, 0.35f));
+    fRect(31, 124, 2, 46, lit({ 70, 66, 72 }, k));
+    fEll(32, 171, 6, 2, lit({ 70, 66, 72 }, k));
+    fTri(23, 126, 41, 126, 32, 112, lampOn ? Col{ 255, 226, 150 } : lit({ 236, 220, 190 }, k));
+  }
+  if (level >= LV_PLANT) {                               // plant in a pot
+    Col leaf = lit({ 70, 150, 84 }, k);
+    fEll(50, 150, 5, 10, leaf); fEll(60, 146, 5, 11, leaf); fEll(56, 154, 8, 6, leaf);
+    fRR(48, 158, 16, 14, 3, lit({ 196, 104, 64 }, k));
+  }
+  // Bed, always
+  Col wood = lit({ 130, 86, 56 }, k);
+  fRect(114, 150, 4, 24, wood); fRect(170, 156, 4, 18, wood);
+  fRR(116, 156, 56, 12, 3, lit({ 246, 244, 236 }, k));
+  fRR(116, 154, 14, 8, 3, lit(C_WHITE, k));
+  fRR(126, 158, 46, 12, 3, lit({ 110, 140, 220 }, k));
+  if (level >= LV_RUG) { fEll(104, 206, 46, 10, lit({ 196, 72, 88 }, k)); fEll(104, 206, 36, 7, lit({ 232, 186, 110 }, k)); }
+  // The bowl (tap it for a snack)
+  fEll(ROOM_BOWL_X, ROOM_FLOOR + 3, 10, 4, lit({ 90, 140, 210 }, k));
+  fEll(ROOM_BOWL_X, ROOM_FLOOR + 1, 8, 2, lit({ 60, 100, 170 }, k));
+  if (roomWantsBowl) drawCookie(ROOM_BOWL_X, ROOM_FLOOR - 1, 3);
+  if (level >= LV_BUDDY) drawBuddySprite(70, 208, 1, asleep);
+
+  // The creature
+  Pose P;
+  P.d = roomDir; P.t = nowS; P.sy = 1; P.dance = !asleep && now < danceUntil;
+  P.walking = !asleep && fabsf(roomTx - roomX) > 1.5f && now >= roomEatUntil;
+  P.ph = nowS * (petKind == PK_SQUATCH ? 7.0f : 10.0f);
+  P.sleep = asleep; P.blink = asleep || now < blinkUntil;
+  bool eating = now < roomEatUntil;
+  P.bob = P.dance ? fabsf(sinf(nowS * 8)) * 5 : eating ? fabsf(sinf(nowS * 11)) * 2.5f : P.walking ? fabsf(sinf(P.ph)) * 3 : sinf(nowS * 2) * 1.2f;
+  P.f1 = P.walking ? fmaxf(0.0f, sinf(P.ph)) * 3 : 0;
+  P.f2 = P.walking ? fmaxf(0.0f, sinf(P.ph + PI)) * 3 : 0;
+  float keepDay = dayAmt; dayAmt = k;                    // light it like the room
+  if (asleep) { P.cx = 142; P.gy = 162; P.d = -1; scaleOn(P.cx, P.gy, 1.35f); }
+  else { P.cx = roomX; P.gy = ROOM_FLOOR - petLift; if ((now / 250) % 40 == 0 && !P.walking) P.d = -P.d; scaleOn(P.cx, P.gy, 1.7f); }
+  Anchor A = drawCreature(P);
+  drawHat(A, P.d, hatNow());
+  scaleOff();
+  dayAmt = keepDay;
+  if (asleep) {
+    fRR(118, 158, 54, 12, 4, lit({ 110, 140, 220 }, k));          // tucked in
+    fRect(118, 158, 54, 2, lit({ 150, 176, 236 }, k));
+    canvas.setFont(&fonts::Font2); canvas.setTextDatum(middle_center);
+    for (int i = 0; i < 3; i++) {
+      float p = fmodf(nowS * 0.3f + i / 3.0f, 1.0f);
+      uint8_t c = (uint8_t)(220 * sinf(p * PI));
+      canvas.setTextColor(canvas.color565(c, c, 255));
+      canvas.drawString("z", ri(150 + p * 12), ri(132 - p * 34));
+    }
+  }
+  if (eating && random(100) < 20) spawnFx(FX_CRUMB, roomX + 14, ROOM_FLOOR - 14, random(5, 30), -random(10, 50), 0.5f, { 196, 138, 78 });
+}
+
 // ---------- Info lines ----------
 void showInfo() {
   if (demoMode || !timeOK) { showLabel("demo mode"); return; }
@@ -2206,7 +2659,10 @@ int daysTogether() {
 void showExtra() {
   int mon, mday, yday, hour;
   if (!localDate(mon, mday, yday, hour)) { showInfo(); return; }
-  if (mon == 12 && mday < 25) snprintf(infoText, sizeof(infoText), "%d day%s to Christmas", 25 - mday, (25 - mday) == 1 ? "" : "s");
+  int years = 0;
+  if (birthdayToday()) snprintf(infoText, sizeof(infoText), "It's your birthday!");
+  else if (gotchaToday(&years)) snprintf(infoText, sizeof(infoText), "%d year%s together!", years, years == 1 ? "" : "s");
+  else if (mon == 12 && mday < 25) snprintf(infoText, sizeof(infoText), "%d day%s to Christmas", 25 - mday, (25 - mday) == 1 ? "" : "s");
   else if (mon == 12 && mday == 25) snprintf(infoText, sizeof(infoText), "Merry Christmas!");
   else snprintf(infoText, sizeof(infoText), "Day %d together", daysTogether());
   showLabelFor(infoText, 2800);
@@ -2230,6 +2686,9 @@ bool greet() {
     case HAT_SANTA:    if (theDay) hello = "Merry Christmas"; break;
     default: break;
   }
+  if (gotchaToday(nullptr)) hello = "Happy gotcha day";
+  if (birthdayToday()) hello = "Happy birthday";
+  if (birthdayToday() || gotchaToday(nullptr)) confetti(pet.x, petTopY());
   if (ownerName.length()) snprintf(infoText, sizeof(infoText), "%s, %s!", hello, ownerName.c_str());
   else snprintf(infoText, sizeof(infoText), "%s!", hello);
   showLabelFor(infoText, 3000);
@@ -2344,7 +2803,10 @@ void lookTap(float x, float y, unsigned long now) {
   for (int row = 0; row < 3; row++) {
     if (fabsf(y - lookRowY(row)) > 13) continue;
     if (row == 0) { petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
-    else if (row == 1) { petPal = (uint8_t)((petPal + step + PAL_COUNT) % PAL_COUNT); prefs.putUChar("pal", petPal); }
+    else if (row == 1) {
+      int pals = level >= LV_SPARKLE ? PAL_COUNT : PAL_FREE;                // Sparkle at level 8
+      petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);
+    }
     else if (level >= 2) {
       int unlocked = level < HAT_COUNT ? level : HAT_COUNT;              // level 2 = first hat
       hatSel = (uint8_t)((hatSel + step + unlocked) % unlocked);
@@ -2397,7 +2859,12 @@ void drawStatus() {
   cardLine(line, 169, C_INK);
   // Small print: how long it has been running on the battery, or how long the last stretch lasted
   line[0] = 0;
-  if (batPresent && !charging && runMin >= 1) snprintf(line, sizeof(line), "On battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
+  if (level < LEVEL_N && (millis() / 4000) % 2 == 0) {                 // every other few seconds: what the next level brings
+    int nl = level + 1;
+    if (REWARD[nl][0]) snprintf(line, sizeof(line), "Next at level %d: %s", nl, REWARD[nl]);
+    else snprintf(line, sizeof(line), "Next at level %d: a surprise", nl);
+  }
+  else if (batPresent && !charging && runMin >= 1) snprintf(line, sizeof(line), "On battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
   else if (charging && runMin >= 5) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
   else if (lastRunMin) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", lastRunMin / 60, lastRunMin % 60);
   else if (bestScore) snprintf(line, sizeof(line), "Best hop score %d", bestScore);
@@ -2409,6 +2876,7 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_MENU) { menuTap(x, y, now); return; }
   if (ui == UI_STATUS) { ui = UI_WORLD; return; }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
+  if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (newTricks) {                                                     // first tap after an over-the-air update
     newTricks = false;
@@ -2417,7 +2885,10 @@ void onTap(float x, float y, unsigned long now) {
     sfxJingle();
     return;
   }
-  if (nearPet(x, y, 40)) { doBoop(now); return; }
+  if (hideState) { hideTap(x, y, now); return; }
+  if (petInside && overHouse(x, y)) { enterHouse(now); return; }       // it is indoors: look in
+  if (overHouse(x, y) && !nearPet(x, y, 22)) { enterHouse(now); return; }   // the house, unless it was right on the creature
+  if (nearPet(x, y, 40)) { petTapAt[0] = petTapAt[1]; petTapAt[1] = now; doBoop(now); return; }
   if (greet()) return;
   if (y > groundY(x) - 14 && !petAsleep()) {                           // tapped the ground: come here
     gotoX = clampf(x, 36, 204);
@@ -2431,6 +2902,13 @@ void onTap(float x, float y, unsigned long now) {
 
 void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
   if (gameOn) return;
+  if (ui == UI_HOUSE) {                                                // indoors: no ball; up = card; down = back out
+    uiUntil = now + 60000;
+    if (fabsf(dx) > fabsf(dy)) showLabel("The ball is outside!");
+    else if (dy < 0) { ui = UI_STATUS; uiUntil = now + 9000; }
+    else leaveHouse(now);
+    return;
+  }
   if (fabsf(dx) > fabsf(dy)) {                                         // sideways: throw the ball
     if (ui == UI_MENU) { menuPage = 1 - menuPage; uiUntil = now + 12000; return; }   // in the menu: turn the page
     if (ui != UI_WORLD || petAsleep()) return;
@@ -2549,20 +3027,29 @@ void updateTouch(unsigned long now) {
     if (!tp.down) {
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
-      tp.onPet = nearPet(wx, wy, 40);
+      tp.onPet = onCreature(wx, wy, 40);
+      // Tap, tap, hold on the creature: the secret trick (the two taps came within about a second)
+      tp.secret = ui == UI_WORLD && !gameOn && tp.onPet && petTapAt[0] && now - petTapAt[0] < 1400 && now - petTapAt[1] < 800;
       bool wasAsleep = petAsleep();
       logTouches++;
-      stayUp(now);
-      if (wasAsleep && isBedtime()) sfxYawn();
+      bool quiet = wasAsleep && (ui == UI_HOUSE || overHouse(wx, wy));   // looking in on it asleep does not wake it
+      if (!quiet) {
+        stayUp(now);
+        if (wasAsleep && isBedtime()) sfxYawn();
+      }
       if (gameOn) gameJump();                         // in the game, jump the moment the finger lands
     } else {
       tp.path += hypotf(wx - tp.x, wy - tp.y);
     }
     tp.x = wx; tp.y = wy;
     // Rubbing back and forth on the creature = petting
-    if (ui == UI_WORLD && !gameOn && tp.onPet && tp.path > 18 && nearPet(wx, wy, 60) && now - tp.lastStroke > 320) {
+    if ((ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > 18 && onCreature(wx, wy, 60) && now - tp.lastStroke > 320) {
       tp.lastStroke = now; tp.stroked = true; tp.path = 6;
-      doPet(now);
+      if (ui == UI_HOUSE) roomPet(now); else doPet(now);
+    }
+    if (tp.secret && !tp.longFired && !tp.stroked && now - tp.t0 > 550 && hypotf(wx - tp.x0, wy - tp.y0) < 12) {
+      tp.longFired = true;                            // (so it does not open the menu as well)
+      doSecret(now);
     }
     if (!tp.longFired && !tp.stroked && now - tp.t0 > 900 && hypotf(wx - tp.x0, wy - tp.y0) < 12) {
       tp.longFired = true;
@@ -2570,7 +3057,7 @@ void updateTouch(unsigned long now) {
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
     lastTouchAt = now;
-    stayUp(now);
+    if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
     if (gameOn) gameJump(); else onTap(wx, wy, now);
     return;
   }
@@ -2913,7 +3400,7 @@ bool napWanted(unsigned long now) {
   if (noNaps || !everSetUp || gameOn || ui != UI_WORLD) return false;
   if (netJob != 0 || wifiBusy || otaInstallNow) return false;
   if (otaState == 1 && (!batPresent || charging || batPct >= OTA_MIN_BATTERY)) return false;   // let a waiting update go in first
-  if (now < eatUntil || now < dizzyUntil || hopT >= 0 || ball.on || treat.on) return false;
+  if (now < eatUntil || now < dizzyUntil || hopT >= 0 || ball.on || treat.on || hideState) return false;
   if (isBedtime() && !petAsleep()) return false;         // up past bedtime: let it go back to bed first
   if (petAsleep()) return now - asleepSince > NAP_NIGHT_MIN * 60000UL && quietFor(now) > NAP_NIGHT_MIN * 60000UL;
   return quietFor(now) > NAP_AFTER_MIN * 60000UL;
@@ -3021,7 +3508,7 @@ void napStep() {
     if (strcmp(why, "moved") == 0) lastMotionAt = now;     // at night: the screen comes on, it stays asleep
     else {
       lastTouchAt = now;
-      if (strcmp(why, "touch") == 0) { logTouches++; if (petAsleep() && isBedtime()) sfxYawn(); stayUp(now); }   // as any touch: out it comes
+      // the touch itself is handled by the frame loop, which knows where it landed (a tap on the house at night is quiet)
     }
     napEnd(now, why);
   }
@@ -3670,6 +4157,7 @@ void onParamsSaved() {
   String o = pOwner.getValue();
   o.trim();
   if (o != ownerName) { ownerName = o; prefs.putString("owner", ownerName); }
+  parseBirthday(pBday.getValue());
   if (wm.server && wm.server->hasArg("scene")) { sceneSel = wm.server->arg("scene").toInt(); prefs.putUChar("sceneSel", (uint8_t)sceneSel); }
   if (wm.server && wm.server->hasArg("pet"))   { petKind = wm.server->arg("pet").toInt() % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
   paramsChanged = true;
@@ -3683,6 +4171,9 @@ bool runPortal(bool force) {
   buildDropdowns();
   pCity.setValue(city.c_str(), 40);
   pOwner.setValue(ownerName.c_str(), 16);
+  char bd[8] = "";
+  if (bdayMonth) snprintf(bd, sizeof(bd), "%d/%d", bdayMonth, bdayDay);
+  pBday.setValue(bd, 6);
   wm.setConfigPortalTimeout(180);
   wm.setConnectTimeout(20);
   // If a network is already saved, don't sit on the setup screen when it's just out of range
@@ -3886,6 +4377,7 @@ void setup() {
   playFirsts = prefs.getUChar("pfirst", 0);
   lastDayOfYear = prefs.getShort("pday", -1);
   everSetUp = prefs.getBool("setupDone", false);
+  bdayMonth = prefs.getUChar("bdM", 0); bdayDay = prefs.getUChar("bdD", 0);
   makePersonality();
   uint64_t chip = ESP.getEfuseMac();       // the unit ID is the last three bytes of the chip's address, as usually written
   snprintf(unitId, sizeof(unitId), "%02X%02X%02X", (unsigned)((chip >> 24) & 0xFF), (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
@@ -3918,6 +4410,7 @@ void setup() {
   new (&pPet) WiFiManagerParameter(petHtml);
   wm.addParameter(&pCity);
   wm.addParameter(&pOwner);
+  wm.addParameter(&pBday);
   wm.addParameter(&pScene);
   wm.addParameter(&pPet);
   wm.setTitle("Companion Setup");
@@ -3996,8 +4489,13 @@ void loop() {
   else { updatePet(dt, now); updateHop(dt); }
   updateToys(dt, now);
   careTick(dt, now);
+  updateBuddy(dt, now);
+  hideTick(now);
+  if (ui == UI_HOUSE) updateRoom(dt, now);
   logTick(now);
 
+  if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); }
+  else {
   drawSky(now);
   sceneBack();
   drawClouds(dt);
@@ -4007,6 +4505,7 @@ void loop() {
   drawObstacles();
   drawTreat();
   drawPet(now);
+  drawBuddy();
   drawBall();
   sceneFront();
   drawParticles(dt);
@@ -4015,6 +4514,7 @@ void loop() {
   if (ui == UI_MENU) drawMenu();
   else if (ui == UI_STATUS) drawStatus();
   else if (ui == UI_LOOK) drawLook();
+  }
   drawLabel(now);
   presentFrame();
   otaConfirmTick();

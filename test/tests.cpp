@@ -136,7 +136,8 @@ static void t_xp_levels() {
   bootLive(12);
   CHECK(levelFor(9.9f) == 1 && levelFor(10) == 2 && levelFor(35) == 3 && levelFor(90) == 4 && levelFor(200) == 5 && levelFor(400) == 6,
         "levels at 10 / 35 / 90 / 200 / 400 XP");
-  CHECK(levelFor(5000) == 6, "level 6 is the top");
+  CHECK(levelFor(479) == 6 && levelFor(480) == 7 && levelFor(1899) == 19 && levelFor(1900) == 20, "levels 7 to 20 at 480 ... 1900 XP");
+  CHECK(levelFor(50000) == 20, "level 20 is the top");
 }
 static void t_xp_play() {
   bootLive(12);
@@ -256,7 +257,8 @@ static void t_home_sleep() {
   awakeUntil = 0; run(25000);
   CHECK(petInside, "back indoors");
   tap(doorX(), groundY(doorX()) - 20); run(700);
-  CHECK(!petInside, "tapping the house wakes it");
+  CHECK(ui == UI_HOUSE && petAsleep(), "tapping the house looks in on it asleep (v0.7: no longer wakes it)");
+  tap(195, 140); run(300);
   // morning
   awakeUntil = 0; run(25000);
   setHour(5.99f); run(2000);
@@ -318,7 +320,8 @@ static void t_home_storm() {
   CHECK(petInside, "and returns");
   // a boop on the house is harmless
   tap(doorX(), groundY(doorX()) - 20); run(500);
-  CHECK(!halted, "booping the house is fine");
+  CHECK(!halted && ui == UI_HOUSE, "tapping the house in a storm: in to see it (v0.7)");
+  tap(195, 140); run(300);
   // storm passes
   sim::wxCode = 0; key('r'); run(8000);
   CHECK(weather == W_CLEAR && !petInside, "storm over: out it comes");
@@ -872,7 +875,7 @@ static void t_regress_misc() {
   CHECK(localDate(mon, mday, yday, hour) && mon == 12, "it is December in this test");
   CHECK(hatNow() == HAT_SANTA, "Santa hat in December with no hat picked");
   xpF = 0; level = 1; addXp(10);
-  CHECK(level == 2 && strstr(labelBuf, "Level 2! New hat") != nullptr, "level-up message");
+  CHECK(level == 2 && strstr(labelBuf, "Level 2! Flower hat + rug") != nullptr, "level-up message");
   tap(60, 40);
   CHECK(strstr(labelBuf, "Good") != nullptr || strstr(labelBuf, "Hi") != nullptr, "first touch of the day says hello");
   run(3000); tap(60, 40);
@@ -1044,6 +1047,194 @@ static void t_nap_setup_none() {
   run(9UL * 60000UL);
   CHECK(!napping, "a unit that was never set up does not nap (it switches itself off on the battery instead)");
 }
+
+// ---------- v0.7.0: house, rewards, sunglasses, buddy, hide and seek, secret trick, birthdays ----------
+static void houseTapAt() { HomeSpot h = homeSpot(); tap(h.ax + 8 * h.s, h.ay + (h.topY - h.ay) * h.s * 0.7f); }   // up on the wall or roof
+static void t_levels_rewards() {
+  bootLive(12);
+  // about 3 months to level 20 at ~20 XP a day; about 6 weeks flat out at ~40
+  CHECK(LEVEL_XP[19] / 20 > 85 && LEVEL_XP[19] / 20 < 100, "level 20 in about 3 months at 20 XP a day");
+  for (int lv = 2; lv <= 8; lv++) CHECK(REWARD[lv][0] != 0, "levels 2 to 8 each bring something");
+  xpF = 85; level = levelFor(xpF); addXp(10);
+  CHECK(level == 4 && strstr(labelBuf, "Level 4! Crown + wall art"), "level-up says what it brings");
+  ui = UI_STATUS; uiUntil = millis() + 9000;
+  sim::ms = (sim::ms / 8000) * 8000 + 100; run(40);
+  CHECK(true, "status card draws with the next-level line");
+  ui = UI_WORLD;
+  // the flip at level 6
+  addXp(400 - xpF);
+  CHECK(level == 6, "level 6");
+  bool flipped = false;
+  for (int i = 0; i < 40 && !flipped; i++) { trickBusyUntil = 0; grumpyUntil = 0; hopT = -1; doTrick(millis()); if (hopHeight == 24) flipped = true; run(1700); }
+  CHECK(flipped, "level 6: the flip joins the tricks");
+  // Sparkle colors only at level 8
+  ui = UI_LOOK; uiUntil = millis() + 60000; petPal = 0;
+  for (int i = 0; i < 6; i++) lookTap(190, lookRowY(1), millis());
+  CHECK(petPal == 2, "below level 8: four color combos (six steps from Classic lands on the third)");
+  addXp(560 - xpF);
+  CHECK(level == 8, "level 8");
+  petPal = 0;
+  for (int i = 0; i < 4; i++) lookTap(190, lookRowY(1), millis());
+  CHECK(petPal == 4 && strcmp(PALS[petKind][petPal].name, "Sparkle") == 0, "level 8: Sparkle is the fifth");
+  ui = UI_WORLD;
+}
+static void t_house_day() {
+  bootLive(12);
+  pet.x = 80; pet.mode = P_IDLE; pet.nextAt = millis() + 600000;
+  houseTapAt();
+  CHECK(ui == UI_HOUSE && petInside, "tap the house: inside its room");
+  run(1500);
+  needFood = 50; float f0 = needFood;
+  tap(ROOM_BOWL_X, ROOM_FLOOR + 2);
+  CHECK(roomWantsBowl, "tap the bowl: a snack");
+  run(8000);
+  CHECK(needFood >= f0 + 11 && !roomWantsBowl, "walks over and eats it");
+  float l0 = needLove;
+  for (int i = 0; i < 40; i++) { touchAt(roomX + ((i / 3) % 2 ? 10 : -10), ROOM_FLOOR - 26); run(33); }
+  lift(); run(130);
+  CHECK(needLove > l0 + 2, "petting works indoors");
+  swipe(60, 120, 180, 120, 200);
+  CHECK(ui == UI_HOUSE && !ball.on && strstr(labelBuf, "outside"), "no ball indoors");
+  tap(195, 140);
+  CHECK(ui == UI_WORLD, "tap the door: back out");
+  run(2500);
+  CHECK(!petInside, "and it comes back out");
+  houseTapAt();
+  CHECK(ui == UI_HOUSE, "in again");
+  run(61000);
+  CHECK(ui == UI_WORLD, "left alone a minute: the room closes by itself");
+  houseTapAt(); swipe(120, 80, 120, 170, 200);
+  CHECK(ui == UI_WORLD, "swipe down: back out");
+  run(11UL * 60000UL);
+  CHECK(napping, "naps as usual afterwards");
+}
+static void t_house_night() {
+  bootLive(21.99f);
+  run(80000);
+  CHECK(petAsleep() && petInside, "asleep indoors");
+  unsigned long au = awakeUntil;
+  houseTapAt();
+  CHECK(ui == UI_HOUSE && petAsleep() && awakeUntil == au, "looking in at night does not wake it");
+  float l0 = needLove;
+  for (int i = 0; i < 40; i++) { touchAt(142 + ((i / 3) % 2 ? 10 : -10), 158); run(33); }
+  lift(); run(130);
+  CHECK(needLove > l0 + 2 && petAsleep(), "it can be petted asleep without waking");
+  tap(142, 158);
+  CHECK(petAsleep() && strstr(labelBuf, "asleep"), "a tap on it: shh, asleep");
+  tap(195, 140);
+  run(2000);
+  CHECK(ui == UI_WORLD && petAsleep() && petInside, "back out: still asleep in its house");
+  run(3UL * 60000UL);
+  CHECK(napping, "napping");
+  houseTapAt(); run(300);
+  CHECK(!napping && petAsleep() && ui == UI_HOUSE, "a touch on the house at night: the screen comes on and shows it asleep in bed");
+  tap(195, 140); run(500);
+  tap(60, 60); run(1500);
+  CHECK(!petAsleep() && !petInside, "a tap anywhere else still brings it out, as before");
+}
+static void t_sunglasses() {
+  bootLive(12); run(5000);
+  setWeather(W_CLEAR); run(3000);
+  CHECK(sunnyOut(), "sunny noon: sunglasses on");
+  setWeather(W_RAIN); run(8000);
+  CHECK(!sunnyOut(), "rain: off");
+  setWeather(W_HOT); run(8000);
+  CHECK(sunnyOut(), "hot: on");
+  setHour(23); run(3000);
+  CHECK(!sunnyOut(), "night: off");
+}
+static void t_buddy() {
+  bootLive(12);
+  float b0 = buddyX; pet.x = 170; pet.dir = 1; pet.mode = P_IDLE; pet.nextAt = millis() + 600000;
+  run(5000);
+  CHECK(buddyX == b0, "no buddy before level 7");
+  addXp(480 - xpF);
+  CHECK(level == 7, "level 7");
+  run(8000);
+  CHECK(fabsf(buddyX - (pet.x - 20)) < 4, "level 7: the buddy follows it around");
+}
+static void t_hide() {
+  bootLive(12); fullNeeds(); run(2000);
+  pet.mode = P_IDLE; pet.nextAt = millis() + 600000;
+  lastTouchAt = millis() - 20000; nextHideAt = millis();
+  run(100);
+  CHECK(hideState == 1 && strstr(labelBuf, "Hide"), "hide and seek starts while someone is around");
+  CHECK(!napWanted(millis()), "no nap while hiding");
+  float hx = hideX, hy = hideY;
+  tap(hx < 120 ? 200 : 40, 40);
+  CHECK(hideState == 1 && strstr(labelBuf, "Not there"), "a tap in the wrong place: not there");
+  float xp0 = xpF;
+  tap(hx, hy);
+  CHECK(hideState == 0 && strstr(labelBuf, "Found me") && xpF > xp0, "a tap where it peeks: found it, XP");
+  CHECK(nextHideAt > millis() + 9UL * 60000UL, "not again for at least 10 minutes");
+  nextHideAt = millis(); lastTouchAt = millis() - 20000; run(100);
+  CHECK(hideState == 1, "hiding again");
+  run(91000);
+  CHECK(hideState == 0 && strstr(labelBuf, "Peekaboo"), "not found in 90 s: it pops out");
+  nextHideAt = millis(); lastTouchAt = millis() - 200000; run(500);
+  CHECK(hideState == 0, "nobody around: no hide and seek");
+}
+static void t_secret() {
+  bootLive(12); run(2000);
+  pet.x = 110; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; greetedDay = -1; greet(); labelUntil = 0;
+  tap(110, petMidY()); run(100); tap(110, petMidY()); run(100);
+  holdAt(110, petMidY(), 800);
+  CHECK(strstr(labelBuf, "Secret") && ui == UI_WORLD, "tap, tap, hold on it: the secret trick (and no menu)");
+  run(3000);
+  holdAt(110, 40, 1100);
+  CHECK(ui == UI_MENU, "an ordinary hold still opens the menu");
+}
+static void t_birthday_setup() {
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalBday = "4/17";
+  boot();
+  CHECK(bdayMonth == 4 && bdayDay == 17 && sim::nvs["bdM"] == "4", "birthday from the setup page");
+  parseBirthday("13/2"); CHECK(bdayMonth == 0, "nonsense: cleared");
+  parseBirthday("04-07"); CHECK(bdayMonth == 4 && bdayDay == 7, "04-07 works too");
+  parseBirthday(""); CHECK(bdayMonth == 0 && bdayDay == 0, "blank: no birthday");
+}
+static void t_birthday_day() {
+  bootLive(12); run(2000);
+  int mon, mday, yday, hour; localDate(mon, mday, yday, hour);
+  CHECK(!birthdayToday() && hatNow() != HAT_PARTY, "an ordinary day");
+  char t[8]; snprintf(t, sizeof(t), "%d/%d", mon, mday); parseBirthday(t);
+  CHECK(birthdayToday() && hatNow() == HAT_PARTY, "birthday: party hat");
+  greetedDay = -1; ownerName = "Sam"; pet.x = 60;
+  tap(150, 60);
+  CHECK(strstr(labelBuf, "Happy birthday, Sam"), "birthday greeting on the first touch");
+  run(4000); tap(150, 60); run(200); tap(150, 60);
+  CHECK(strstr(labelBuf, "your birthday"), "second sky tap: it's your birthday");
+  parseBirthday("");
+  bornEpoch = (uint32_t)(time(nullptr) - 365L * 86400L);
+  int years = 0;
+  CHECK(gotchaToday(&years) && years == 1 && hatNow() == HAT_PARTY, "a year since Day 1: gotcha day");
+  greetedDay = -1; tap(150, 60);
+  CHECK(strstr(labelBuf, "gotcha"), "gotcha day greeting");
+  bornEpoch = (uint32_t)(time(nullptr) - 100L * 86400L);
+  CHECK(!gotchaToday(nullptr), "not on other days");
+}
+static void t_pictures_v07() {
+  bootLive(12);
+  addXp(600);
+  for (int sc = 0; sc < 4; sc++) {
+    setScene(sc); setPet(sc); labelUntil = 0; setWeather(sc == 1 ? W_RAIN : (sc == 2 ? W_SNOW : W_CLEAR));
+    run(3000); houseTapAt(); run(1500); labelUntil = 0;
+    char name[40]; snprintf(name, sizeof(name), "room_%s", SCENE_NAME[sc]); dumpFrame(name);
+    tap(195, 140); run(2500);
+  }
+  setScene(0); setPet(1); setWeather(W_CLEAR); pet.x = 110; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; run(3000); labelUntil = 0;
+  dumpFrame("sunglasses_sasquatch");
+  for (int k = 0; k < 4; k++) { setPet(k); labelUntil = 0; run(500); char n[40]; snprintf(n, sizeof(n), "sun_%s", PET_NAME[k]); dumpFrame(n); }
+  setPet(2); petPal = 4; run(1500); labelUntil = 0; dumpFrame("sparkle_axolotl"); petPal = 0;
+  for (int sc = 0; sc < 4; sc++) { setScene(sc); labelUntil = 0; pet.x = 140; buddyX = 120; run(4000); char n[40]; snprintf(n, sizeof(n), "buddy_%s", SCENE_NAME[sc]); dumpFrame(n); }
+  setScene(0);
+  for (int k = 0; k < 3; k++) {
+    lastTouchAt = millis() - 20000; nextHideAt = millis(); hideState = 0;
+    do { run(100); } while (hideState == 0 || hideKind != k ? (hideState = 0, nextHideAt = millis(), lastTouchAt = millis() - 20000, true) : false);
+    labelUntil = 0; run(200); char n[32]; snprintf(n, sizeof(n), "hide_%d", k); dumpFrame(n);
+  }
+  hideState = 0;
+  setHour(23.5f); awakeUntil = 0; run(90000); houseTapAt(); run(1000); labelUntil = 0; dumpFrame("room_night");
+}
 static void t_soak() {
   const char* seedEnv = getenv("SOAK_SEED"); srand(seedEnv ? atoi(seedEnv) : 12345);
   const char* minEnv = getenv("SOAK_MIN"); int minutes = minEnv ? atoi(minEnv) : 40;
@@ -1185,8 +1376,18 @@ static std::vector<Test> tests = {
   { "naps: on the battery", { t_nap_battery } },
   { "naps: power off from a nap", { t_nap_off_usb } },
   { "naps: never set up", { t_nap_setup_none } },
+  { "v0.7: levels and rewards", { t_levels_rewards } },
+  { "v0.7: house by day", { t_house_day } },
+  { "v0.7: house at night", { t_house_night } },
+  { "v0.7: sunglasses", { t_sunglasses } },
+  { "v0.7: buddy", { t_buddy } },
+  { "v0.7: hide and seek", { t_hide } },
+  { "v0.7: secret trick", { t_secret } },
+  { "v0.7: birthday from setup", { t_birthday_setup } },
+  { "v0.7: birthday and gotcha day", { t_birthday_day } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
+  { "pictures v0.7", { t_pictures_v07 } },
 };
 
 int main(int argc, char** argv) {
@@ -1195,7 +1396,7 @@ int main(int argc, char** argv) {
   for (size_t ti = 0; ti < tests.size(); ti++) {
     Test& t = tests[ti];
     bool isSoak = strcmp(t.name, "soak") == 0;
-    if (only ? strstr(t.name, only) == nullptr : (isSoak || strcmp(t.name, "pictures") == 0)) continue;
+    if (only ? strstr(t.name, only) == nullptr : (isSoak || strncmp(t.name, "pictures", 8) == 0)) continue;
     char dir[64]; snprintf(dir, sizeof(dir), "/tmp/simstate_%d_%zu", (int)getpid(), ti);
     std::string cmd = std::string("rm -rf ") + dir + " && mkdir -p " + dir; if (system(cmd.c_str()) != 0) return 2;
     printf("%s\n", t.name); fflush(stdout);

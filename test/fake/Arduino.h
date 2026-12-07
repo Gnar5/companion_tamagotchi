@@ -62,7 +62,7 @@ namespace sim {
   inline bool plainWorks = true, httpsWorks = true;
   inline float wxTemp = 70, wxWind = 5, wxGust = 8; inline int wxCode = 0; inline long wxUtcOff = -25200;
   inline std::string wxRegion = "Nevada";
-  inline bool portalUser = false; inline std::string portalCity = "", portalOwner = ""; inline int portalScene = 0, portalPet = 2;
+  inline bool portalUser = false; inline std::string portalCity = "", portalOwner = "", portalBday = ""; inline int portalScene = 0, portalPet = 2;
   inline int portalsShown = 0, wifiErased = 0;
   inline std::vector<std::string> urls;
   // screen
@@ -449,7 +449,7 @@ class WiFiManager {
     if (apCb) apCb(this);
     if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
     delay(40000);                                    // someone fills in the page
-    for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; }
+    for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; if (p->id == "bday") p->val = sim::portalBday; }
     server.reset(new WM_WebServer());
     server->args["scene"] = std::to_string(sim::portalScene);
     server->args["pet"] = std::to_string(sim::portalPet);
