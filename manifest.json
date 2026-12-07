@@ -1,8 +1,8 @@
 {
-  "version": "0.6.3",
-  "bin": "firmware-0.6.3.bin",
-  "size": 1591808,
-  "md5": "d7f543104f3fe33150c96c62174e7a4d",
+  "version": "0.6.4",
+  "bin": "firmware-0.6.4.bin",
+  "size": 1597440,
+  "md5": "519e89d1d1be52b2d82d638e5f1cade2",
   "units": "774924",
-  "notes": "Battery reads true now"
+  "notes": "Naps now: move me to wake"
 }
