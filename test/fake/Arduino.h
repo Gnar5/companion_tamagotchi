@@ -227,7 +227,7 @@ inline int esp_light_sleep_start() {
   unsigned long d = sim::timerWakeUs ? sim::timerWakeUs / 1000 : 1000;
   sim::ms += d; sim::sleptMs += d; sim::lastCause = ESP_SLEEP_WAKEUP_TIMER; return 0;
 }
-inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return (esp_sleep_wakeup_cause_t)sim::lastCause; }
+inline uint32_t esp_sleep_get_wakeup_causes() { return 1UL << sim::lastCause; }
 [[noreturn]] inline void esp_deep_sleep_start() {
   if (sim::timerWakeUs || sim::gpioWake) throw SimHalt{ "deep sleep WITH NAP WAKE-UPS STILL SET" };
   throw SimHalt{ "deep sleep" };

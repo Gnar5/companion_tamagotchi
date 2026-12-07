@@ -1096,7 +1096,9 @@ static void t_soak() {
     if (petInside && !wasIn) wentIn++;
     wasIn = petInside;
   }
-  printf("    went indoors %ld times, napped %ld times (seen between pokes)\n", wentIn, naps0);
+  long napsAll = 0; for (size_t p = 0; (p = sim::serialOut.find("Napping (", p)) != std::string::npos; p++) napsAll++;
+  (void)naps0;
+  printf("    went indoors %ld times, napped %ld times, %lu simulated minutes asleep in naps\n", wentIn, napsAll, sim::sleptMs / 60000UL);
   printf("    soak: %d simulated minutes, %ld pokes, %ld pictures drawn, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, level, xpF);
   CHECK(!halted, "never switched itself off or stopped");
   if (halted) printf("    halted: %s\n", haltWhy.c_str());

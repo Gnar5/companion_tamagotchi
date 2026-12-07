@@ -2995,10 +2995,10 @@ void napStep() {
     delay(NAP_POLL_MS);
   }
   unsigned long now = millis();
-  esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+  bool pinWoke = (esp_sleep_get_wakeup_causes() & (1UL << ESP_SLEEP_WAKEUP_GPIO)) != 0;
   const char* why = nullptr;
   if (digitalRead(PIN_PWR_KEY) == LOW) why = "PWR";
-  if (!why && cause == ESP_SLEEP_WAKEUP_GPIO) {
+  if (!why && pinWoke) {
     int x, y;
     if (touchPoll(x, y) != 0) why = "touch";
     else if (++napOddWakes >= 3 && napTouchWake) {       // the pin is waking us for nothing: fall back to looking

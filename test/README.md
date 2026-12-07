@@ -8,6 +8,7 @@ This compiles the real sketch on a computer against fake hardware and checks how
 ./run.sh soak            # 40 simulated minutes of random poking
 ./run.sh pictures        # save frames to out/ to look at
 SOAK_DEMO=1 SOAK_SEED=2 ./run.sh soak     # the soak in demo mode, with another seed
+SOAK_NAPS=1 SOAK_MIN=600 ./run.sh soak    # a long soak that leaves it alone now and then, so it naps
 SKETCH=/path/to/other.ino ./run.sh        # test a different copy of the sketch
 ```
 
@@ -28,6 +29,7 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 - **Every start-up runs in its own process**, so the sketch really starts from scratch each time. Settings, the storage area, the saved WiFi network and the wall clock are carried between start-ups in a temporary folder. A test is a list of start-ups; `gapNext` is how long the unit stays switched off before the next one.
 - **Time is simulated.** `delay()` moves the clock, so ten minutes of running takes a few seconds.
 - **Losing power or going to deep sleep** throws `SimHalt`; a test sees `halted` and the reason.
+- **Light sleep (naps)** moves the clock by the timer wake-up, or wakes at once for a pressed PWR button or a finger if those wake-ups are on. `sim::holdPwr`, `sim::holdBl`, `sim::wakeTouch`, `sim::sleptMs` show what the sketch set up; `sim::accelX` tilts the board; `sim::tpIntStuck` holds the touch pin low with nothing to report. Deep sleep with a nap's wake-ups still set is reported as a halt reason, so that mistake fails checks.
 - **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
 - **Text is drawn as blocks**, not letters. That is enough to see where text lands.
 - The sketch's `usbHostSeen()` reads `simUsbHost` when `SIM_USB_HOST` is defined, which is how tests plug a computer in.
