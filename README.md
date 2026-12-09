@@ -40,34 +40,40 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.6.1 | No changes. The first version delivered over the air, to prove that updates work. |
 | v0.6.2 | A test version that failed on purpose when installed over the air, released to one unit. The board went back to the previous version by itself and then skipped the bad one, as designed. Not for flashing. |
 | v0.6.3 | Battery percent recalibrated from a full logged run (a full battery now reads 100%, not 90%). "Charged" stays on once charging finishes. Unplugging a full unit from a wall charger is noticed sooner. Serial key `M` logs the battery every minute for 3 hours. |
+| v0.6.4 | Naps. Left alone and still for 10 minutes (2 minutes once it is asleep at night), the screen goes dark and the processor sleeps, waking four times a second to feel for movement. Pick it up, touch it or press PWR and it wakes with a stretch. About 20 hours on a charge instead of about 10. |
+| v0.7.0 | Tap the house to go inside: a room for each scene with a window showing the real weather, and furniture that arrives with levels. At night it is asleep in bed and can be petted without waking it. Levels now run to 20, with rewards so far through level 8: hats, furniture, a flip trick, a little buddy that follows it around, and Sparkle colors. Sunglasses on sunny days. Hide and seek. A secret tap-tap-hold trick. Birthdays: the owner's, from the setup page, and the creature's yearly gotcha day. |
+| v0.7.1 | Needs run down faster (yellow in about 10 hours, empty in about 4 days), with XP adjusted to keep about 3 months to level 20. Hat arrows stop at the ends. A real-looking food bowl. The clock re-syncs after long naps. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.6.3)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.7.1)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
-- Screen, touch, mic, WiFi setup, automatic location and battery charging are confirmed on a real board.
+- Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house and hide and seek are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
 
 ## Where it's going
 
 Planned, not built yet:
 
-- **Tap the house to go inside.** An interior that fills up with furniture and wall art as it levels up.
-- **Longer battery life.** A screen that rests when nobody is looking.
+- **Level rewards 9 to 20.** A yard toy, string lights, more hats, a bookshelf, a magic trick, a garden, a fish tank, a telescope, a golden crown. They arrive over the air as owners level up.
 - **A printed case.** A keychain-style shell with room for the battery.
 - **Friend waves.** Two companions in different houses saying hello to each other.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
 ## What it does
 
-- Four scenes (desert, northwest forest, beach, city) and four creatures (dinosaur, sasquatch, axolotl, kitten), each with four color combos
+- Four scenes (desert, northwest forest, beach, city) and four creatures (dinosaur, sasquatch, axolotl, kitten), each with four color combos, plus a fifth (Sparkle) at level 8
 - Ten weather states drawn as the actual sky, with real local time and weather from Open-Meteo (no account or API key)
 - Touch: tap to boop, rub to pet, tap the ground to call it over, swipe to throw a ball, swipe up for the status card, hold for the menu
-- Needs that run down over about a week, moods, XP and levels, unlockable hats, holiday hats by the calendar
+- Needs that run down over about 4 days, moods, XP and levels to 20 (about 3 months), unlockable hats and furniture, holiday hats by the calendar
 - XP from care and from play: petting, fetch, dancing, snacks, the game and tricks, with a first-of-the-day bonus for each
-- A one-tap hop game
+- A one-tap hop game, and hide and seek (tap where it peeks out)
+- A room inside its house, with furniture that comes with levels and a bowl for snacks
+- Sunglasses on sunny days; a little buddy that follows it around from level 7
+- Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
-- Sleeps inside its house from 10 pm to 6 am with the screen dimmed; a touch brings it out for 10 minutes
+- Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
+- Naps when left alone and still for 10 minutes: dark screen, sleeping processor, wakes when moved, touched or on PWR
 - Shelters indoors in a storm and peeks out of the door
 - Updates itself over WiFi from this repository, so a finished unit never needs a cable again
 - Battery level from voltage, shown in steps of 10, with a time-on-battery counter
@@ -109,13 +115,15 @@ If an upload will not start, unplug the battery, hold BOOT while plugging in USB
 
 ## First run
 
-The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a scene and a creature. WiFi details are stored on the device, never in the code. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
+The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature. WiFi details are stored on the device, never in the code. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
 
 ## Controls
 
 | Do this | It does this |
 |---|---|
 | Tap the creature | Boop. Five fast pokes makes it grumpy for a bit. |
+| Tap, tap, hold the creature | A secret trick |
+| Tap the house | Go inside. Tap the bowl for a snack; tap the door or swipe down to come back out. |
 | Rub the creature | Petting: hearts, fills Love |
 | Tap the ground | It walks to that spot |
 | Tap the sky | Time and temperature; tap again for the day count |
@@ -124,6 +132,7 @@ The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` an
 | Swipe down | Closes a card, or shows the time |
 | Hold 1 second | Menu: Snack, Play / Character, Sound, Setup |
 | Shake the toy | It gets dizzy |
+| Pick it up or move it | Wakes it from a nap |
 | PWR button, tap | It does a trick (in the hop game: jump) |
 | PWR button, hold 2 s | Saves and powers off |
 | BOOT button | Tap = time. Hold 6 s = setup screen. |
@@ -141,16 +150,18 @@ v print the battery reading
 L print the battery log (CSV)   W wipe the battery log
 z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 T test the secure (HTTPS) connection
+M battery log every minute for the next 3 hours
+N no naps until the next restart (a nap drops the Serial Monitor; wake it before typing)
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
 
 ## Things to tune
 
-The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, and how fast the needs drain. If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
+The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, how fast the needs drain, and how long before a nap and how much movement wakes it. The XP for each level and what each level brings are in `LEVEL_XP` and `REWARD`. If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
 
 ## Notes
 
 - The battery percent is an estimate from voltage. The board has no fuel-gauge chip.
-- Weather requests skip certificate checking, since only public weather data is fetched.
+- Weather requests skip certificate checking, since only public weather data is fetched. Update requests always check GitHub's certificate.
 - No license has been chosen yet.
