@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.0)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.1)
+// (v0.7.1: needs drain about 25 a day (yellow in about 10 hours, empty in about 4 days), with care XP cut to
+//          keep about 3 months to level 20; hat arrows stop at the ends; a shorter "next level" line; the
+//          bowl looks like a bowl; the clock is re-synced after long naps; no percent in the log while charging)
 // (v0.7.0: tap the house to go inside: a room per scene with a weather window, and furniture that comes with
 //          levels; levels now run to 20 (about 3 months), with rewards through level 8: hats, furniture, a
 //          flip trick, a little buddy that follows it, Sparkle colors; sunglasses in the sun; hide and seek;
@@ -126,13 +129,14 @@
 #include <ESP_I2S.h>
 #include <esp_sleep.h>
 #include <time.h>
+#include <esp_sntp.h>              // to know when the internet clock has answered
 #include <FFat.h>                 // the board's 9.9 MB storage area, for the battery log
 #include <Update.h>               // over-the-air updates
 #include <esp_ota_ops.h>
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.7.0"
+#define FW_VERSION      "0.7.1"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -163,9 +167,10 @@
 #define NAP_POLL_MS     250       // while napping, it looks for movement this often
 #define NAP_WAKE_G      0.10f     // movement that wakes it: tilt away from where it lay (in g). Raise if bumps wake it.
 #define NAP_JOLT_G      0.07f     // ...or a change between two looks (in g)
-#define FOOD_PER_DAY    14.0f     // how many points (of 100) each need loses per day: about a week from full to empty
-#define FUN_PER_DAY     15.0f
-#define LOVE_PER_DAY    15.0f
+#define FOOD_PER_DAY    25.0f     // how many points (of 100) each need loses per day: yellow in about 10 hours, empty in about 4 days
+#define FUN_PER_DAY     25.0f
+#define LOVE_PER_DAY    25.0f
+#define CARE_XP         0.15f     // XP per point a need goes up (cut from 0.25 when the drain went up, to keep about 3 months to level 20)
 #define NEED_ASK        90.0f     // below this it starts asking (well under a day)
 #define NEED_SAD        76.0f     // below this it looks glum (a day or two)
 #define PLAY_XP_PER_DAY   30.0f   // the most XP a day from playing (care XP, from meters going up, is on top of this)
@@ -316,6 +321,9 @@ const uint16_t LEVEL_XP[] = { 0, 10, 35, 90, 200, 400, 480, 560, 650, 740, 840, 
 // What each level brings (shown on level-up and as "Next" on the status card). Levels past 8 arrive in later updates.
 const char* REWARD[21] = { "", "", "Flower hat + rug", "Party hat + lamp", "Crown + wall art", "Spinner hat + plant",
                            "Trophy shelf + flip", "A little buddy", "Sparkle colors", "", "", "", "", "", "", "", "", "", "", "", "" };
+// The same, short enough for the bottom line of the status card
+const char* REWARD_SHORT[21] = { "", "", "Flower + rug", "Party + lamp", "Crown + art", "Spinner + plant",
+                                 "Trophy + flip", "A buddy", "Sparkle colors", "", "", "", "", "", "", "", "", "", "", "", "" };
 #define LV_RUG 2
 #define LV_LAMP 3
 #define LV_ART 4
@@ -1813,7 +1821,7 @@ void addXp(float points) {
 void gainNeed(float& need, float amount) {
   float before = need;
   need = fminf(100.0f, need + amount);
-  addXp((need - before) * 0.25f);
+  addXp((need - before) * CARE_XP);
 }
 
 // XP for playing, whether or not a meter went up. Each kind of play pays a bonus the first time each day.
@@ -2454,7 +2462,7 @@ void hideTap(float x, float y, unsigned long now) {
 // Inside: petting, boops and snacks (tap the bowl). The ball and the game stay outside. Tap the door, or swipe
 // down, to go back out. At night it is asleep in bed and can be petted without waking it.
 #define ROOM_FLOOR 200           // where its feet are
-#define ROOM_BOWL_X 168
+#define ROOM_BOWL_X 184
 bool overHouse(float x, float y) {
   HomeSpot h = homeSpot();
   float top = h.ay + (h.topY - h.ay) * h.s - 4;
@@ -2468,6 +2476,8 @@ void enterHouse(unsigned long now) {
     if (!petAsleep()) pet.mode = P_HIDE;
   }
   roomX = roomTx = 105; roomDir = 1; roomNextAt = now + 1500; roomWantsBowl = false; roomEatUntil = 0;
+  static bool bowlHint = false;                          // the first time in after a start-up: point out the bowl
+  if (!bowlHint && !petAsleep()) { bowlHint = true; showLabelFor("Tap the bowl for a snack", 3000); }
   beep(523, 40); beep(659, 60);
 }
 void leaveHouse(unsigned long now) {
@@ -2602,8 +2612,10 @@ void drawRoom(unsigned long now) {
   fRR(126, 158, 46, 12, 3, lit({ 110, 140, 220 }, k));
   if (level >= LV_RUG) { fEll(104, 206, 46, 10, lit({ 196, 72, 88 }, k)); fEll(104, 206, 36, 7, lit({ 232, 186, 110 }, k)); }
   // The bowl (tap it for a snack)
-  fEll(ROOM_BOWL_X, ROOM_FLOOR + 3, 10, 4, lit({ 90, 140, 210 }, k));
-  fEll(ROOM_BOWL_X, ROOM_FLOOR + 1, 8, 2, lit({ 60, 100, 170 }, k));
+  fEll(ROOM_BOWL_X, ROOM_FLOOR + 7, 15, 3, lit({ 40, 40, 52 }, k));               // shadow
+  fRR(ROOM_BOWL_X - 13, ROOM_FLOOR - 2, 26, 9, 4, lit({ 214, 70, 70 }, k));        // a red bowl
+  fEll(ROOM_BOWL_X, ROOM_FLOOR - 2, 13, 3, lit({ 170, 44, 50 }, k));              // its rim
+  for (int i = 0; i < 8; i++) fCirc(ROOM_BOWL_X - 8 + i * 2.3f, ROOM_FLOOR - 4 - (i % 2), 1.6f, lit({ 176, 120, 64 }, k));   // kibble
   if (roomWantsBowl) drawCookie(ROOM_BOWL_X, ROOM_FLOOR - 1, 3);
   if (level >= LV_BUDDY) drawBuddySprite(70, 208, 1, asleep);
 
@@ -2763,6 +2775,7 @@ void menuTap(float x, float y, unsigned long now) {
 
 // ---------- Character screen: pick the creature, its colors, and its hat, with a live preview ----------
 int lookRowY(int row) { return 118 + row * 28; }
+int hatsUnlocked() { return level < HAT_COUNT ? level : HAT_COUNT; }    // "Holidays" plus one hat a level from 2 to 5
 
 void drawLook() {
   canvas.fillScreen(c565({ 30, 34, 60 }));            // plain backdrop so the colors read true
@@ -2783,9 +2796,11 @@ void drawLook() {
     bool locked = (row == 2 && level < 2);
     const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (locked ? "Hats: level 2" : HAT_LABEL[hatSel]));
     fRR(45, y - 12, 150, 24, 9, locked ? Col{ 150, 152, 170 } : Col{ 250, 246, 236 });
-    if (!locked) {
-      fTri(53, y, 62, y - 6, 62, y + 6, C_INK);        // arrows
-      fTri(187, y, 178, y - 6, 178, y + 6, C_INK);
+    if (!locked) {                                     // arrows; for hats they grey out at the first and the newest
+      Col grey = { 200, 198, 206 };
+      bool leftEnd = row == 2 && hatSel == 0, rightEnd = row == 2 && hatSel >= hatsUnlocked() - 1;
+      fTri(53, y, 62, y - 6, 62, y + 6, leftEnd ? grey : C_INK);
+      fTri(187, y, 178, y - 6, 178, y + 6, rightEnd ? grey : C_INK);
     }
     canvas.setFont(&fonts::FreeSansBold9pt7b);
     textAt(label, 120, y, C_INK);
@@ -2808,8 +2823,9 @@ void lookTap(float x, float y, unsigned long now) {
       petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);
     }
     else if (level >= 2) {
-      int unlocked = level < HAT_COUNT ? level : HAT_COUNT;              // level 2 = first hat
-      hatSel = (uint8_t)((hatSel + step + unlocked) % unlocked);
+      int next = (int)hatSel + step;                                     // stops at the ends (no wrapping round)
+      if (next < 0 || next >= hatsUnlocked()) return;
+      hatSel = (uint8_t)next;
       prefs.putUChar("hat", hatSel);
     } else showLabel("Hats at level 2");
   }
@@ -2861,8 +2877,8 @@ void drawStatus() {
   line[0] = 0;
   if (level < LEVEL_N && (millis() / 4000) % 2 == 0) {                 // every other few seconds: what the next level brings
     int nl = level + 1;
-    if (REWARD[nl][0]) snprintf(line, sizeof(line), "Next at level %d: %s", nl, REWARD[nl]);
-    else snprintf(line, sizeof(line), "Next at level %d: a surprise", nl);
+    if (REWARD_SHORT[nl][0]) snprintf(line, sizeof(line), "Lv %d: %s", nl, REWARD_SHORT[nl]);
+    else snprintf(line, sizeof(line), "Lv %d: a surprise", nl);
   }
   else if (batPresent && !charging && runMin >= 1) snprintf(line, sizeof(line), "On battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
   else if (charging && runMin >= 5) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
@@ -3146,7 +3162,9 @@ void logLine(const char* event, const char* note) {
   }
   const char* power = !batPresent ? "usb only" : (charging ? "charging" : "battery");
   char line[200];
-  snprintf(line, sizeof(line), "%s,%lu,%s,%.2f,%d,%s,%d,%s,%u,%s\n", when, millis() / 60000UL, event, lastBatV, batPct,
+  char pct[8] = "";                                      // no percent while charging: the charger props the voltage up
+  if (!charging) snprintf(pct, sizeof(pct), "%d", batPct);
+  snprintf(line, sizeof(line), "%s,%lu,%s,%.2f,%s,%s,%d,%s,%u,%s\n", when, millis() / 60000UL, event, lastBatV, pct,
            power, (int)runMin, petAsleep() ? "asleep" : "awake", (unsigned)logTouches, note ? note : "");
   logTouches = 0;
   File f = FFat.open(LOG_FILE, FILE_APPEND);
@@ -3501,7 +3519,7 @@ void napStep() {
     }
   }
   if (!why && !napTouchWake && touchOK) { int x, y; if (touchPoll(x, y) != 0) why = "touch"; }
-  napSettle(now);                                        // needs keep draining, so a save or a power-off is up to date
+  if (now - napDrainedAt >= 60000UL) napSettle(now);    // needs keep draining (a minute at a time: tiny steps get lost to rounding)
   updateBattery(now);                                    // keeps counting time on the battery, and can switch off when empty
   logTick(now);
   if (why) {
@@ -3777,6 +3795,22 @@ void syncClock() {
   if (timeOK) wantTimeAway = true;
 }
 
+// The clock runs on the chip's own timer during naps, and that timer drifts (a minute or so over a 2-hour nap).
+// So once it is more than 2 hours since the last check, ask the internet clock again while WiFi is on.
+unsigned long lastClockSyncAt = 0;
+volatile long clockFixS = 0; volatile bool wantClockNote = false;
+void resyncClock() {
+  if (lastClockSyncAt && millis() - lastClockSyncAt < 2UL * 3600000UL) return;
+  time_t before = time(nullptr);
+  unsigned long t0 = millis();
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  while (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED && millis() - t0 < 3000) delay(50);
+  if (sntp_get_sync_status() != SNTP_SYNC_STATUS_COMPLETED) return;
+  lastClockSyncAt = millis();
+  clockFixS = (long)(time(nullptr) - before) - (long)((millis() - t0) / 1000);
+  if (clockFixS > 2 || clockFixS < -2) { wantClockNote = true; Serial.printf("Clock re-synced: it was off by %ld s.\n", -clockFixS); }
+}
+
 void wifiOff() {
   WiFi.disconnect(false);      // keep the saved network
   WiFi.mode(WIFI_OFF);
@@ -4030,7 +4064,8 @@ void httpsTest() {
 // Call while WiFi is connected. Returns true if the weather came through.
 bool refreshFromInternet() {
   if (wantHttpsTest) { wantHttpsTest = false; httpsTest(); }
-  if (!timeOK) syncClock();
+  if (!timeOK) { syncClock(); if (timeOK) lastClockSyncAt = millis(); }
+  else resyncClock();
   if (city.length()) { if (!haveLoc) geocodeCity(); }
   else if (!locatedThisBoot) locateByInternet();      // moves with the toy: new place, new scene and weather
   bool ok = fetchWeather();
@@ -4045,6 +4080,7 @@ bool refreshFromInternet() {
 // Things the internet task learned that change the world. Only ever called from the main loop.
 void applyNetResults() {
   if (wantTimeAway) { wantTimeAway = false; applyTimeAway(); }
+  if (wantClockNote) { wantClockNote = false; char n[32]; snprintf(n, sizeof(n), "off by %ld s", -clockFixS); logLine("clock fixed", n); }
   if (wantResolveScene) { wantResolveScene = false; resolveScene(); }
 }
 

@@ -111,16 +111,16 @@ static void t_boot_setup() {
   CHECK(level == 1 && needFood == 82, "starts at level 1 with the default needs");
 }
 
-// ---------- needs: about a week ----------
+// ---------- needs: about 4 days (v0.7.1; was a week) ----------
 static void t_needs_rate() {
   bootLive(12);
   fullNeeds();
   careHours(24);
-  CHECK(fabsf(needFood - 86) < 0.3f, "Food loses 14 a day");
-  CHECK(fabsf(needFun - 85) < 0.3f && fabsf(needLove - 85) < 0.3f, "Fun and Love lose 15 a day");
+  CHECK(fabsf(needFood - 75) < 0.4f, "Food loses 25 a day (v0.7.1)");
+  CHECK(fabsf(needFun - 75) < 0.4f && fabsf(needLove - 75) < 0.4f, "Fun and Love lose 25 a day");
   CHECK(needFun < NEED_ASK, "asks within a day (thresholds kept at 90 / 76)");
-  careHours(24 * 6);
-  CHECK(needFood < 3 && needFood >= 0 && needFun == 0 && needLove == 0, "about a week from full to empty, never below zero");
+  careHours(24 * 3);
+  CHECK(needFood < 1 && needFood >= 0 && needFun == 0 && needLove == 0, "about 4 days from full to empty, never below zero");
   CHECK(mood == M_SAD, "empty = sad, and still alive");
   fullNeeds(); saveCare(); gapNext = 2 * 86400;
 }
@@ -128,7 +128,7 @@ static void t_needs_away() {
   bootLive(12);                                        // (bootLive moves the clock to noon; the 2-day gap is already in it)
   run(1000);
   CHECK(said("Away for 2"), "time switched off is counted once the clock is set");
-  CHECK(fabsf(needFood - 72) < 1.5f && fabsf(needFun - 70) < 1.5f, "two days away at the new pace: Food 72, Fun 70");
+  CHECK(fabsf(needFood - 50) < 1.5f && fabsf(needFun - 50) < 1.5f, "two days away at the new pace: Food 50, Fun 50");
 }
 
 // ---------- XP ----------
@@ -180,7 +180,7 @@ static void t_xp_play() {
   before = xpF; fullNeeds(); key('t'); key('b');
   CHECK(nearly(xpF, before), "past the allowance, petting and boops earn nothing more");
   needLove = 60; before = xpF; key('t');
-  CHECK(fabsf(xpF - before - 0.75f) < 0.01f, "care XP (a meter going up) still counts on top");
+  CHECK(fabsf(xpF - before - 3 * CARE_XP) < 0.01f, "care XP (a meter going up) still counts on top");
   saveCare();
 }
 static void t_xp_sameday() {                        // restart later the same day: the allowance is remembered
@@ -917,6 +917,7 @@ static void t_nap_day() {
   run(60UL * 60000UL);
   CHECK(napping && sim::frames == f0, "an hour later: still napping, no pictures drawn");
   CHECK(sim::sleptMs > 59UL * 60000UL, "the processor slept nearly all of it");
+  printf("    (food drained %.3f in the hour)\n", food0 - needFood);
   CHECK(fabsf((food0 - needFood) - FOOD_PER_DAY / 24.0f) < 0.05f, "needs drained for the hour napped");
   CHECK(pet.x == x0, "the world stood still");
   CHECK(logHas("sample") && logHas(",napping"), "10-minute log lines keep coming, marked napping");
@@ -1235,6 +1236,56 @@ static void t_pictures_v07() {
   hideState = 0;
   setHour(23.5f); awakeUntil = 0; run(90000); houseTapAt(); run(1000); labelUntil = 0; dumpFrame("room_night");
 }
+
+// ---------- v0.7.1 ----------
+static void t_v071() {
+  bootLive(12); run(2000);
+  // hats stop at the ends
+  addXp(95 - xpF); CHECK(level == 4, "level 4");
+  ui = UI_LOOK; uiUntil = millis() + 60000; hatSel = HAT_CROWN;
+  lookTap(183, lookRowY(2), millis());
+  CHECK(hatSel == HAT_CROWN, "on the newest hat the right arrow does nothing");
+  lookTap(57, lookRowY(2), millis()); CHECK(hatSel == HAT_PARTY, "left goes back");
+  hatSel = HAT_NONE; lookTap(57, lookRowY(2), millis());
+  CHECK(hatSel == HAT_NONE, "on Holidays the left arrow does nothing");
+  run(100);
+  ui = UI_WORLD;
+  // the next-level line fits
+  canvas.setFont(&fonts::Font0);
+  for (int lv = 1; lv < 20; lv++) {
+    char line[48]; int nl = lv + 1;
+    if (REWARD_SHORT[nl][0]) snprintf(line, sizeof(line), "Lv %d: %s", nl, REWARD_SHORT[nl]); else snprintf(line, sizeof(line), "Lv %d: a surprise", nl);
+    CHECK(strlen(line) <= 21, "the next-level line is short enough for the card");
+  }
+  // drain: yellow in about 10 hours, empty in about 4 days
+  fullNeeds();                                        // (left alone it naps, which drains at the same rate and runs fast here)
+  float f0 = needFood;
+  needFood = needFun = needLove = 100;
+  run(10UL * 3600000UL + 30UL * 60000UL);
+  CHECK(needFun < NEED_ASK && needFun > NEED_ASK - 3, "about 10 hours to drop under 90");
+  (void)f0;
+  // care XP cut: a full refill from 0 is worth 15 XP, not 25
+  float x0 = xpF; needLove = 0; gainNeed(needLove, 100);
+  CHECK(fabsf(xpF - x0 - 15) < 0.6f || level > 4, "care XP 0.15 a point");
+}
+static void t_v071_log() {
+  sim::usbPower = true; sim::batV = 4.15f; simUsbHost = true;
+  bootLive(12); run(11UL * 60000UL);
+  // the log has no percent while charging
+  CHECK(logText().find(",charging,") != std::string::npos, "charging lines in the log");
+  bool pctWhileCharging = false;
+  std::string L = logText(); size_t p = 0;
+  while ((p = L.find(",charging,", p)) != std::string::npos) { size_t c = L.rfind(',', p - 1); if (c != std::string::npos && p - c > 1) pctWhileCharging = true; p++; }
+  CHECK(!pctWhileCharging, "no percent in the log while charging");
+}
+static void t_clock_resync() {
+  bootLive(12); run(5000);
+  sim::clockDriftS = 90;                              // the sleep timer ran fast during a long nap
+  run(2UL * 3600000UL + 25UL * 60000UL);
+  sim::accelX = 0.3f; run(600); run(40000);           // picked up: the weather visit after waking re-syncs it
+  CHECK(sim::clockDriftS == 0, "re-synced with the internet clock within the next WiFi visit after 2 hours");
+  CHECK(said("Clock re-synced: it was off by") && logText().find("clock fixed") != std::string::npos, "and it is noted in the log");
+}
 static void t_soak() {
   const char* seedEnv = getenv("SOAK_SEED"); srand(seedEnv ? atoi(seedEnv) : 12345);
   const char* minEnv = getenv("SOAK_MIN"); int minutes = minEnv ? atoi(minEnv) : 40;
@@ -1324,7 +1375,7 @@ struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
-  { "needs: a week from full to empty", { t_needs_rate, t_needs_away } },
+  { "needs: about 4 days from full to empty", { t_needs_rate, t_needs_away } },
   { "XP: levels", { t_xp_levels } },
   { "XP: play, bonuses, daily allowance", { t_xp_play, t_xp_sameday, t_xp_nextday } },
   { "XP: demo mode (no clock)", { t_xp_noclock } },
@@ -1385,6 +1436,9 @@ static std::vector<Test> tests = {
   { "v0.7: secret trick", { t_secret } },
   { "v0.7: birthday from setup", { t_birthday_setup } },
   { "v0.7: birthday and gotcha day", { t_birthday_day } },
+  { "v0.7.1: hats, card line, drain, log", { t_v071 } },
+  { "v0.7.1: clock re-sync", { t_clock_resync } },
+  { "v0.7.1: log while charging", { t_v071_log } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },

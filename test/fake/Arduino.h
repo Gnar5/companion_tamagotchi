@@ -39,7 +39,8 @@ struct SimHalt { std::string why; };          // thrown when the board would los
 namespace sim {
   inline unsigned long ms = 0;                // milliseconds since "power on"
   inline long long epochAtBoot = 1796500000;  // wall-clock time when this boot started (UTC seconds)
-  inline bool clockSet = false, ntpWorks = true;
+  inline bool clockSet = false, ntpWorks = true, sntpOk = false;
+  inline long clockDriftS = 0;                // how far the clock has drifted (naps), until the internet clock fixes it
   inline std::string dir = "/tmp/simstate";   // where things that survive a restart are kept
   // power
   inline float batV = 0;                      // battery pin voltage; 0 = no battery
@@ -83,7 +84,7 @@ namespace sim {
 }
 inline bool simUsbHost = false;
 
-inline long long sim_time_now() { return sim::clockSet ? sim::epochAtBoot + (long long)(sim::ms / 1000) : (long long)(sim::ms / 1000); }
+inline long long sim_time_now() { return sim::clockSet ? sim::epochAtBoot + (long long)(sim::ms / 1000) + sim::clockDriftS : (long long)(sim::ms / 1000); }
 #define time(x) ((time_t)sim_time_now())
 
 inline unsigned long millis() { return sim::ms; }
@@ -94,7 +95,7 @@ inline long random(long a, long b) { return b <= a ? a : a + rand() % (b - a); }
 inline void randomSeed(unsigned long) {}
 inline uint32_t esp_random() { return (uint32_t)rand(); }
 inline void* ps_malloc(size_t n) { return malloc(n); }
-inline void configTime(long, int, const char*, const char*) { if (sim::ntpWorks && sim::wifiConnected) sim::clockSet = true; }
+inline void configTime(long, int, const char*, const char*) { sim::sntpOk = sim::ntpWorks && sim::wifiConnected; if (sim::sntpOk) { sim::clockSet = true; sim::clockDriftS = 0; } }
 
 // ---------- String ----------
 class String {
