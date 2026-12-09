@@ -1,8 +1,8 @@
 {
-  "version": "0.7.0",
-  "bin": "firmware-0.7.0.bin",
-  "size": 1620448,
-  "md5": "969d3ab5a42ce8280e5d08cdf5f769b1",
+  "version": "0.7.1",
+  "bin": "firmware-0.7.1.bin",
+  "size": 1621440,
+  "md5": "eb07d8e628e78e27c3e7dd9fc01a89ba",
   "units": "774924",
-  "notes": "Tap my house to come in!"
+  "notes": "Hungrier now. Feed me!"
 }
