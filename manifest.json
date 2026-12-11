@@ -1,8 +1,8 @@
 {
-  "version": "0.7.1",
-  "bin": "firmware-0.7.1.bin",
-  "size": 1621440,
-  "md5": "eb07d8e628e78e27c3e7dd9fc01a89ba",
+  "version": "0.7.2",
+  "bin": "firmware-0.7.2.bin",
+  "size": 1621424,
+  "md5": "7798a675422f5ce6c25a9f8493d43a72",
   "units": "774924",
-  "notes": "Hungrier now. Feed me!"
+  "notes": "Bowl moved under the window."
 }
