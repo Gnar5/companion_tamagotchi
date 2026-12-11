@@ -1,0 +1,18 @@
+name = "companion-relay"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# The address the companions use. A custom domain keeps the firmware's address the same even if the relay moves
+# to another Cloudflare account later. The domain (crosscutanalytics.com) must be a zone in the account deploying it.
+routes = [{ pattern = "companion-relay.crosscutanalytics.com", custom_domain = true }]
+workers_dev = true
+
+# The companions in the group: their unit IDs (printed at start-up as "Unit ID ..."), comma-separated.
+[vars]
+GROUP = "774924"
+
+# The database (created Dec 12 in the account with the Arizona Painting workers; the tables are already made).
+[[d1_databases]]
+binding = "DB"
+database_name = "companion-relay"
+database_id = "a0a0d068-5dca-40c4-a29b-d6471fd7fc63"

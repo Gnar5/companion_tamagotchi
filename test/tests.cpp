@@ -8,6 +8,7 @@ extern "C" {                                        // the certificate bundle th
   extern const uint8_t _binary_x509_crt_bundle_start[4] = { 0, 0, 0, 0 };
   extern const uint8_t _binary_x509_crt_bundle_end[1] = { 0 };
 }
+#define RELAY_URL ""   // friends off unless a test turns them on (relayOn)
 #include SKETCH
 
 static int g_checks = 0, g_fails = 0;
@@ -1237,6 +1238,159 @@ static void t_pictures_v07() {
   setHour(23.5f); awakeUntil = 0; run(90000); houseTapAt(); run(1000); labelUntil = 0; dumpFrame("room_night");
 }
 
+// ---------- v0.8: friend waves ----------
+// A stand-in for the relay: same protocol as relay/src/index.js (form in, plain lines out)
+struct FakeRelay {
+  std::vector<std::string> roster = { "f BBBBBB 3 1 Sam", "f CCCCCC 2 0 " };
+  std::vector<std::string> waiting;                 // "w <from> <kind> <age>" lines for this unit
+  std::vector<std::string> received;                // "<to>:<kind>" items this unit sent
+  int status = 200; std::string why;
+  int answer(const std::string& body, std::string& reply) {
+    if (status != 200) { reply = "err " + why + "\n"; return status; }
+    size_t o = body.find("&out=");
+    if (o != std::string::npos) {
+      std::string out = body.substr(o + 5);
+      size_t amp = out.find('&'); if (amp != std::string::npos) out = out.substr(0, amp);
+      size_t at = 0;
+      while (at <= out.size()) { size_t c = out.find(',', at); if (c == std::string::npos) c = out.size(); if (c > at) received.push_back(out.substr(at, c - at)); at = c + 1; }
+    }
+    reply = "ok\n";
+    for (auto& l : roster) reply += l + "\n";
+    for (auto& w : waiting) reply += w + "\n";
+    waiting.clear();
+    return 200;
+  }
+};
+static FakeRelay g_relay;
+static void relayOn() {
+  relayUrl = "https://relay.test";
+  sim::relay = [](const std::string& url, const std::string& body, std::string& reply) {
+    if (url != "https://relay.test/sync") return 404;
+    return g_relay.answer(body, reply);
+  };
+}
+static int relayPostsSince(size_t from) { return (int)(sim::relayPosts.size() - from); }
+
+static void t_friends() {
+  relayOn();
+  bootLive(12); run(2000);
+  CHECK(sim::relayPosts.size() >= 1, "the first internet visit calls the relay");
+  const std::string& b0 = sim::relayPosts[0];
+  CHECK(b0.find(std::string("unit=") + unitId) == 0 && b0.find("&key=") != std::string::npos && strlen(friendKey) == 16, "it says who it is, with its own key");
+  CHECK(sim::checkedUrls.size() && std::count(sim::checkedUrls.begin(), sim::checkedUrls.end(), std::string("https://relay.test/sync")) >= 1, "the relay request checks the certificate");
+  CHECK(friendN == 2 && strcmp(friends[0].id, "BBBBBB") == 0 && strcmp(friends[0].name, "Sam") == 0 && friends[0].pet == 3 && friends[0].pal == 1, "the roster: Sam's kitten");
+  CHECK(strcmp(friends[1].id, "CCCCCC") == 0 && friends[1].name[0] == 0, "and a friend with no name");
+  char who[28];
+  friendLabel("BBBBBB", who, sizeof(who)); CHECK(strcmp(who, "Sam's kitten") == 0, "named: Sam's kitten");
+  friendLabel("CCCCCC", who, sizeof(who)); CHECK(strcmp(who, "An axolotl") == 0, "no name: An axolotl");
+  friendLabel("999999", who, sizeof(who)); CHECK(strcmp(who, "A friend") == 0, "not in the roster: A friend");
+
+  // The Friends screen
+  holdAt(120, 60, 1100); CHECK(ui == UI_MENU, "menu");
+  dumpFrame("menu_friends");
+  tap(162, 162); run(200);
+  CHECK(ui == UI_FRIENDS, "Menu > Friends opens the Friends screen");
+  dumpFrame("friends_screen");
+  CHECK(friendSel == 0, "the first friend is picked");
+  swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "swipe: next friend");
+  tap(185, 118); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
+  size_t p0 = sim::relayPosts.size();
+  tap(81, 155);
+  CHECK(outboxN == 1 && strcmp(outbox[0].who, "BBBBBB") == 0 && outbox[0].kind == 0, "Wave: queued for Sam");
+  run(4000);
+  CHECK(relayPostsSince(p0) == 1 && g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:0", "it goes out within seconds");
+  CHECK(outboxN == 0 && strcmp(friendNote, "Sent!") == 0, "Sent!");
+  CHECK(logText().find("waves out") != std::string::npos, "logged");
+  tap(167, 155); run(4000);
+  CHECK(g_relay.received.size() == 2 && g_relay.received[1] == "BBBBBB:1", "Love: a heart goes out");
+  tap(120, 203); run(100);
+  CHECK(ui == UI_WORLD, "OK closes it");
+
+  // Waves coming in, while awake: within 5 minutes
+  g_relay.waiting.push_back("w BBBBBB 0 30");
+  g_relay.waiting.push_back("w CCCCCC 1 10");
+  float love0 = needLove;
+  size_t w0 = sim::urls.size(); int wx0 = 0;
+  for (auto& u : sim::urls) if (u.find("open-meteo") != std::string::npos) wx0++;
+  bool sawSam = false, sawHeart = false;
+  for (int i = 0; i < 6 * 60 * 10 && !(sawSam && sawHeart); i++) {
+    if (i % 600 == 0) touchAt(30, 30), run(50), lift();              // someone around, so it stays awake
+    run(100);
+    { static bool shot = false; if (!shot && waveT > 0.55f) { shot = true; dumpFrame("wave_plane"); } }
+    { static bool shot2 = false; if (!shot2 && sawSam && strstr(labelBuf, "waved")) { shot2 = true; dumpFrame("wave_label"); } }
+    { static std::string last; if (last != labelBuf) { last = labelBuf; if (getenv("SHOWLABELS")) printf("      [%lu] %s\n", millis() / 1000, labelBuf); } }
+    if (strstr(labelBuf, "Sam's kitten waved hi!") && millis() < labelUntil) sawSam = true;
+    if (strstr(labelBuf, "An axolotl sent a heart!") && millis() < labelUntil) sawHeart = true;
+  }
+  CHECK(sawSam && sawHeart, "both waves show up, one after the other, within a few minutes");
+  if (!(sawSam && sawHeart)) printf("    inbox %d, waveT %.2f, hide %d, ui %d, posts %zu, label '%s', waiting %zu\n", inboxN, waveT, (int)hideState, (int)ui, sim::relayPosts.size(), labelBuf, g_relay.waiting.size());
+  CHECK(needLove > love0, "a wave is Love");
+  int wx1 = 0;
+  for (size_t i = w0; i < sim::urls.size(); i++) if (sim::urls[i].find("open-meteo") != std::string::npos) wx1++;
+  CHECK(wx1 <= 1, "the quick visits for waves do not fetch the weather");
+  (void)wx0;
+}
+static void t_friends_edges() {
+  relayOn();
+  bootLive(12); run(2000);
+  CHECK(friendN == 2, "roster");
+  // No WiFi: the wave waits and goes once WiFi is back
+  sim::wifiInRange = false;
+  ui = UI_FRIENDS; uiUntil = millis() + 60000;
+  tap(81, 155); run(25000);
+  CHECK(outboxN == 1 && strstr(friendNote, "No WiFi") != nullptr, "no WiFi: it waits, and says so");
+  sim::wifiInRange = true;
+  run(70000);
+  CHECK(outboxN == 0 && g_relay.received.size() == 1, "WiFi back: it goes out");
+  // The relay refuses: logged once, nothing lost
+  g_relay.status = 403; g_relay.why = "wrong key";
+  ui = UI_FRIENDS; uiUntil = millis() + 60000;
+  tap(81, 155); run(4000);
+  CHECK(outboxN == 1 && strstr(friendNote, "said no") != nullptr, "refused: kept, and it says so");
+  CHECK(logText().find("relay refused") != std::string::npos && logText().find("wrong key") != std::string::npos, "the refusal is in the log");
+  g_relay.status = 200;
+  run(70000);
+  CHECK(outboxN == 0, "and goes once the relay takes it");
+  ui = UI_WORLD;
+  // Asleep at night: no visits for waves, and waves wait for the morning
+  g_relay.waiting.push_back("w BBBBBB 0 5");
+  setHour(23.0f); awakeUntil = 0; run(120000);
+  CHECK(petAsleep(), "asleep");
+  size_t p0 = sim::relayPosts.size();
+  noNaps = true; run(15 * 60000);
+  CHECK(sim::relayPosts.size() - p0 <= 1, "asleep: no visits for waves (only the 20-minute weather visit)");
+  CHECK(waveT < 0, "and nothing flies in while it sleeps");
+}
+static std::string keyFile() { return sim::dir + "/testkey.txt"; }
+static void t_friends_key0() {
+  relayOn(); bootLive(12); run(1000);
+  std::ofstream(keyFile()) << friendKey;
+}
+static void t_friends_key() {
+  std::string was; std::ifstream(keyFile()) >> was;
+  relayOn(); bootLive(12); run(1000);
+  CHECK(was.size() == 16 && was == friendKey, "the relay key is kept across restarts");
+  noNaps = true;
+  key('G'); key('G'); run(6000);
+}
+static void t_friends_key2() {
+  sim::nvsLoad();
+  std::string was; std::ifstream(keyFile()) >> was;
+  CHECK(sim::nvs.count("fkey") && sim::nvs["fkey"] == was, "the gift-wrap reset keeps the relay key");
+  makeSetUp(); relayOn(); setHour(12); boot(); run(500);
+  CHECK(was == friendKey, "and the new owner's unit still uses it");
+}
+static void t_friends_off() {
+  bootLive(12); run(2000);
+  CHECK(sim::relayPosts.empty() && !friendsOn(), "no relay set: friends are off, no requests");
+  holdAt(120, 60, 1100); tap(162, 162); run(200);
+  CHECK(ui == UI_FRIENDS, "the Friends screen still opens");
+  dumpFrame("friends_soon");
+  tap(81, 155); CHECK(outboxN == 0, "and sends nothing");
+  run(30 * 60000);
+  CHECK(sim::relayPosts.empty(), "not even later");
+}
+
 // ---------- v0.7.1 ----------
 static void t_v071() {
   bootLive(12); run(2000);
@@ -1247,7 +1401,15 @@ static void t_v071() {
   CHECK(hatSel == HAT_CROWN, "on the newest hat the right arrow does nothing");
   lookTap(57, lookRowY(2), millis()); CHECK(hatSel == HAT_PARTY, "left goes back");
   hatSel = HAT_NONE; lookTap(57, lookRowY(2), millis());
-  CHECK(hatSel == HAT_NONE, "on Holidays the left arrow does nothing");
+  CHECK(noHat && hatNow() == HAT_NONE, "left of Holidays is No hat");
+  lookTap(57, lookRowY(2), millis());
+  CHECK(noHat, "on No hat the left arrow does nothing");
+  CHECK(hatNow() == HAT_NONE, "No hat: no Santa hat in December either");
+  lookTap(183, lookRowY(2), millis());
+  CHECK(!noHat && hatSel == HAT_NONE && hatNow() == HAT_SANTA, "right goes back to Holidays");
+  noHat = true; prefs.putBool("nohat", true);
+  CHECK(prefs.getBool("nohat", false), "No hat is saved");
+  noHat = false;
   run(100);
   ui = UI_WORLD;
   // the next-level line fits
@@ -1289,13 +1451,15 @@ static void t_clock_resync() {
 static void t_soak() {
   const char* seedEnv = getenv("SOAK_SEED"); srand(seedEnv ? atoi(seedEnv) : 12345);
   const char* minEnv = getenv("SOAK_MIN"); int minutes = minEnv ? atoi(minEnv) : 40;
+  bool friendsSoak = getenv("SOAK_FRIENDS") != nullptr;   // a relay that sends waves now and then, and sometimes refuses
+  if (friendsSoak) relayOn();
   bool demo = getenv("SOAK_DEMO") != nullptr;        // demo mode: 2-minute days and cycling weather, so it is in and out of its house constantly
   if (demo) { sim::usbPower = true; sim::batV = 0; boot(); sim::portalUser = true; }
   else { sim::usbPower = false; sim::batV = 3.95f; sim::portalUser = true; bootLive(12); }
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUN";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNF";
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -1324,6 +1488,13 @@ static void t_soak() {
     else if (a < 92) { sim::plainWorks = rand() % 4 != 0; sim::httpsWorks = rand() % 2; }
     else if (a < 93) { if (!demo) key('p'); }
     else if (a < 94) { needFood = rand() % 101; needFun = rand() % 101; needLove = rand() % 101; }
+    else if (friendsSoak && a < 97) {                                  // friends: waves in, the Friends screen, a moody relay
+      int f = rand() % 4;
+      if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
+      else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 167, 155); }
+      else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; }
+      else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
+    }
     else run(200 + rand() % 4000);
     run(rand() % 600);
     pokes++;
@@ -1332,6 +1503,7 @@ static void t_soak() {
     if (doorAnim < 0 || doorAnim > 1) bad |= 4;
     if (petInside && !gameOn && pet.mode != P_SLEEP && pet.mode != P_HIDE) bad |= 8;
     if (xpF < xpPrev - 0.001f) bad |= 16;
+    if (friendN < 0 || friendN > MAX_FRIENDS || inboxN < 0 || inboxN > MAX_INBOX || outboxN < 0 || outboxN > MAX_OUTBOX || (friendN && friendSel >= friendN)) bad |= 128;
     if (playXpToday > 30.001f) bad |= 32;
     if (!(xpF == xpF) || !(pet.x == pet.x) || !(vbat == vbat)) bad |= 64;
     xpPrev = xpF;
@@ -1351,6 +1523,7 @@ static void t_soak() {
   CHECK(!(bad & 16), "XP never went down");
   CHECK(!(bad & 32), "play XP never passed the daily allowance");
   CHECK(!(bad & 64), "no broken numbers");
+  CHECK(!(bad & 128), "friends, inbox and outbox stayed in range");
 }
 
 // ---------- pictures to look at (not checks) ----------
@@ -1439,6 +1612,10 @@ static std::vector<Test> tests = {
   { "v0.7.1: hats, card line, drain, log", { t_v071 } },
   { "v0.7.1: clock re-sync", { t_clock_resync } },
   { "v0.7.1: log while charging", { t_v071_log } },
+  { "v0.8: friend waves", { t_friends } },
+  { "v0.8: friend waves, no WiFi, refused, night", { t_friends_edges } },
+  { "v0.8: friend key and gift wrap", { t_friends_key0, t_friends_key, t_friends_key2 } },
+  { "v0.8: friends off", { t_friends_off } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },

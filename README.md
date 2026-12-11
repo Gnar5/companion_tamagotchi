@@ -44,10 +44,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.7.0 | Tap the house to go inside: a room for each scene with a window showing the real weather, and furniture that arrives with levels. At night it is asleep in bed and can be petted without waking it. Levels now run to 20, with rewards so far through level 8: hats, furniture, a flip trick, a little buddy that follows it around, and Sparkle colors. Sunglasses on sunny days. Hide and seek. A secret tap-tap-hold trick. Birthdays: the owner's, from the setup page, and the creature's yearly gotcha day. |
 | v0.7.1 | Needs run down faster (yellow in about 10 hours, empty in about 4 days), with XP adjusted to keep about 3 months to level 20. Hat arrows stop at the ends. A real-looking food bowl. The clock re-syncs after long naps. |
 | v0.7.2 | The room bowl moved under the window, where it is easier to tap; the plant moved by the door. |
+| v0.8.0 | Friend waves: Menu > Friends, pick a friend, Wave or Love; waves arrive as a paper plane, through a small relay ([`relay/`](relay/)). Uses `companion-relay.crosscutanalytics.com` (works once the relay is deployed). A "No hat" choice on the Character screen. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.7.2)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.8.0)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house and hide and seek are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
@@ -58,7 +59,7 @@ Planned, not built yet:
 
 - **Level rewards 9 to 20.** A yard toy, string lights, more hats, a bookshelf, a magic trick, a garden, a fish tank, a telescope, a golden crown. They arrive over the air as owners level up.
 - **A printed case.** A keychain-style shell with room for the battery.
-- **Friend waves.** Two companions in different houses saying hello to each other.
+- **Friend waves, live.** Built in v0.8.0; they start working once the relay is deployed. Later: waving back with one tap, and new kinds of wave as level rewards.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
 ## What it does
@@ -71,6 +72,7 @@ Planned, not built yet:
 - A one-tap hop game, and hide and seek (tap where it peeks out)
 - A room inside its house, with furniture that comes with levels and a bowl for snacks
 - Sunglasses on sunny days; a little buddy that follows it around from level 7
+- Friend waves between companions in different homes: pick a friend, send a wave or a heart; theirs fly in as a paper plane
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
@@ -131,7 +133,7 @@ The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` an
 | Swipe left or right | Throws a ball |
 | Swipe up | Status card: Food, Fun, Love, level, battery |
 | Swipe down | Closes a card, or shows the time |
-| Hold 1 second | Menu: Snack, Play / Character, Sound, Setup |
+| Hold 1 second | Menu: Snack, Play, Friends / Character, Sound, Setup. A tap beside the buttons closes it. |
 | Shake the toy | It gets dizzy |
 | Pick it up or move it | Wakes it from a nap |
 | PWR button, tap | It does a trick (in the hop game: jump) |
@@ -153,13 +155,14 @@ z swap the picture style (whole world stretched / exact 2x with the edges croppe
 T test the secure (HTTPS) connection
 M battery log every minute for the next 3 hours
 N no naps until the next restart (a nap drops the Serial Monitor; wake it before typing)
+F friends: the relay, the roster, waves waiting; and check the relay now
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
 
 ## Things to tune
 
-The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, how fast the needs drain, and how long before a nap and how much movement wakes it. The XP for each level and what each level brings are in `LEVEL_XP` and `REWARD`. If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
+The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, how fast the needs drain, and how long before a nap and how much movement wakes it. The XP for each level and what each level brings are in `LEVEL_XP` and `REWARD`. Friend waves need `RELAY_URL` (the relay's address; empty = friends off); `FRIEND_CHECK_MIN` is how often it checks for waves while awake. If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
 
 ## Notes
 

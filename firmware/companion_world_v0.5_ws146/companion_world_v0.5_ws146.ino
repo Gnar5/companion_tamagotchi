@@ -1,5 +1,10 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.2)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.0)
+// (v0.8.0: friend waves. Menu > Friends: pick a friend from the group, then Wave or Love. Waves come in every
+//          few minutes while it is awake, through a small relay (RELAY_URL; relay/ in the repository), and fly
+//          in as a paper plane. Also: a "No hat" choice (see below). Key F: friends.)
+// (v0.7.3: a "No hat" choice at the left end of the hat row on the Character screen: no hat at all, not even
+//  holiday or birthday hats. The hat row is open from level 1, with No hat and Holidays.)
 // (v0.7.2: the room bowl moved under the window, well inside the round screen and easier to tap; the plant took
 //  its old spot by the door, and the creature no longer wanders on top of the bowl.)
 // (v0.7.1: needs drain about 25 a day (yellow in about 10 hours, empty in about 4 days), with care XP cut to
@@ -63,8 +68,8 @@
 //   Swipe left or right .... throw a ball for it to chase
 //   Swipe up ............... status card (Food, Fun, Love, level, battery)
 //   Swipe down ............. close a card, or show the time
-//   Hold for 1 second ...... menu, two pages: Snack, Play / Character, Sound, Setup (swipe or tap More)
-//   Menu > Character ....... pick the creature, a color combo, and a hat, with a live preview
+//   Hold for 1 second ...... menu, two pages: Snack, Play, Friends / Character, Sound, Setup (swipe or tap More)
+//   Menu > Character ....... pick the creature, a color combo, and a hat (or No hat), with a live preview
 //   Shake the toy .......... it gets dizzy
 // PWR button: tap = it does a trick (in the hop game: jump). Hold 2 s = save and power off (on battery).
 // BOOT button (a pinhole once it is in its case): tap = time (demo: next weather), hold 6 s = setup screen.
@@ -109,6 +114,7 @@
 //   z swap the picture style (whole world stretched / exact 2x with the edges cropped)
 //   T test the secure (HTTPS) connection
 //   N no naps until the next restart (for working at the bench: a nap drops the Serial Monitor)
+//   F friends: the relay, the roster, waves waiting; and check the relay now
 //   U check for an over-the-air update now, and install it straight away if there is one
 //   G reset for gift wrapping (type it twice): forgets the WiFi, name, city, progress and battery log,
 //     keeps the creature and its colors, then switches off. The next start is the Setup screen.
@@ -138,7 +144,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.7.2"
+#define FW_VERSION      "0.8.0"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -146,6 +152,12 @@
 #define OTA_CHECK_HOURS 24        // how often it asks whether there is a newer version
 #define OTA_IDLE_MIN    5         // awake: install only after this many minutes untouched (asleep: one minute)
 #define OTA_MIN_BATTERY 40        // on the battery: install only at or above this percent
+
+// Friend waves go through a small relay (a Cloudflare Worker; see relay/ in the repository). "" = friends off.
+#ifndef RELAY_URL
+#define RELAY_URL       "https://companion-relay.crosscutanalytics.com"
+#endif
+#define FRIEND_CHECK_MIN 5        // while awake, it checks for waves this often (WiFi on for a few seconds)
 
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
@@ -219,7 +231,7 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE };
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS };
 struct Btn { int x, y, w, h; };
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
 struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
@@ -461,6 +473,7 @@ float needFood = 82, needFun = 82, needLove = 82;
 float xpF = 0;                     // experience points (fractional so small acts add up)
 int level = 1;
 uint8_t hatSel = HAT_NONE;
+bool noHat = false;                // the owner picked "No hat": nothing on its head, holidays and birthdays included
 int hatPreview = 0;                // serial key H: try on the holiday hats
 uint16_t bestScore = 0;
 float playXpToday = 0;             // XP earned from playing today (there is a daily allowance)
@@ -497,6 +510,38 @@ bool birthdayToday();
 bool gotchaToday(int* years);
 bool overHouse(float x, float y);
 void enterHouse(unsigned long now);
+
+// ---------- State: friend waves (through the relay) ----------
+const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
+struct Friend { char id[8]; uint8_t pet, pal; char name[17]; };
+struct WaveMsg { char who[8]; uint8_t kind; };    // kind 0 = wave, 1 = heart
+#define MAX_FRIENDS 12
+#define MAX_INBOX   6
+#define MAX_OUTBOX  5
+Friend friends[MAX_FRIENDS];       // the rest of the group, as the relay last told it
+int friendN = 0, friendSel = 0;
+WaveMsg inbox[MAX_INBOX];          // waves that came in and have not been shown yet
+int inboxN = 0;
+WaveMsg outbox[MAX_OUTBOX];        // waves waiting to go out (the main loop leaves these alone while a request runs)
+int outboxN = 0;
+char friendKey[24] = "";           // this unit's own secret for the relay, made up once and kept
+unsigned long friendNextAt = 0, friendNoteUntil = 0, nextWaveShowAt = 0;
+char friendNote[32] = "";
+bool relayRefusedLogged = false;
+// Handed over by the internet task; read by the main loop in applyNetResults
+Friend netFriends[MAX_FRIENDS];
+WaveMsg netInbox[MAX_INBOX];
+volatile int netFriendN = -1, netInboxN = 0, netOutSent = 0, relayStatus = 0;
+volatile bool wantFriendResults = false, netFriendsOnly = false;
+char relayWhy[40] = "";
+float waveT = -1;                  // 0..1 while a wave flies in, -1 = none
+WaveMsg waveNow;
+bool friendsOn();
+void friendsTap(float x, float y, unsigned long now);
+void drawFriends(unsigned long now);
+void waveTick(float dt, unsigned long now);
+void drawWavePlane();
+void friendResults(unsigned long now);
 
 // ---------- State: reactions and toys ----------
 Fx fx[28];
@@ -1084,7 +1129,7 @@ void showLabelFor(const char* text, unsigned long ms) {
 void showLabel(const char* text) { showLabelFor(text, 2200); }
 
 void drawLabel(unsigned long now) {
-  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK) return;       // the Character screen has no room for it
+  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK || ui == UI_FRIENDS) return;       // the Character screen has no room for it
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
@@ -1137,6 +1182,7 @@ void updateFx(float dt) {
 // ---------- Hats and thought bubbles ----------
 int hatNow() {
   if (hatPreview) return hatPreview;
+  if (noHat) return HAT_NONE;                                               // the owner said no hat
   if (birthdayToday() || gotchaToday(nullptr)) return HAT_PARTY;            // party hat all day on a birthday
   if (hatSel != HAT_NONE) return hatSel;
   return holidayHat(nullptr);                // nothing picked: wear the holiday hat when there is one
@@ -2722,7 +2768,7 @@ void textAt(const char* s, int x, int y, Col c) {
 // Page 2: Character, Sound, Back, Setup.
 void menuLabel(int slot, char* out, size_t n) {
   if (menuPage == 0) {
-    const char* names[4] = { "Snack", "Play", "More", "Close" };
+    const char* names[4] = { "Snack", "Play", "More", "Friends" };
     snprintf(out, n, "%s", names[slot]);
   } else if (slot == 0) snprintf(out, n, "Character");
   else if (slot == 1) snprintf(out, n, "Sound: %s", soundOn ? "on" : "off");
@@ -2734,7 +2780,7 @@ void drawMenu() {
   char label[24];
   for (int i = 0; i < 4; i++) {
     const Btn& b = MENU_BTN[i];
-    bool quiet = (menuPage == 0 && i == 3) || (menuPage == 1 && i == 2);   // Close and Back are the gray ones
+    bool quiet = menuPage == 1 && i == 2;                                  // Back is the gray one
     fRR(b.x, b.y, b.w, b.h, 12, quiet ? Col{ 96, 100, 122 } : Col{ 250, 246, 236 });
     menuLabel(i, label, sizeof(label));
     canvas.setFont(&fonts::FreeSansBold12pt7b);
@@ -2751,7 +2797,7 @@ void menuTap(float x, float y, unsigned long now) {
     if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) hit = i;
   }
   uiUntil = now + 12000;
-  if (hit < 0) return;
+  if (hit < 0) { ui = UI_WORLD; return; }                              // a tap beside the buttons closes the menu
   if (menuPage == 0) {
     switch (hit) {
       case 0:
@@ -2761,7 +2807,10 @@ void menuTap(float x, float y, unsigned long now) {
         break;
       case 1: startGame(now); break;
       case 2: menuPage = 1; break;
-      default: ui = UI_WORLD; break;
+      default:                                                         // Friends
+        ui = UI_FRIENDS; uiUntil = now + 60000;
+        if (friendsOn() && now - friendNextAt > 60000UL) friendNextAt = now;   // fetch the latest roster
+        break;
     }
   } else {
     switch (hit) {
@@ -2780,6 +2829,9 @@ void menuTap(float x, float y, unsigned long now) {
 // ---------- Character screen: pick the creature, its colors, and its hat, with a live preview ----------
 int lookRowY(int row) { return 118 + row * 28; }
 int hatsUnlocked() { return level < HAT_COUNT ? level : HAT_COUNT; }    // "Holidays" plus one hat a level from 2 to 5
+// The hat row, left to right: No hat, Holidays, then the hats unlocked so far
+int hatPos() { return noHat ? 0 : hatSel + 1; }
+int hatPosMax() { return hatsUnlocked(); }
 
 void drawLook() {
   canvas.fillScreen(c565({ 30, 34, 60 }));            // plain backdrop so the colors read true
@@ -2797,12 +2849,12 @@ void drawLook() {
 
   for (int row = 0; row < 3; row++) {
     int y = lookRowY(row);
-    bool locked = (row == 2 && level < 2);
-    const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (locked ? "Hats: level 2" : HAT_LABEL[hatSel]));
+    bool locked = false;
+    const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (noHat ? "No hat" : HAT_LABEL[hatSel]));
     fRR(45, y - 12, 150, 24, 9, locked ? Col{ 150, 152, 170 } : Col{ 250, 246, 236 });
     if (!locked) {                                     // arrows; for hats they grey out at the first and the newest
       Col grey = { 200, 198, 206 };
-      bool leftEnd = row == 2 && hatSel == 0, rightEnd = row == 2 && hatSel >= hatsUnlocked() - 1;
+      bool leftEnd = row == 2 && hatPos() == 0, rightEnd = row == 2 && hatPos() >= hatPosMax();
       fTri(53, y, 62, y - 6, 62, y + 6, leftEnd ? grey : C_INK);
       fTri(187, y, 178, y - 6, 178, y + 6, rightEnd ? grey : C_INK);
     }
@@ -2826,12 +2878,173 @@ void lookTap(float x, float y, unsigned long now) {
       int pals = level >= LV_SPARKLE ? PAL_COUNT : PAL_FREE;                // Sparkle at level 8
       petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);
     }
-    else if (level >= 2) {
-      int next = (int)hatSel + step;                                     // stops at the ends (no wrapping round)
-      if (next < 0 || next >= hatsUnlocked()) return;
-      hatSel = (uint8_t)next;
+    else {
+      int next = hatPos() + step;                                        // stops at the ends (no wrapping round)
+      if (next < 0 || next > hatPosMax()) return;
+      noHat = next == 0;
+      if (!noHat) hatSel = (uint8_t)(next - 1);
+      prefs.putBool("nohat", noHat);
       prefs.putUChar("hat", hatSel);
-    } else showLabel("Hats at level 2");
+    }
+  }
+}
+
+// ---------- Friend waves: the Friends screen, and waves arriving ----------
+void logLine(const char* event, const char* note);   // with the battery log, further down
+// Menu > Friends: pick a friend from the group (arrows or swipe), then Wave or Heart. It goes out within
+// seconds if WiFi is there. Waves coming in are collected every few minutes while it is awake and shown one at a
+// time: a paper plane flies in, it hops, and the label says who it is from. Nothing free-form is ever sent:
+// only the kind of wave, the owner's name from the setup page and the creature.
+bool friendsOn() { return relayUrl[0] && everSetUp && haveWifi; }
+
+void friendLabel(const char* id, char* out, size_t n) {
+  for (int i = 0; i < friendN; i++) {
+    if (strcmp(friends[i].id, id) != 0) continue;
+    const char* kind = PET_NAME[friends[i].pet % PK_COUNT];
+    if (friends[i].name[0]) snprintf(out, n, "%s's %s", friends[i].name, kind);
+    else snprintf(out, n, "%s %s", kind[0] == 'a' ? "An" : "A", kind);
+    return;
+  }
+  snprintf(out, n, "A friend");
+}
+
+void friendNoteSet(const char* text, unsigned long ms) {
+  strlcpy(friendNote, text, sizeof(friendNote));
+  friendNoteUntil = millis() + ms;
+}
+
+void queueWave(int kind, unsigned long now) {
+  if (!friendN) return;
+  if (netJob == 1 || outboxN >= MAX_OUTBOX) { friendNoteSet("One moment...", 2000); return; }
+  strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
+  outbox[outboxN].kind = (uint8_t)kind;
+  outboxN++;
+  friendNextAt = now;                                    // go now
+  friendNoteSet("Sending...", 20000);
+  sfxPoint();
+  playXp(PLAY_OTHER, 0.5f);
+}
+
+// The answer from the relay, handed over by the internet task
+void friendResults(unsigned long now) {
+  int sent = netOutSent;
+  netOutSent = 0;
+  if (netFriendN >= 0) {
+    char keep[8] = "";
+    if (friendN) strlcpy(keep, friends[friendSel].id, sizeof(keep));
+    friendN = netFriendN;
+    memcpy(friends, netFriends, sizeof(Friend) * friendN);
+    friendSel = 0;
+    for (int i = 0; i < friendN; i++) if (strcmp(friends[i].id, keep) == 0) friendSel = i;
+    int got = 0;
+    for (int i = 0; i < netInboxN; i++) if (inboxN < MAX_INBOX) { inbox[inboxN++] = netInbox[i]; got++; }
+    netInboxN = 0;
+    if (got) { char n[16]; snprintf(n, sizeof(n), "%d", got); logLine("waves in", n); }
+    if (sent > 0) {
+      for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
+      outboxN -= sent;
+      char n[16]; snprintf(n, sizeof(n), "%d", sent); logLine("waves out", n);
+      friendNoteSet("Sent!", 2500);
+    }
+    relayRefusedLogged = false;
+  } else {
+    if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet; trying again", 4000);
+    if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
+  }
+  friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+}
+
+// A wave that came in: wait for a good moment, fly it in, then say who it is from
+void waveArrive(unsigned long now) {
+  char who[28], msg[48];
+  friendLabel(waveNow.who, who, sizeof(who));
+  if (waveNow.kind == 1) {
+    snprintf(msg, sizeof(msg), "%s sent a heart!", who);
+    for (int i = 0; i < 6; i++) spawnFx(FX_HEART, pet.x + random(-12, 13), petTopY(), random(-12, 13), -34, 1.2f, { 236, 64, 100 });
+  } else {
+    snprintf(msg, sizeof(msg), "%s waved hi!", who);
+    burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 });
+  }
+  gainNeed(needLove, 3.0f);                              // first, so a level-up label cannot hide who it is from
+  playXp(PLAY_OTHER, 1.0f);
+  showLabelFor(msg, 4000);
+  startHop(12);
+  sfxCatch();
+  (void)now;
+}
+void waveTick(float dt, unsigned long now) {
+  if (waveT >= 0) {
+    waveT += dt / 1.6f;
+    if (waveT >= 1) { waveT = -1; waveArrive(now); }
+    return;
+  }
+  if (!inboxN || now < nextWaveShowAt || ui != UI_WORLD || gameOn || hideState || petInside || petAsleep() || hopT >= 0) return;
+  waveNow = inbox[0];
+  for (int i = 1; i < inboxN; i++) inbox[i - 1] = inbox[i];
+  inboxN--;
+  waveT = 0;
+  nextWaveShowAt = now + 7000;
+}
+void drawWavePlane() {
+  if (waveT < 0 || ui != UI_WORLD) return;
+  float x = lerpf(-12, pet.x - 10, waveT), y = lerpf(36, petTopY() - 6, waveT) - 26 * sinf(waveT * PI);
+  Col paper = { 250, 250, 252 }, fold = { 196, 204, 222 };
+  fTri(x - 13, y - 5, x + 13, y, x - 13, y + 6, paper);              // a paper plane, nose first
+  fTri(x - 13, y + 2, x + 13, y, x - 5, y + 10, fold);
+  if (waveNow.kind == 1) drawHeart(x - 20, y + 2, 3.2f, { 236, 64, 100 });
+  for (int i = 1; i <= 4; i++) fRect(x - 16 - i * 6, y + 2 + sinf(waveT * 9 + i) * 2, 2, 2, blend(skyAt(y), C_WHITE, 0.6f));
+}
+
+void drawFriends(unsigned long now) {
+  canvas.fillScreen(c565({ 30, 34, 60 }));
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  if (!relayUrl[0] || !friendN) {
+    textAt("Friends", 120, 70, { 255, 194, 77 });
+    canvas.setFont(&fonts::Font2);
+    if (!relayUrl[0]) textAt("Coming soon!", 120, 110, C_WHITE);
+    else if (!haveWifi) { textAt("Friends need WiFi.", 120, 104, C_WHITE); textAt("Set it up first.", 120, 124, C_WHITE); }
+    else { textAt("No friends here yet.", 120, 104, C_WHITE); textAt("They show up once", 120, 124, C_WHITE); textAt("they are online.", 120, 142, C_WHITE); }
+  } else {
+    const Friend& f = friends[friendSel % friendN];
+    fEll(120, 99, 48, 7, { 48, 54, 92 });                             // their creature, on a little stage
+    float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
+    dayAmt = 1; weather = W_CLEAR; petKind = f.pet % PK_COUNT; petPal = f.pal % PAL_COUNT;
+    Pose P;
+    P.cx = 120; P.gy = 98; P.d = -1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = sinf(nowS * 2) * 1.2f; P.f1 = 0; P.f2 = 0;
+    P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
+    scaleOn(120, 98, 1.7f);
+    drawCreature(P);
+    scaleOff();
+    dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
+    char who[28];
+    friendLabel(f.id, who, sizeof(who));
+    fRR(45, 106, 150, 24, 9, { 250, 246, 236 });
+    if (friendN > 1) { fTri(53, 118, 62, 112, 62, 124, C_INK); fTri(187, 118, 178, 112, 178, 124, C_INK); }
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    if (canvas.textWidth(who) > 112) canvas.setFont(&fonts::Font2);
+    if (canvas.textWidth(who) > 112) canvas.setFont(&fonts::Font0);
+    textAt(who, 120, 118, C_INK);
+    fRR(45, 140, 72, 30, 10, { 250, 246, 236 });
+    fRR(123, 140, 72, 30, 10, { 250, 246, 236 });
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt("Wave", 81, 155, C_INK);
+    drawHeart(144, 154, 3.5f, { 236, 64, 100 });
+    textAt("Love", 167, 155, C_INK);
+    if (now < friendNoteUntil) { canvas.setFont(&fonts::Font2); textAt(friendNote, 120, 181, { 140, 230, 170 }); }
+  }
+  fRR(84, 192, 72, 22, 9, { 96, 196, 120 });
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  textAt("OK", 120, 203, C_INK);
+}
+
+void friendsTap(float x, float y, unsigned long now) {
+  uiUntil = now + 60000;
+  if (y >= 188 && x >= 78 && x <= 162) { ui = UI_WORLD; return; }      // OK
+  if (!relayUrl[0] || !friendN) return;
+  if (fabsf(y - 118) <= 13 && friendN > 1 && (x < 70 || x > 170)) { friendSel = (friendSel + (x < 120 ? -1 : 1) + friendN) % friendN; return; }
+  if (y >= 136 && y <= 174) {
+    if (x >= 41 && x <= 120) queueWave(0, now);
+    else if (x > 120 && x <= 199) queueWave(1, now);
   }
 }
 
@@ -2896,6 +3109,7 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_MENU) { menuTap(x, y, now); return; }
   if (ui == UI_STATUS) { ui = UI_WORLD; return; }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
+  if (ui == UI_FRIENDS) { friendsTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (newTricks) {                                                     // first tap after an over-the-air update
@@ -2927,6 +3141,11 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
     if (fabsf(dx) > fabsf(dy)) showLabel("The ball is outside!");
     else if (dy < 0) { ui = UI_STATUS; uiUntil = now + 9000; }
     else leaveHouse(now);
+    return;
+  }
+  if (ui == UI_FRIENDS && fabsf(dx) > fabsf(dy)) {                     // Friends screen: next or previous friend
+    uiUntil = now + 60000;
+    if (friendN > 1) friendSel = (friendSel + (dx < 0 ? 1 : -1) + friendN) % friendN;
     return;
   }
   if (fabsf(dx) > fabsf(dy)) {                                         // sideways: throw the ball
@@ -4065,8 +4284,73 @@ void httpsTest() {
   }
 }
 
+// One visit to the relay: say who this is, hand over the waves going out, collect the waves coming in and the
+// group's roster. Runs on the internet task. It only reads the outbox; the main loop leaves the outbox alone
+// while a request is running, and picks up the results in applyNetResults.
+void friendSync() {
+  if (!friendsOn() || !friendKey[0]) return;
+  int sending = outboxN;
+  String body = String("unit=") + unitId + "&key=" + friendKey + "&name=" + urlEncode(ownerName) +
+                "&pet=" + String(petKind) + "&pal=" + String((int)petPal);
+  if (sending) {
+    body += "&out=";
+    for (int i = 0; i < sending; i++) { if (i) body += ","; body += outbox[i].who; body += ":"; body += String((int)outbox[i].kind); }
+  }
+  WiFiClientSecure tls;
+  HTTPClient http;
+  tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
+  tls.setHandshakeTimeout(8);
+  http.setConnectTimeout(6000);
+  http.setTimeout(8000);
+  int code = -1;
+  String text;
+  if (http.begin(tls, String(relayUrl) + "/sync")) {
+    http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+    code = http.POST(body);
+    if (code > 0) text = http.getString();
+    http.end();
+  }
+  relayStatus = code;
+  Serial.printf("Relay -> %d (certificate checked)\n", code);
+  if (code != 200 || text.indexOf("ok") != 0) {
+    strlcpy(relayWhy, code > 0 ? text.c_str() : "no answer", sizeof(relayWhy));
+    char* nl = strchr(relayWhy, '\n'); if (nl) *nl = 0;
+    if (code > 0) Serial.printf("  relay says: %s\n", relayWhy);
+    netFriendN = -1; netOutSent = 0;
+    wantFriendResults = true;
+    return;
+  }
+  relayWhy[0] = 0;
+  int fN = 0, wN = 0;
+  unsigned int at = 0;
+  while (at < text.length()) {                           // one line per friend ("f") and per wave ("w")
+    int end = text.indexOf('\n', at);
+    if (end < 0) end = text.length();
+    String line = text.substring(at, end);
+    at = end + 1;
+    const char* l = line.c_str();
+    char id[8]; int a = 0, b = 0, used = 0;
+    if (l[0] == 'f' && fN < MAX_FRIENDS && sscanf(l, "f %7s %d %d %n", id, &a, &b, &used) >= 3) {
+      Friend& f = netFriends[fN++];
+      strlcpy(f.id, id, sizeof(f.id));
+      f.pet = (uint8_t)(a & 15); f.pal = (uint8_t)(b & 15);
+      strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
+    } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d", id, &a) == 2) {
+      strlcpy(netInbox[wN].who, id, sizeof(netInbox[0].who));
+      netInbox[wN].kind = (uint8_t)a;
+      wN++;
+    }
+  }
+  netInboxN = wN;
+  netOutSent = sending;
+  netFriendN = fN;
+  wantFriendResults = true;
+  Serial.printf("  %d friend%s in the group, %d wave%s in, %d out.\n", fN, fN == 1 ? "" : "s", wN, wN == 1 ? "" : "s", sending);
+}
+
 // Call while WiFi is connected. Returns true if the weather came through.
 bool refreshFromInternet() {
+  if (netFriendsOnly) { friendSync(); return relayStatus == 200; }   // a quick visit just for waves
   if (wantHttpsTest) { wantHttpsTest = false; httpsTest(); }
   if (!timeOK) { syncClock(); if (timeOK) lastClockSyncAt = millis(); }
   else resyncClock();
@@ -4078,6 +4362,7 @@ bool refreshFromInternet() {
     otaCheck();
     if (otaState == 0) otaInstallNow = false;        // nothing newer: key U has nothing to install
   }
+  friendSync();
   return ok;
 }
 
@@ -4086,6 +4371,7 @@ void applyNetResults() {
   if (wantTimeAway) { wantTimeAway = false; applyTimeAway(); }
   if (wantClockNote) { wantClockNote = false; char n[32]; snprintf(n, sizeof(n), "off by %ld s", -clockFixS); logLine("clock fixed", n); }
   if (wantResolveScene) { wantResolveScene = false; resolveScene(); }
+  if (wantFriendResults) { wantFriendResults = false; friendResults(millis()); }
 }
 
 // How long to wait after a failure: 30 s, 1 min, 2 min, 5 min, then every 20 minutes
@@ -4116,6 +4402,11 @@ void netTick(unsigned long now) {
     netJob = 0;
     wifiOff();
     applyNetResults();
+    if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
+      netFriendsOnly = false;
+      if (!ok) friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+      return;
+    }
     if (ok) netFails = 0; else netFails++;
     fetchInterval = ok ? FETCH_EVERY_MS : retryDelay();
     if (!ok) Serial.printf("No weather this time; trying again in %lu s.\n", fetchInterval / 1000);
@@ -4135,6 +4426,12 @@ void netTick(unsigned long now) {
       WiFi.mode(WIFI_STA);
       WiFi.begin();                              // uses the network saved by the setup screen
       wifiBusy = true; wifiStartedAt = now;
+    } else if (friendsOn() && !petAsleep() && (long)(now - friendNextAt) >= 0) {   // a quick visit for waves
+      netFriendsOnly = true;
+      friendNextAt = now + FRIEND_CHECK_MIN * 60000UL;
+      WiFi.mode(WIFI_STA);
+      WiFi.begin();
+      wifiBusy = true; wifiStartedAt = now;
     }
     return;
   }
@@ -4143,6 +4440,12 @@ void netTick(unsigned long now) {
   } else if (now - wifiStartedAt > 20000) {
     Serial.println("WiFi did not connect; will retry.");
     wifiOff();
+    if (netFriendsOnly) {
+      netFriendsOnly = false;
+      if (outboxN) friendNoteSet("No WiFi; trying again", 4000);
+      friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+      return;
+    }
     netFails++;
     fetchInterval = retryDelay();
   }
@@ -4253,6 +4556,7 @@ void wrapReset() {
   prefs.putUChar("pet", keepPet);
   prefs.putUChar("pal", keepPal);
   prefs.putBool("zoom", keepZoom);
+  prefs.putString("fkey", friendKey);     // the relay knows this unit by its key; keep it for the new owner
   prefs.putFloat("food", 100); prefs.putFloat("fun", 100); prefs.putFloat("love", 100);
   wm.resetSettings();                      // forget the WiFi network
   WiFi.mode(WIFI_OFF);
@@ -4334,6 +4638,11 @@ void handleInput(unsigned long now) {
       case 'M': logFastUntil = now + 3UL * 3600000UL; nextLogAt = now;
                 Serial.println("Battery log: a line every minute for the next 3 hours (until a restart)."); break;
       case 'W': logWipe(); break;
+      case 'F': Serial.printf("Friends: relay %s, %s. %d in the roster, %d waves waiting to show, %d to send. Last answer %d %s\n",
+                              relayUrl[0] ? relayUrl : "(none set)", friendsOn() ? "on" : "off", friendN, inboxN, outboxN, (int)relayStatus, relayWhy);
+                for (int i = 0; i < friendN; i++) Serial.printf("  %s  %s %s (%s)\n", friends[i].id, friends[i].name[0] ? friends[i].name : "-", PET_NAME[friends[i].pet % PK_COUNT], PALS[friends[i].pet % PK_COUNT][friends[i].pal % PAL_COUNT].name);
+                if (friendsOn()) friendNextAt = now;
+                break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
@@ -4407,6 +4716,7 @@ void setup() {
   xpF = prefs.getFloat("xp", 0);
   level = levelFor(xpF);
   hatSel = prefs.getUChar("hat", HAT_NONE) % HAT_COUNT;
+  noHat = prefs.getBool("nohat", false);
   soundOn = prefs.getBool("sound", false);
   bestScore = prefs.getUShort("best", 0);
   runMin = prefs.getFloat("runMin", 0);
@@ -4422,6 +4732,11 @@ void setup() {
   uint64_t chip = ESP.getEfuseMac();       // the unit ID is the last three bytes of the chip's address, as usually written
   snprintf(unitId, sizeof(unitId), "%02X%02X%02X", (unsigned)((chip >> 24) & 0xFF), (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
   otaAfterStart();
+  strlcpy(friendKey, prefs.getString("fkey", "").c_str(), sizeof(friendKey));
+  if (strlen(friendKey) != 16) {                         // its own secret for the relay, made up once and kept
+    snprintf(friendKey, sizeof(friendKey), "%08lx%08lx", (unsigned long)esp_random(), (unsigned long)esp_random());
+    prefs.putString("fkey", friendKey);
+  }
 
 #if USE_MIC
   mic.setPins(MIC_SCK, MIC_WS, -1, MIC_SD);
@@ -4479,7 +4794,7 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
@@ -4532,6 +4847,7 @@ void loop() {
   updateBuddy(dt, now);
   hideTick(now);
   if (ui == UI_HOUSE) updateRoom(dt, now);
+  waveTick(dt, now);
   logTick(now);
 
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); }
@@ -4546,6 +4862,7 @@ void loop() {
   drawTreat();
   drawPet(now);
   drawBuddy();
+  drawWavePlane();
   drawBall();
   sceneFront();
   drawParticles(dt);
@@ -4554,6 +4871,7 @@ void loop() {
   if (ui == UI_MENU) drawMenu();
   else if (ui == UI_STATUS) drawStatus();
   else if (ui == UI_LOOK) drawLook();
+  else if (ui == UI_FRIENDS) drawFriends(now);
   }
   drawLabel(now);
   presentFrame();

@@ -81,6 +81,9 @@ namespace sim {
   inline int otaInstalled = 0, markedValid = 0;
   inline bool pendingVerify = false;          // this start-up is a freshly installed version on trial
   inline std::vector<std::string> checkedUrls;   // requests made with certificate checking on
+  // The friend relay: tests plug in a function that answers POST /sync (status, and the reply text)
+  inline std::function<int(const std::string& url, const std::string& body, std::string& reply)> relay;
+  inline std::vector<std::string> relayPosts;    // the bodies sent to the relay
 }
 inline bool simUsbHost = false;
 
@@ -511,6 +514,18 @@ class HTTPClient {
     } else return 404;
     body = b;
     return 200;
+  }
+  void addHeader(const String&, const String&) {}
+  int POST(const String& b) {
+    sim::urls.push_back(url);
+    if (checked) sim::checkedUrls.push_back(url);
+    delay(url.rfind("https://", 0) == 0 ? 900 : 300);
+    if (!sim::wifiConnected) return -1;
+    if (!sim::httpsWorks || (checked && !sim::certOk)) { delay(1500); return -1; }
+    sim::relayPosts.push_back(b.s);
+    if (!sim::relay) return 404;
+    body.clear();
+    return sim::relay(url, b.s, body);
   }
   String getString() { return String(body); }
   int getSize() { return binSize >= 0 ? (int)binSize : (int)body.size(); }
