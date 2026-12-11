@@ -1,5 +1,7 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.7.2)
+// (v0.7.2: the room bowl moved under the window, well inside the round screen and easier to tap; the plant took
+//  its old spot by the door, and the creature no longer wanders on top of the bowl.)
 // (v0.7.1: needs drain about 25 a day (yellow in about 10 hours, empty in about 4 days), with care XP cut to
 //          keep about 3 months to level 20; hat arrows stop at the ends; a shorter "next level" line; the
 //          bowl looks like a bowl; the clock is re-synced after long naps; no percent in the log while charging)
@@ -136,7 +138,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.7.1"
+#define FW_VERSION      "0.7.2"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -2462,7 +2464,9 @@ void hideTap(float x, float y, unsigned long now) {
 // Inside: petting, boops and snacks (tap the bowl). The ball and the game stay outside. Tap the door, or swipe
 // down, to go back out. At night it is asleep in bed and can be petted without waking it.
 #define ROOM_FLOOR 200           // where its feet are
-#define ROOM_BOWL_X 184
+#define ROOM_BOWL_X 62            // under the window, at the back of the floor
+#define ROOM_BOWL_Y 180
+#define ROOM_WALK_MIN 94         // keeps it off the bowl so the bowl stays in view
 bool overHouse(float x, float y) {
   HomeSpot h = homeSpot();
   float top = h.ay + (h.topY - h.ay) * h.s - 4;
@@ -2475,7 +2479,7 @@ void enterHouse(unsigned long now) {
     petInside = true; doorAnim = 1; pet.x = doorX();
     if (!petAsleep()) pet.mode = P_HIDE;
   }
-  roomX = roomTx = 105; roomDir = 1; roomNextAt = now + 1500; roomWantsBowl = false; roomEatUntil = 0;
+  roomX = roomTx = 110; roomDir = 1; roomNextAt = now + 1500; roomWantsBowl = false; roomEatUntil = 0;
   static bool bowlHint = false;                          // the first time in after a start-up: point out the bowl
   if (!bowlHint && !petAsleep()) { bowlHint = true; showLabelFor("Tap the bowl for a snack", 3000); }
   beep(523, 40); beep(659, 60);
@@ -2503,10 +2507,10 @@ void roomPet(unsigned long now) {                        // one stroke, indoors
 void houseTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
   if (x > 176 && x < 214 && y > 98 && y < 178) { leaveHouse(now); return; }       // the door
-  if (hypotf(x - ROOM_BOWL_X, y - (ROOM_FLOOR + 2)) < 16) {                       // the bowl: a snack
+  if (hypotf(x - ROOM_BOWL_X, y - ROOM_BOWL_Y) < 19) {                       // the bowl: a snack
     if (petAsleep()) { showLabel("Asleep"); return; }
     if (needFood > 96) { showLabel("Not hungry"); return; }
-    roomWantsBowl = true; roomTx = ROOM_BOWL_X - 16;
+    roomWantsBowl = true; roomTx = ROOM_WALK_MIN;
     return;
   }
   if (nearRoomPet(x, y, 30)) {
@@ -2523,7 +2527,7 @@ void houseTap(float x, float y, unsigned long now) {
     playXp(PLAY_OTHER, 0.5f);
     return;
   }
-  if (!petAsleep() && y > 150) { roomTx = clampf(x, 64, 160); roomNextAt = now + 4000; }   // come here
+  if (!petAsleep() && y > 150) { roomTx = clampf(x, ROOM_WALK_MIN, 160); roomNextAt = now + 4000; }   // come here
 }
 void updateRoom(float dt, unsigned long now) {
   if (petAsleep()) return;
@@ -2532,14 +2536,14 @@ void updateRoom(float dt, unsigned long now) {
   if (fabsf(d) > 1.5f) { roomDir = d > 0 ? 1 : -1; roomX += roomDir * fminf(fabsf(d), 30 * dt); return; }
   if (roomWantsBowl) {                                   // got to the bowl
     roomWantsBowl = false;
-    roomDir = 1;
+    roomDir = -1;                                        // face the bowl
     roomEatUntil = now + 2400;
     sfxMunch();
     gainNeed(needFood, 12.0f);
     playXp(PLAY_SNACK, 1.0f);
     return;
   }
-  if (now > roomNextAt) { roomTx = random(64, 161); roomNextAt = now + random(2500, 7000); }
+  if (now > roomNextAt) { roomTx = random(ROOM_WALK_MIN, 161); roomNextAt = now + random(2500, 7000); }
 }
 void drawRoom(unsigned long now) {
   bool asleep = petAsleep();
@@ -2601,8 +2605,8 @@ void drawRoom(unsigned long now) {
   }
   if (level >= LV_PLANT) {                               // plant in a pot
     Col leaf = lit({ 70, 150, 84 }, k);
-    fEll(50, 150, 5, 10, leaf); fEll(60, 146, 5, 11, leaf); fEll(56, 154, 8, 6, leaf);
-    fRR(48, 158, 16, 14, 3, lit({ 196, 104, 64 }, k));
+    fEll(190, 178, 5, 10, leaf); fEll(200, 174, 5, 11, leaf); fEll(196, 182, 8, 6, leaf);
+    fRR(188, 186, 16, 14, 3, lit({ 196, 104, 64 }, k));
   }
   // Bed, always
   Col wood = lit({ 130, 86, 56 }, k);
@@ -2612,11 +2616,11 @@ void drawRoom(unsigned long now) {
   fRR(126, 158, 46, 12, 3, lit({ 110, 140, 220 }, k));
   if (level >= LV_RUG) { fEll(104, 206, 46, 10, lit({ 196, 72, 88 }, k)); fEll(104, 206, 36, 7, lit({ 232, 186, 110 }, k)); }
   // The bowl (tap it for a snack)
-  fEll(ROOM_BOWL_X, ROOM_FLOOR + 7, 15, 3, lit({ 40, 40, 52 }, k));               // shadow
-  fRR(ROOM_BOWL_X - 13, ROOM_FLOOR - 2, 26, 9, 4, lit({ 214, 70, 70 }, k));        // a red bowl
-  fEll(ROOM_BOWL_X, ROOM_FLOOR - 2, 13, 3, lit({ 170, 44, 50 }, k));              // its rim
-  for (int i = 0; i < 8; i++) fCirc(ROOM_BOWL_X - 8 + i * 2.3f, ROOM_FLOOR - 4 - (i % 2), 1.6f, lit({ 176, 120, 64 }, k));   // kibble
-  if (roomWantsBowl) drawCookie(ROOM_BOWL_X, ROOM_FLOOR - 1, 3);
+  fEll(ROOM_BOWL_X, ROOM_BOWL_Y + 7, 15, 3, lit({ 40, 40, 52 }, k));               // shadow
+  fRR(ROOM_BOWL_X - 13, ROOM_BOWL_Y - 2, 26, 9, 4, lit({ 214, 70, 70 }, k));        // a red bowl
+  fEll(ROOM_BOWL_X, ROOM_BOWL_Y - 2, 13, 3, lit({ 170, 44, 50 }, k));              // its rim
+  for (int i = 0; i < 8; i++) fCirc(ROOM_BOWL_X - 8 + i * 2.3f, ROOM_BOWL_Y - 4 - (i % 2), 1.6f, lit({ 176, 120, 64 }, k));   // kibble
+  if (roomWantsBowl) drawCookie(ROOM_BOWL_X, ROOM_BOWL_Y - 1, 3);
   if (level >= LV_BUDDY) drawBuddySprite(70, 208, 1, asleep);
 
   // The creature
@@ -2647,7 +2651,7 @@ void drawRoom(unsigned long now) {
       canvas.drawString("z", ri(150 + p * 12), ri(132 - p * 34));
     }
   }
-  if (eating && random(100) < 20) spawnFx(FX_CRUMB, roomX + 14, ROOM_FLOOR - 14, random(5, 30), -random(10, 50), 0.5f, { 196, 138, 78 });
+  if (eating && random(100) < 20) spawnFx(FX_CRUMB, roomX - 14, ROOM_FLOOR - 14, -random(5, 30), -random(10, 50), 0.5f, { 196, 138, 78 });
 }
 
 // ---------- Info lines ----------

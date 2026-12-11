@@ -1086,7 +1086,7 @@ static void t_house_day() {
   CHECK(ui == UI_HOUSE && petInside, "tap the house: inside its room");
   run(1500);
   needFood = 50; float f0 = needFood;
-  tap(ROOM_BOWL_X, ROOM_FLOOR + 2);
+  tap(ROOM_BOWL_X, ROOM_BOWL_Y);
   CHECK(roomWantsBowl, "tap the bowl: a snack");
   run(8000);
   CHECK(needFood >= f0 + 11 && !roomWantsBowl, "walks over and eats it");

@@ -43,10 +43,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.6.4 | Naps. Left alone and still for 10 minutes (2 minutes once it is asleep at night), the screen goes dark and the processor sleeps, waking four times a second to feel for movement. Pick it up, touch it or press PWR and it wakes with a stretch. About 20 hours on a charge instead of about 10. |
 | v0.7.0 | Tap the house to go inside: a room for each scene with a window showing the real weather, and furniture that arrives with levels. At night it is asleep in bed and can be petted without waking it. Levels now run to 20, with rewards so far through level 8: hats, furniture, a flip trick, a little buddy that follows it around, and Sparkle colors. Sunglasses on sunny days. Hide and seek. A secret tap-tap-hold trick. Birthdays: the owner's, from the setup page, and the creature's yearly gotcha day. |
 | v0.7.1 | Needs run down faster (yellow in about 10 hours, empty in about 4 days), with XP adjusted to keep about 3 months to level 20. Hat arrows stop at the ends. A real-looking food bowl. The clock re-syncs after long naps. |
+| v0.7.2 | The room bowl moved under the window, where it is easier to tap; the plant moved by the door. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.7.1)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.7.2)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house and hide and seek are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
