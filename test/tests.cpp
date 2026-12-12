@@ -338,6 +338,7 @@ static void t_home_game_and_snack() {
   // charging at night: fed in its sleep, no snack left lying outside
   awakeUntil = 0; run(15000);
   CHECK(petInside, "back in bed");
+  treat.on = false;                                  // (a snack dropped earlier, while it was up, may still be lying there)
   needFood = 50; charging = true; nextChargeSnackAt = 0; careTick(0.03f, millis());
   CHECK(needFood > 59 && !treat.on, "charging at night feeds it in its sleep");
 }
@@ -641,6 +642,8 @@ static void t_ota_after_ok() {                      // the next start-up, now ru
   CHECK(newTricks && otaUnconfirmed && sim::markedValid == 0, "the new version starts on trial");
   CHECK(!sim::nvs.count("otaTry"), "and clears the note it left itself");
   run(2000);
+  run(9000);                                          // (on USB with no battery the start-up line waits 10 s for a reading)
+  CHECK(logText().find(std::string("v") + FW_VERSION + "; updated over the air") != std::string::npos, "the log's start-up line says it was updated");
   CHECK(sim::markedValid == 1 && !otaUnconfirmed, "once it has drawn the world it confirms itself, so the board will not go back");
   tap(60, 40);
   CHECK(strstr(labelBuf, "Now with a house inside") != nullptr && !newTricks, "the first tap shows the new-tricks note");
@@ -704,6 +707,9 @@ static void t_ota_rollback_1() {                    // this (old) version starts
   bootLive(12); run(2000);
   CHECK(said("was installed but did not start (1 time)") && !newTricks, "back on the old version: it knows the new one did not start");
   CHECK(otaSkip.length() == 0 && otaState == 1, "one failure could be a fluke: it is allowed one more try");
+  run(9000);
+  CHECK(logText().find(std::string("v") + FW_VERSION + "; v" + NEWER + " would not start; back on this one") != std::string::npos,
+        "the start-up line in the log says the new one would not start (not \"CRASH\" on this one)");
   sim::nvsLoad(); sim::nvs["otaTry"] = NEWER; sim::nvsSave();   // ...and the second try fails the same way
 }
 static void t_ota_rollback_2() {
@@ -1488,6 +1494,38 @@ static void t_messages2() {
   CHECK(msgLogN == MSG_LOG, "it keeps the newest 96");
 }
 
+// ---------- v0.9.1: personalities ----------
+static void t_personality() {
+  // Units share their first three address bytes (the maker's), so only the last three differ
+  int tiers[3] = { 0, 0, 0 }, favs[W_COUNT] = { 0 }, quirks[5] = { 0 };
+  scene = SC_CITY;
+  for (uint32_t i = 0; i < 3000; i++) {
+    sim::mac = 0x0000A4AE30ULL | ((uint64_t)((i * 2654435761u) & 0xFFFFFF) << 24);
+    makePersonality();
+    tiers[pep < 0.97f ? 0 : (pep < 1.12f ? 1 : 2)]++;
+    favs[favWeatherNow()]++;
+    quirks[quirk]++;
+  }
+  printf("    Mellow %d, Steady %d, Peppy %d; quirks %d %d %d %d %d\n", tiers[0], tiers[1], tiers[2], quirks[0], quirks[1], quirks[2], quirks[3], quirks[4]);
+  CHECK(tiers[0] > 850 && tiers[1] > 850 && tiers[2] > 850, "about a third each Mellow, Steady and Peppy");
+  int favKinds = 0; for (int w = 0; w < W_COUNT; w++) if (favs[w] > 300) favKinds++;
+  CHECK(favKinds == 7, "seven favorite weathers, each common");
+  CHECK(quirks[0] > 450 && quirks[4] > 450, "five habits, each common");
+  // The two real test units come out different
+  sim::mac = 0x0000A4AE30ULL | (0x244977ULL << 24); makePersonality(); float pepA = pep; int favA = favWeatherNow(), qA = quirk;
+  sim::mac = 0x0000A4AE30ULL | (0x58C2D0ULL << 24); makePersonality();
+  CHECK(fabsf(pep - pepA) > 0.02f || favWeatherNow() != favA || quirk != qA, "774924 and D0C258 are not alike");
+  // No snow lover in the desert or at the beach, no heat lover in the forest
+  bool bad = false;
+  for (uint32_t i = 0; i < 2000; i++) {
+    sim::mac = 0x0000A4AE30ULL | ((uint64_t)(i * 40503u) << 24); makePersonality();
+    scene = SC_DESERT; if (favWeatherNow() == W_SNOW) bad = true;
+    scene = SC_BEACH; if (favWeatherNow() == W_SNOW) bad = true;
+    scene = SC_NORTHWEST; if (favWeatherNow() == W_HOT) bad = true;
+  }
+  CHECK(!bad, "favorites fit the scene");
+}
+
 // ---------- v0.7.1 ----------
 static void t_v071() {
   bootLive(12); run(2000);
@@ -1715,6 +1753,7 @@ static std::vector<Test> tests = {
   { "v0.8: friends off", { t_friends_off } },
   { "v0.8.1: friend checks every minute, naps still happen", { t_friends_nap } },
   { "v0.9: message threads", { t_messages, t_messages2 } },
+  { "v0.9.1: personalities", { t_personality } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },

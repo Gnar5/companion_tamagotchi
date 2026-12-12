@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.9.0)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.9.1)
+// (v0.9.1: personalities spread out properly (every unit came out nearly the same before): a third each Mellow,
+//          Steady and Peppy, seven favorite weathers that suit the scene, two more habits (a wiggle, a blown kiss).
+//          The battery log's start-up line now says "updated over the air" or "vX would not start; back on this one".)
 // (v0.9.0: message threads. Menu > Friends > Chat: a ledger of everything sent and received with that friend,
 //          swipe to scroll; Send: wave, love and fart from the start, flowers (level 2), a ball (3), a snack (4),
 //          a song (5). Each arrives with its own effect. An envelope badge shows unread ones; tap it to read.)
@@ -149,7 +152,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.9.0"
+#define FW_VERSION      "0.9.1"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -426,6 +429,7 @@ unsigned long otaNextCheckAt = 0, otaNextTryAt = 0;
 uint8_t otaFails = 0;              // failed installs of the version on offer
 String otaSkip = "";               // a version that would not start on this unit: never try it again
 bool newTricks = false;            // it has just been updated; the first tap says so
+char startNote[64] = "";           // for the start-up line of the battery log after an update (or a failed one)
 bool otaUnconfirmed = false;       // running a freshly installed version that has not proved itself yet
 int otaFrames = 0;
 
@@ -491,8 +495,9 @@ uint32_t bornEpoch = 0, lastSeenEpoch = 0;
 bool offlineApplied = false;
 Mood mood = M_OKAY;
 float pep = 1.0f;                  // personality: how lively this particular unit is
-Weather favWeather = W_CLEAR;      // personality: the weather it loves
-int quirk = 0;                     // personality: 0 hops, 1 spins, 2 looks around
+uint64_t persHash = 0;             // personality: a well-mixed number from the chip ID; each trait reads its own bits
+int quirk = 0;                     // personality: 0 hops, 1 spins, 2 looks around, 3 wiggles, 4 blows a kiss
+Weather favWeatherNow();
 unsigned long nextSaveAt = 0, nextBubbleAt = 0, bubbleUntil = 0, nextQuirkAt = 0, quirkUntil = 0;
 unsigned long nextChargeSnackAt = 0, nextJoyAt = 0;
 Icon bubbleIcon = IC_NONE;
@@ -1931,14 +1936,40 @@ void applyTimeAway() {
 }
 
 // Every unit is a little different. Its chip ID decides how lively it is, the weather it loves, and its habit.
+// (Before v0.9.1 the chip ID was mixed too weakly: units share their first three address bytes, so they came out
+// nearly the same. A full 64-bit mixer now spreads them evenly: a third each Mellow, Steady and Peppy.)
+uint64_t mix64(uint64_t z) {                             // splitmix64's finalizer
+  z += 0x9E3779B97F4A7C15ULL;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+  return z ^ (z >> 31);
+}
 void makePersonality() {
-  uint64_t id = ESP.getEfuseMac();
-  uint32_t h = (uint32_t)(id ^ (id >> 23)) * 2654435761u;
-  h ^= h >> 15;
-  pep = 0.85f + (h % 41) / 100.0f;                       // 0.85 mellow .. 1.25 peppy
-  const Weather favs[5] = { W_CLEAR, W_RAIN, W_SNOW, W_WIND, W_CLOUDY };
-  favWeather = favs[(h >> 8) % 5];
-  quirk = (h >> 16) % 3;
+  persHash = mix64(ESP.getEfuseMac());
+  const float base[3] = { 0.85f, 0.98f, 1.13f };       // Mellow 0.85-0.95, Steady 0.98-1.08, Peppy 1.13-1.23
+  pep = base[persHash % 3] + ((persHash >> 8) % 11) / 100.0f;
+  quirk = (int)((persHash >> 16) % 5);
+}
+// The weather it loves. Never one its scene hardly ever gets: no snow lover in the desert or at the beach,
+// no heat lover in the northwest forest. So it can change if the scene does.
+Weather favWeatherNow() {
+  const Weather favs[7] = { W_CLEAR, W_RAIN, W_SNOW, W_WIND, W_CLOUDY, W_FOG, W_HOT };
+  int i = (int)((persHash >> 24) % 7);
+  for (int step = 0; step < 7; step++) {
+    Weather w = favs[(i + step * (1 + (int)((persHash >> 40) % 6))) % 7];
+    if (w == W_SNOW && (scene == SC_DESERT || scene == SC_BEACH)) continue;
+    if (w == W_HOT && scene == SC_NORTHWEST) continue;
+    return w;
+  }
+  return W_CLEAR;
+}
+const char* favWord() {
+  switch (favWeatherNow()) {
+    case W_CLEAR: return "sun";
+    case W_CLOUDY: return "clouds";
+    case W_HOT: return "heat";
+    default: return WX_NAME[favWeatherNow()];
+  }
 }
 const char* pepWord() { return pep < 0.97f ? "Mellow" : (pep < 1.12f ? "Steady" : "Peppy"); }
 
@@ -2347,7 +2378,7 @@ void careTick(float dt, unsigned long now) {
   // Mood: the average of the three needs, pulled down by the worst one
   float lowest = fminf(needFood, fminf(needFun, needLove));
   float m = 0.5f * (needFood + needFun + needLove) / 3.0f + 0.5f * lowest;
-  if (weather == favWeather) m += 4;
+  if (weather == favWeatherNow()) m += 4;
   mood = m >= 88 ? M_HAPPY : (m >= NEED_SAD ? M_OKAY : (m >= 40 ? M_GLUM : M_SAD));
 
   bool freeNow = ui == UI_WORLD && !gameOn && now > eatUntil && now > dizzyUntil && now > grumpyUntil;
@@ -2381,10 +2412,10 @@ void careTick(float dt, unsigned long now) {
   // Happy moments, and the one habit this unit has
   if (idle && now > nextJoyAt) {
     nextJoyAt = now + random(25000, 60000);
-    if (mood == M_HAPPY || weather == favWeather) {
+    if (mood == M_HAPPY || weather == favWeatherNow()) {
       startHop(7);
-      spawnFx(weather == favWeather ? FX_HEART : FX_STAR, pet.x, petTopY(), 0, -24, 0.9f,
-              weather == favWeather ? Col{ 236, 64, 100 } : Col{ 255, 226, 110 });
+      spawnFx(weather == favWeatherNow() ? FX_HEART : FX_STAR, pet.x, petTopY(), 0, -24, 0.9f,
+              weather == favWeatherNow() ? Col{ 236, 64, 100 } : Col{ 255, 226, 110 });
     }
   }
   if (idle && now > nextQuirkAt && mood >= M_OKAY) {
@@ -2392,6 +2423,8 @@ void careTick(float dt, unsigned long now) {
     quirkUntil = now + 1100;
     if (quirk == 0) startHop(8);
     else if (quirk == 2) pet.dir = -pet.dir;
+    else if (quirk == 3) danceUntil = now + 1400;                       // a little wiggle
+    else if (quirk == 4) spawnFx(FX_HEART, pet.x + pet.dir * 10, petTopY(), pet.dir * 20, -20, 1.0f, { 236, 64, 100 });   // blows a kiss
   }
 
   // New day: the play XP allowance and the first-of-the-day bonuses start over.
@@ -3400,7 +3433,7 @@ void drawStatus() {
   if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
   else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
   cardLine(line, 135, C_INK);
-  snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWeather == W_CLEAR ? "sun" : (favWeather == W_CLOUDY ? "clouds" : WX_NAME[favWeather]));
+  snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWord());
   cardLine(line, 152, C_INK);
   char batt[20];
   batteryText(batt, sizeof(batt));
@@ -3739,8 +3772,9 @@ void logTick(unsigned long now) {
     if (lastBatV < 0.1f && now < 10000) return;
     logBootPending = false;
     logWasAsleep = petAsleep();
-    char note[64];
-    snprintf(note, sizeof(note), "v" FW_VERSION "; %s", resetWhy());
+    char note[96];
+    if (startNote[0]) snprintf(note, sizeof(note), "v" FW_VERSION "; %s", startNote);   // after an update, say what happened
+    else snprintf(note, sizeof(note), "v" FW_VERSION "; %s", resetWhy());
     logLine("start", note);
     nextLogAt = now + LOG_EVERY_MIN * 60000UL;
   }
@@ -4565,9 +4599,11 @@ void otaAfterStart() {
       strlcpy(otaNotes, prefs.getString("otaNote", "").c_str(), sizeof(otaNotes));
       prefs.remove("otaFails");
       Serial.printf("Updated over the air to v%s.\n", FW_VERSION);
+      snprintf(startNote, sizeof(startNote), "updated over the air");
     } else {                                         // no: the new version did not start, and the board came back to this one
       uint8_t fails = prefs.getUChar("otaFails", 0) + 1;
       Serial.printf("v%s was installed but did not start (%d time%s). Still on v%s.\n", tried.c_str(), (int)fails, fails == 1 ? "" : "s", FW_VERSION);
+      snprintf(startNote, sizeof(startNote), "v%s would not start; back on this one", tried.c_str());   // not "CRASH" on this version
       if (fails >= 2) { otaSkip = tried; prefs.putString("otaBad", otaSkip); prefs.remove("otaFails"); }
       else prefs.putUChar("otaFails", fails);
     }
@@ -5118,7 +5154,8 @@ void setup() {
   nextChargeSnackAt = now + 20000;
   lastTouchAt = now;
   Serial.printf("Companion world v" FW_VERSION " ready. Scene: %s, creature: %s, mode: %s\n", SCENE_NAME[scene], PET_NAME[petKind], demoMode ? "demo" : "live");
-  Serial.printf("Unit ID %s. This one is %s and loves %s weather. Level %d.\n", unitId, pepWord(), WX_NAME[favWeather], level);
+  const char* habits[5] = { "hops", "spins", "looks around", "wiggles", "blows kisses" };
+  Serial.printf("Unit ID %s. This one is %s, loves %s, and %s now and then. Level %d.\n", unitId, pepWord(), favWord(), habits[quirk], level);
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif

@@ -48,10 +48,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.8.1 | Checks for waves every minute while awake (was 5 minutes). |
 | v0.8.2 | Fix: a wave tapped right after opening Friends (while it was checking in) was dropped. |
 | v0.9.0 | Message threads: Menu > Friends > Chat shows everything sent and received with that friend; Send has wave, love and fart, then flowers, a ball, a snack and a song as levels unlock. Each arrives with its own effect; an envelope badge shows unread ones. |
+| v0.9.1 | Personalities spread out properly (units were coming out nearly the same): a third each Mellow, Steady and Peppy, seven favorite weathers that suit the scene, five habits. The battery log says "updated over the air" or "vX would not start" at start-up. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.9.0)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.9.1)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards (Dec 12) are confirmed on real hardware. Message threads (v0.9.0) are published and not yet confirmed on a board.
 - The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group: 774924 and D0C258.
