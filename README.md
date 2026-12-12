@@ -46,10 +46,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.7.2 | The room bowl moved under the window, where it is easier to tap; the plant moved by the door. |
 | v0.8.0 | Friend waves: Menu > Friends, pick a friend, Wave or Love; waves arrive as a paper plane, through a small relay ([`relay/`](relay/)). Uses `companion-relay.crosscutanalytics.com` (works once the relay is deployed). A "No hat" choice on the Character screen. |
 | v0.8.1 | Checks for waves every minute while awake (was 5 minutes). |
+| v0.8.2 | Fix: a wave tapped right after opening Friends (while it was checking in) was dropped. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.8.1)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.8.2)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house and hide and seek are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.

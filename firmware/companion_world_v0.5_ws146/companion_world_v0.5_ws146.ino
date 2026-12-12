@@ -1,5 +1,6 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.2)
+// (v0.8.2: fix: a wave tapped while it was checking in (right after opening Friends) was dropped with "One moment")
 // (v0.8.1: checks for waves every minute while awake, not every 5 minutes)
 // (v0.8.0: friend waves. Menu > Friends: pick a friend from the group, then Wave or Love. Waves come in every
 //          few minutes while it is awake, through a small relay (RELAY_URL; relay/ in the repository), and fly
@@ -145,7 +146,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.8.1"
+#define FW_VERSION      "0.8.2"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -524,7 +525,7 @@ int friendN = 0, friendSel = 0;
 WaveMsg inbox[MAX_INBOX];          // waves that came in and have not been shown yet
 int inboxN = 0;
 WaveMsg outbox[MAX_OUTBOX];        // waves waiting to go out (the main loop leaves these alone while a request runs)
-int outboxN = 0;
+volatile int outboxN = 0;          // (the internet task reads it at the start of a request; the main loop only adds past that point)
 char friendKey[24] = "";           // this unit's own secret for the relay, made up once and kept
 unsigned long friendNextAt = 0, friendNoteUntil = 0, nextWaveShowAt = 0;
 char friendNote[32] = "";
@@ -2916,7 +2917,9 @@ void friendNoteSet(const char* text, unsigned long ms) {
 
 void queueWave(int kind, unsigned long now) {
   if (!friendN) return;
-  if (netJob == 1 || outboxN >= MAX_OUTBOX) { friendNoteSet("One moment...", 2000); return; }
+  if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down a little!", 2500); return; }
+  // Safe even while a request is running: that request only sends the waves that were waiting when it began,
+  // and this one goes on the next visit, straight after.
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
   outbox[outboxN].kind = (uint8_t)kind;
   outboxN++;
@@ -2945,14 +2948,16 @@ void friendResults(unsigned long now) {
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
       outboxN -= sent;
       char n[16]; snprintf(n, sizeof(n), "%d", sent); logLine("waves out", n);
-      friendNoteSet("Sent!", 2500);
+      if (!outboxN) friendNoteSet("Sent!", 2500);
     }
     relayRefusedLogged = false;
   } else {
     if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet; trying again", 4000);
     if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
   }
-  friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
+  // More waiting (tapped while that request was running): go again now. After a failure, wait a minute.
+  if (outboxN) friendNextAt = netFriendN >= 0 ? now : now + 60000UL;
+  else friendNextAt = now + FRIEND_CHECK_S * 1000UL;
 }
 
 // A wave that came in: wait for a good moment, fly it in, then say who it is from
