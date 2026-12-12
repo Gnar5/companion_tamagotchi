@@ -1,8 +1,8 @@
 {
-  "version": "0.10.0",
-  "bin": "firmware-0.10.0.bin",
-  "size": 1640944,
-  "md5": "2ad5d1a6bdc1b349ba675a2a5932ead9",
+  "version": "0.10.1",
+  "bin": "firmware-0.10.1.bin",
+  "size": 1641904,
+  "md5": "ff3bb45528e835515210254d40a7ed82",
   "units": "774924,D0C258",
-  "notes": "I can talk now! (sometimes)"
+  "notes": "I hum more, and dance to my "
 }
