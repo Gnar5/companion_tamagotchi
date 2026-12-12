@@ -1613,6 +1613,10 @@ static void t_voice() {
   CHECK(said("Hums: Test Hum") && sim::notes >= n0 + 4 && !humTune[0], "key J hums now"); }
   sim::serialOut.clear(); key('J'); run(100);
   CHECK(said("No hum waiting yet"), "and says so when there is nothing to hum");
+  // A long label (an update's note) goes on two lines instead of off the screen
+  ui = UI_WORLD; sayUntil = 0; saySticky = false;
+  showLabelFor("I hum more, and dance to my own music!", 5000); run(100); dumpFrame("long_label");
+  CHECK(strcmp(labelBuf, "I hum more, and dance to my own music!") == 0, "a 38-letter label is kept whole");
   // The dance trick has its own music now (about three seconds of it)
   { bool danced = false; int got = 0;
     for (int i = 0; i < 30 && !danced; i++) {

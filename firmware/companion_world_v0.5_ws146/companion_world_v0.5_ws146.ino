@@ -1,5 +1,7 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.2)
+// (v0.10.2: fix: an update's note was cut off at 31 letters (now up to 47), and a long label now goes on two lines
+//           instead of running off the round screen.)
 // (v0.10.1: what it says on its own stays up (with a little chime) until you tap the screen, or a need comes up, or
 //           it nods off; every line, hum and reaction is printed to serial; the dance trick has its own music; its
 //           first hum comes 5-15 minutes in, then every 45-120 minutes. Key J: hum now.)
@@ -159,7 +161,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.10.1"
+#define FW_VERSION      "0.10.2"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -427,7 +429,7 @@ int sceneSel = 0;                  // 0 = match location, 1..4 = desert, northwe
 char infoText[48];
 
 // ---------- State: over-the-air updates ----------
-char otaVersion[16] = "", otaBin[40] = "", otaMd5[36] = "", otaNotes[32] = "";   // the update on offer
+char otaVersion[16] = "", otaBin[40] = "", otaMd5[36] = "", otaNotes[48] = "";   // the update on offer
 long otaSize = 0;
 volatile uint8_t otaState = 0;     // 0 = nothing waiting, 1 = a newer version is waiting to be installed
 volatile bool otaCheckNow = false; // key U: ask GitHub at the next internet visit, whatever the schedule
@@ -1183,10 +1185,23 @@ void drawLabel(unsigned long now) {
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
-  int w = canvas.textWidth(labelBuf) + 14;
-  fRR(120 - w / 2, 187, w, 19, 9, { 16, 20, 40 });
   canvas.setTextColor(TFT_WHITE);
-  canvas.drawString(labelBuf, 120, 196);
+  if (canvas.textWidth(labelBuf) <= 150) {
+    int w = canvas.textWidth(labelBuf) + 14;
+    fRR(120 - w / 2, 187, w, 19, 9, { 16, 20, 40 });
+    canvas.drawString(labelBuf, 120, 196);
+    return;
+  }
+  // Too long for one line on the round screen: two lines, split at the space nearest the middle
+  char l1[48], l2[48] = "";
+  strlcpy(l1, labelBuf, sizeof(l1));
+  int n = (int)strlen(l1), best = -1;
+  for (int i = 0; i < n; i++) if (l1[i] == ' ' && (best < 0 || abs(i - n / 2) < abs(best - n / 2))) best = i;
+  if (best > 0) { strlcpy(l2, l1 + best + 1, sizeof(l2)); l1[best] = 0; }
+  int w1 = canvas.textWidth(l1), w2 = canvas.textWidth(l2), w = (w1 > w2 ? w1 : w2) + 14;
+  fRR(120 - w / 2, 176, w, 29, 10, { 16, 20, 40 });
+  canvas.drawString(l1, 120, 186);
+  canvas.drawString(l2, 120, 196);
 }
 
 // ---------- Little effects: hearts, stars, crumbs, confetti, puffs ----------
