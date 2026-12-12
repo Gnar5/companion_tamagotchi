@@ -1,8 +1,8 @@
 {
-  "version": "0.9.1",
-  "bin": "firmware-0.9.1.bin",
-  "size": 1636704,
-  "md5": "800a8b78f072f93abf01327bacee050d",
+  "version": "0.10.0",
+  "bin": "firmware-0.10.0.bin",
+  "size": 1640944,
+  "md5": "2ad5d1a6bdc1b349ba675a2a5932ead9",
   "units": "774924,D0C258",
-  "notes": "A personality all my own!"
+  "notes": "I can talk now! (sometimes)"
 }
