@@ -1,8 +1,8 @@
 {
-  "version": "0.7.2",
-  "bin": "firmware-0.7.2.bin",
-  "size": 1621424,
-  "md5": "7798a675422f5ce6c25a9f8493d43a72",
-  "units": "774924",
-  "notes": "Bowl moved under the window."
+  "version": "0.8.2",
+  "bin": "firmware-0.8.2.bin",
+  "size": 1628896,
+  "md5": "6ffce80a398e0a3791c530bdab966bf1",
+  "units": "774924,D0C258",
+  "notes": "Menu > Friends! + No hat"
 }
