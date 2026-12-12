@@ -47,10 +47,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.8.0 | Friend waves: Menu > Friends, pick a friend, Wave or Love; waves arrive as a paper plane, through a small relay ([`relay/`](relay/)). Uses `companion-relay.crosscutanalytics.com` (works once the relay is deployed). A "No hat" choice on the Character screen. |
 | v0.8.1 | Checks for waves every minute while awake (was 5 minutes). |
 | v0.8.2 | Fix: a wave tapped right after opening Friends (while it was checking in) was dropped. |
+| v0.9.0 | Message threads: Menu > Friends > Chat shows everything sent and received with that friend; Send has wave, love and fart, then flowers, a ball, a snack and a song as levels unlock. Each arrives with its own effect; an envelope badge shows unread ones. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.8.2)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.9.0)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house and hide and seek are confirmed on a real board.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
@@ -61,7 +62,7 @@ Planned, not built yet:
 
 - **Level rewards 9 to 20.** A yard toy, string lights, more hats, a bookshelf, a magic trick, a garden, a fish tank, a telescope, a golden crown. They arrive over the air as owners level up.
 - **A printed case.** A keychain-style shell with room for the battery.
-- **Friend waves, live.** Built in v0.8.0; they start working once the relay is deployed. Later: waving back with one tap, and new kinds of wave as level rewards.
+- **Friend waves, live.** Built in v0.8.0; they start working once the relay is deployed. Later: more things to send as level rewards 9 to 20.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
 ## What it does
@@ -74,7 +75,7 @@ Planned, not built yet:
 - A one-tap hop game, and hide and seek (tap where it peeks out)
 - A room inside its house, with furniture that comes with levels and a bowl for snacks
 - Sunglasses on sunny days; a little buddy that follows it around from level 7
-- Friend waves between companions in different homes: pick a friend, send a wave or a heart; theirs fly in as a paper plane
+- Friend messages between companions in different homes: a thread with each friend, and things to send (wave, love, fart, flowers, a ball to chase, a snack, a song), each with its own arrival
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes

@@ -9,6 +9,7 @@ extern "C" {                                        // the certificate bundle th
   extern const uint8_t _binary_x509_crt_bundle_end[1] = { 0 };
 }
 #define RELAY_URL ""   // friends off unless a test turns them on (relayOn)
+#include <set>
 #include SKETCH
 
 static int g_checks = 0, g_fails = 0;
@@ -1270,6 +1271,12 @@ static void relayOn() {
   };
 }
 static int relayPostsSince(size_t from) { return (int)(sim::relayPosts.size() - from); }
+// From the Friends screen or a thread: open Send and tap one kind
+static void sendKind(int k) {
+  if (ui == UI_THREAD) tap(159, 200); else if (ui == UI_FRIENDS) tap(159, 155);
+  int row = k / 3, col = k % 3, x = row < 2 ? 72 + col * 48 : 120, y = 84 + row * 42;
+  tap(x, y);
+}
 
 static void t_friends() {
   relayOn();
@@ -1295,14 +1302,27 @@ static void t_friends() {
   swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "swipe: next friend");
   tap(185, 118); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
   size_t p0 = sim::relayPosts.size();
-  tap(81, 155);
+  tap(159, 155); CHECK(ui == UI_SEND, "Send opens the grid");
+  dumpFrame("send_grid");
+  sendKind(0);
   CHECK(outboxN == 1 && strcmp(outbox[0].who, "BBBBBB") == 0 && outbox[0].kind == 0, "Wave: queued for Sam");
+  CHECK(ui == UI_THREAD, "and it goes back to the thread");
   run(4000);
   CHECK(relayPostsSince(p0) == 1 && g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:0", "it goes out within seconds");
   CHECK(outboxN == 0 && strcmp(friendNote, "Sent!") == 0, "Sent!");
   CHECK(logText().find("waves out") != std::string::npos, "logged");
-  tap(167, 155); run(4000);
+  sendKind(1); run(4000);
   CHECK(g_relay.received.size() == 2 && g_relay.received[1] == "BBBBBB:1", "Love: a heart goes out");
+  // Tapped while a check-in is already running (as right after opening Friends): it must not be dropped
+  netJob = 1; netFriendsOnly = true;                     // pretend a request is in flight
+  int sentBefore = (int)g_relay.received.size();
+  sendKind(2);
+  CHECK(outboxN == 1 && strcmp(friendNote, "Sending...") == 0, "a fart tapped mid-check-in is kept, not dropped");
+  netMirror();                                           // that request finishes (it began before the tap, so it took nothing)
+  run(5000);
+  CHECK((int)g_relay.received.size() == sentBefore + 1 && g_relay.received.back() == "BBBBBB:2" && outboxN == 0, "and it goes out straight after");
+  CHECK(msgLogN == 3 && (msgLog[0].flags & MSG_MINE) && msgLog[2].kind == MK_FART, "the ledger has all three, as sent by us");
+  tap(81, 200); CHECK(ui == UI_FRIENDS, "Back from the thread");
   tap(120, 203); run(100);
   CHECK(ui == UI_WORLD, "OK closes it");
 
@@ -1337,7 +1357,7 @@ static void t_friends_edges() {
   // No WiFi: the wave waits and goes once WiFi is back
   sim::wifiInRange = false;
   ui = UI_FRIENDS; uiUntil = millis() + 60000;
-  tap(81, 155); run(25000);
+  sendKind(0); run(25000);
   CHECK(outboxN == 1 && strstr(friendNote, "No WiFi") != nullptr, "no WiFi: it waits, and says so");
   sim::wifiInRange = true;
   run(70000);
@@ -1345,7 +1365,7 @@ static void t_friends_edges() {
   // The relay refuses: logged once, nothing lost
   g_relay.status = 403; g_relay.why = "wrong key";
   ui = UI_FRIENDS; uiUntil = millis() + 60000;
-  tap(81, 155); run(4000);
+  sendKind(0); run(4000);
   CHECK(outboxN == 1 && strstr(friendNote, "said no") != nullptr, "refused: kept, and it says so");
   CHECK(logText().find("relay refused") != std::string::npos && logText().find("wrong key") != std::string::npos, "the refusal is in the log");
   g_relay.status = 200;
@@ -1399,9 +1419,73 @@ static void t_friends_off() {
   holdAt(120, 60, 1100); tap(162, 162); run(200);
   CHECK(ui == UI_FRIENDS, "the Friends screen still opens");
   dumpFrame("friends_soon");
-  tap(81, 155); CHECK(outboxN == 0, "and sends nothing");
+  tap(159, 155); CHECK(outboxN == 0 && ui == UI_FRIENDS, "and sends nothing");
   run(30 * 60000);
   CHECK(sim::relayPosts.empty(), "not even later");
+}
+
+// ---------- v0.9: message threads ----------
+static void t_messages() {
+  relayOn();
+  bootLive(12); run(2000);
+  CHECK(level < 2, "starts at level 1");
+  holdAt(120, 60, 1100); tap(162, 162); tap(159, 155);
+  CHECK(ui == UI_SEND, "Send grid");
+  sendKind(MK_FLOWERS);
+  CHECK(outboxN == 0 && strstr(friendNote, "unlocks at level 2"), "flowers are locked at level 1, and it says when they unlock");
+  addXp(LEVEL_XP[4] - xpF + 1); run(100);
+  CHECK(level == 5, "level 5");
+  ui = UI_SEND; uiUntil = millis() + 60000;
+  for (int k = MK_FLOWERS; k <= MK_SONG; k++) { sendKind(k); run(4000); }
+  CHECK(g_relay.received.size() == 4 && g_relay.received[0] == "BBBBBB:3" && g_relay.received[3] == "BBBBBB:6", "flowers, ball, snack and song all go out");
+  dumpFrame("thread_sent");
+  ui = UI_WORLD;
+  // Everything coming in, from Sam, plus a kind from a newer version
+  const char* in[] = { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30", "w BBBBBB 5 25", "w BBBBBB 6 20", "w BBBBBB 9 15" };
+  for (auto l : in) g_relay.waiting.push_back(l);
+  needFood = 60; needFun = 60; needLove = 60;
+  int maxUnread = 0;
+  std::set<std::string> seen; bool grumpySeen = false, flowersSeen = false, ballSeen = false, treatSeen = false, danceSeen = false;
+  const char* wants[] = { "Sam's kitten sent a fart!", "Sam's kitten sent flowers!", "Sam's kitten sent a ball!", "Sam's kitten sent a snack!", "Sam's kitten sent a song!", "Sam's kitten waved hi!" };
+  auto allSeen = [&]() { for (auto w : wants) if (!seen.count(w)) return false; return true; };
+  for (int i = 0; i < 12 * 60 * 10 && !allSeen(); i++) {
+    lastMotionAt = millis();                                // someone nearby moving it now and then: no nap, and no taps to cover the labels
+    run(100);
+    { static std::string last; if (last != labelBuf) { last = labelBuf; if (getenv("SHOWLABELS")) printf("      [%lu] %s  (treat %d ball %d inbox %d)\n", millis() / 1000, labelBuf, (int)treat.on, (int)ball.on, inboxN); } }
+    if (unreadCount(nullptr) > maxUnread) { maxUnread = unreadCount(nullptr); if (maxUnread == 6) dumpFrame("badge"); }
+    if (millis() < labelUntil) seen.insert(labelBuf);
+    if (strstr(labelBuf, "fart") && millis() < grumpyUntil) { grumpySeen = true; static bool s1 = false; if (!s1) { s1 = true; dumpFrame("got_fart"); } }
+    if (millis() < flowersUntil) { flowersSeen = true; static bool s2 = false; if (!s2 && hopT < 0) { s2 = true; dumpFrame("got_flowers"); } }
+    if (ball.on) ballSeen = true;
+    if (treat.on) treatSeen = true;
+    if (millis() < danceUntil && strstr(labelBuf, "song")) danceSeen = true;
+  }
+  CHECK(maxUnread == 6, "six unread from Sam, logged as soon as they arrive");
+  for (const char* want : wants) CHECK(seen.count(want), want);
+  CHECK(grumpySeen && flowersSeen && ballSeen && treatSeen && danceSeen, "each one does its thing: a face, flowers held, a ball, a snack, a dance");
+  CHECK(needFood > 60 && needFun > 60 - 0.01f, "the snack fed it, and the ball and the song were fun");
+  CHECK(unreadCount(nullptr) == 6, "still unread until the thread is opened");
+  tap(186, 52); run(100);
+  CHECK(ui == UI_THREAD && strcmp(friends[friendSel].id, "BBBBBB") == 0, "tapping the envelope opens Sam's thread");
+  CHECK(unreadCount(nullptr) == 0, "and marks it read");
+  dumpFrame("thread");
+  CHECK(threadCount("BBBBBB") == 10, "the thread holds all ten, both ways");
+  swipe(120, 80, 120, 160, 200); CHECK(threadScroll == 3, "swipe down: older");
+  dumpFrame("thread_scrolled");
+  swipe(120, 160, 120, 80, 200); CHECK(threadScroll == 0, "swipe up: back to the newest");
+  // A new one while the thread is open is read already
+  g_relay.waiting.push_back("w BBBBBB 1 2");
+  friendNextAt = millis(); run(5000);
+  CHECK(threadCount("BBBBBB") == 11 && unreadCount(nullptr) == 0, "arriving while the thread is open: read");
+  std::ofstream(sim::dir + "/msgcount.txt") << msgLogN;
+}
+static void t_messages2() {
+  int was = 0; std::ifstream(sim::dir + "/msgcount.txt") >> was;
+  relayOn(); bootLive(12); run(2000);
+  CHECK(was == 11 && msgLogN == was, "the ledger survives a restart");
+  CHECK(msgLog[msgLogN - 1].kind == MK_HEART && !(msgLog[msgLogN - 1].flags & MSG_MINE), "with who sent what");
+  for (int i = 0; i < 120; i++) msgAdd("BBBBBB", MK_WAVE, 0, 0);
+  CHECK(msgLogN == MSG_LOG, "it keeps the newest 96");
 }
 
 // ---------- v0.7.1 ----------
@@ -1504,7 +1588,7 @@ static void t_soak() {
     else if (friendsSoak && a < 97) {                                  // friends: waves in, the Friends screen, a moody relay
       int f = rand() % 4;
       if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
-      else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 167, 155); }
+      else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
       else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; }
       else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
     }
@@ -1630,6 +1714,7 @@ static std::vector<Test> tests = {
   { "v0.8: friend key and gift wrap", { t_friends_key0, t_friends_key, t_friends_key2 } },
   { "v0.8: friends off", { t_friends_off } },
   { "v0.8.1: friend checks every minute, naps still happen", { t_friends_nap } },
+  { "v0.9: message threads", { t_messages, t_messages2 } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },

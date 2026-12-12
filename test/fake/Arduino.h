@@ -347,6 +347,19 @@ class Preferences {
   int32_t getLong(const char* k, int32_t d = 0) { return has(k) ? (int32_t)atol(sim::nvs[k].c_str()) : d; }
   size_t putString(const char* k, const String& v) { put(k, v.s); return v.s.size(); }
   String getString(const char* k, const String& d = String()) { return has(k) ? String(sim::nvs[k]) : d; }
+  // Bytes are kept as hex so the settings file stays text
+  size_t putBytes(const char* k, const void* v, size_t n) {
+    static const char* hx = "0123456789abcdef"; std::string h; const uint8_t* b = (const uint8_t*)v;
+    for (size_t i = 0; i < n; i++) { h += hx[b[i] >> 4]; h += hx[b[i] & 15]; }
+    put(k, h); return n;
+  }
+  size_t getBytesLength(const char* k) { return has(k) ? sim::nvs[k].size() / 2 : 0; }
+  size_t getBytes(const char* k, void* buf, size_t max) {
+    if (!has(k)) return 0;
+    const std::string& h = sim::nvs[k]; size_t n = h.size() / 2; if (n > max) return 0;
+    for (size_t i = 0; i < n; i++) ((uint8_t*)buf)[i] = (uint8_t)strtoul(h.substr(i * 2, 2).c_str(), nullptr, 16);
+    return n;
+  }
 };
 
 // ---------- The storage area (FFat) ----------
@@ -595,7 +608,7 @@ namespace fonts {
 }
 #define TFT_WHITE 0xFFFF
 #define TFT_BLACK 0x0000
-enum textdatum_t { top_left, middle_center };
+enum textdatum_t { top_left, middle_center, middle_left, middle_right };
 
 class LGFX_Sprite {
   uint16_t* buf = nullptr; int W = 0, H = 0;
@@ -679,6 +692,8 @@ class LGFX_Sprite {
   void drawString(const char* t, int x, int y) {         // letters are drawn as little blocks: enough to see where text lands
     int w = textWidth(t), h = font->h;
     if (datum == middle_center) { x -= w / 2; y -= h / 2; }
+    else if (datum == middle_left) y -= h / 2;
+    else if (datum == middle_right) { x -= w; y -= h / 2; }
     int n = (int)strlen(t);
     for (int i = 0; i < n; i++) {
       if (t[i] == ' ') continue;

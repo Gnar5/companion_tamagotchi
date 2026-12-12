@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.2)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.9.0)
+// (v0.9.0: message threads. Menu > Friends > Chat: a ledger of everything sent and received with that friend,
+//          swipe to scroll; Send: wave, love and fart from the start, flowers (level 2), a ball (3), a snack (4),
+//          a song (5). Each arrives with its own effect. An envelope badge shows unread ones; tap it to read.)
 // (v0.8.2: fix: a wave tapped while it was checking in (right after opening Friends) was dropped with "One moment")
 // (v0.8.1: checks for waves every minute while awake, not every 5 minutes)
 // (v0.8.0: friend waves. Menu > Friends: pick a friend from the group, then Wave or Love. Waves come in every
@@ -146,7 +149,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.8.2"
+#define FW_VERSION      "0.9.0"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -231,9 +234,9 @@ enum Hat { HAT_NONE, HAT_FLOWER, HAT_PARTY, HAT_CROWN, HAT_SPINNER, HAT_COUNT,
 const char* HAT_NAME[] = { "none", "flower", "party", "crown", "spinner", "santa", "new year", "valentine", "st patrick", "easter", "july 4th", "halloween", "thanksgiving" };
 const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
-enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF };
+enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS };
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND };
 struct Btn { int x, y, w, h; };
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
 struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
@@ -516,7 +519,7 @@ void enterHouse(unsigned long now);
 // ---------- State: friend waves (through the relay) ----------
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
 struct Friend { char id[8]; uint8_t pet, pal; char name[17]; };
-struct WaveMsg { char who[8]; uint8_t kind; };    // kind 0 = wave, 1 = heart
+struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; };    // kind: see MsgKind; age: seconds since it was sent
 #define MAX_FRIENDS 12
 #define MAX_INBOX   6
 #define MAX_OUTBOX  5
@@ -544,6 +547,17 @@ void drawFriends(unsigned long now);
 void waveTick(float dt, unsigned long now);
 void drawWavePlane();
 void friendResults(unsigned long now);
+void drawThread(unsigned long now);
+void drawSend(unsigned long now);
+void threadTap(float x, float y, unsigned long now);
+void sendTap(float x, float y, unsigned long now);
+void threadScrollBy(int lines);
+void drawBadge();
+bool badgeTap(float x, float y, unsigned long now);
+void drawBouquet(float x, float y);
+void msgLoad();
+int unreadCount(const char* who);
+extern unsigned long flowersUntil;
 
 // ---------- State: reactions and toys ----------
 Fx fx[28];
@@ -1131,7 +1145,7 @@ void showLabelFor(const char* text, unsigned long ms) {
 void showLabel(const char* text) { showLabelFor(text, 2200); }
 
 void drawLabel(unsigned long now) {
-  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK || ui == UI_FRIENDS) return;       // the Character screen has no room for it
+  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;       // the Character screen has no room for it
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
@@ -1176,6 +1190,10 @@ void updateFx(float dt) {
       case FX_STAR:     drawStar(f.x, f.y, 1.5f + 2.5f * k, f.c); break;
       case FX_CRUMB:    fRect(f.x, f.y, 2, 2, f.c); break;
       case FX_CONFETTI: fRect(f.x, f.y, 3, 2, f.c); break;
+      case FX_STINK:                                     // a fart cloud: big, green, and slow to fade
+        fCirc(f.x, f.y, 3 + 5 * (1 - k), blend(f.c, skyAt(f.y), (1 - k) * 0.7f));
+        if (k > 0.4f) { float w = sinf(f.life * 8) * 2; ln(f.x - 2 + w, f.y - 10, f.x + w, f.y - 14, { 110, 160, 70 }); }
+        break;
       default:          fCirc(f.x, f.y, 1 + 4 * (1 - k), blend(f.c, skyAt(f.y), 1 - k)); break;
     }
   }
@@ -1489,6 +1507,7 @@ void drawPet(unsigned long now) {
   Anchor A = drawCreature(P);
   drawHat(A, P.d, hatNow());
   if (sunnyOut() && !going && !dizzy) drawSunglasses(A, P.d);
+  if (millis() < flowersUntil && !going) drawBouquet(A.front - P.d * 2, A.fy + 6);   // flowers a friend sent
   if (going) { scaleOff(); return; }                                   // no umbrella or bubbles in the doorway
   if (petPal == PAL_FREE && random(100) < 4)           // Sparkle colors twinkle
     spawnFx(FX_STAR, wX(P.cx + random(-12, 13)), wY(A.top + random(4, 24)), 0, -10, 0.6f, { 255, 248, 210 });
@@ -2771,7 +2790,9 @@ void textAt(const char* s, int x, int y, Col c) {
 void menuLabel(int slot, char* out, size_t n) {
   if (menuPage == 0) {
     const char* names[4] = { "Snack", "Play", "More", "Friends" };
-    snprintf(out, n, "%s", names[slot]);
+    int unread = slot == 3 ? unreadCount(nullptr) : 0;
+    if (unread) snprintf(out, n, "%s %d", names[slot], unread);
+    else snprintf(out, n, "%s", names[slot]);
   } else if (slot == 0) snprintf(out, n, "Character");
   else if (slot == 1) snprintf(out, n, "Sound: %s", soundOn ? "on" : "off");
   else snprintf(out, n, "%s", slot == 2 ? "Back" : "Setup");
@@ -2893,11 +2914,54 @@ void lookTap(float x, float y, unsigned long now) {
 
 // ---------- Friend waves: the Friends screen, and waves arriving ----------
 void logLine(const char* event, const char* note);   // with the battery log, further down
-// Menu > Friends: pick a friend from the group (arrows or swipe), then Wave or Heart. It goes out within
-// seconds if WiFi is there. Waves coming in are collected every few minutes while it is awake and shown one at a
-// time: a paper plane flies in, it hops, and the label says who it is from. Nothing free-form is ever sent:
-// only the kind of wave, the owner's name from the setup page and the creature.
+// Menu > Friends: pick a friend from the group (arrows or swipe). Chat opens the thread with them (a ledger of what
+// went back and forth, newest at the bottom, swipe to scroll); Send opens a grid of things to send. It goes out within
+// seconds if WiFi is there. What comes in is collected every minute while it is awake, logged in the thread at once
+// (an envelope badge shows how many are unread), and played on screen when the creature is outside and free: a paper
+// plane flies in, then the thing itself (a ball to chase, a snack, flowers, a fart cloud, a song to dance to).
+// Nothing free-form is ever sent: only the kind, the owner's name from the setup page and the creature.
+enum MsgKind { MK_WAVE, MK_HEART, MK_FART, MK_FLOWERS, MK_BALL, MK_SNACK, MK_SONG, MK_COUNT };
+const char* MSG_NAME[MK_COUNT]  = { "wave", "heart", "fart", "flowers", "ball", "snack", "song" };
+const char* MSG_LABEL[MK_COUNT] = { "Wave", "Love", "Fart", "Flowers", "Ball", "Snack", "Song" };
+const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!", "sent flowers!", "sent a ball!", "sent a snack!", "sent a song!" };
+const uint8_t MSG_LEVEL[MK_COUNT] = { 1, 1, 1, 2, 3, 4, 5 };      // the level that unlocks sending each one
+
+// The ledger: the last MSG_LOG things sent or received, with every friend, oldest first. Kept across restarts.
+struct MsgLog { char who[7]; uint8_t kind; uint8_t flags; uint32_t when; };   // flags: 1 = sent by us, 2 = not read yet
+#define MSG_LOG 96
+#define MSG_MINE 1
+#define MSG_UNREAD 2
+MsgLog msgLog[MSG_LOG];
+int msgLogN = 0;
+int threadScroll = 0;              // lines scrolled up from the newest
+unsigned long flowersUntil = 0;    // holding flowers someone sent
+
 bool friendsOn() { return relayUrl[0] && everSetUp && haveWifi; }
+
+void msgSave() { prefs.putBytes("msgs", msgLog, sizeof(MsgLog) * msgLogN); }
+void msgLoad() {
+  size_t n = prefs.getBytesLength("msgs");
+  if (n % sizeof(MsgLog) || n > sizeof(msgLog)) n = 0;
+  msgLogN = n ? (int)(prefs.getBytes("msgs", msgLog, n) / sizeof(MsgLog)) : 0;
+}
+void msgAdd(const char* who, uint8_t kind, uint8_t flags, uint32_t when) {
+  if (msgLogN == MSG_LOG) { memmove(msgLog, msgLog + 1, sizeof(MsgLog) * (MSG_LOG - 1)); msgLogN--; }
+  MsgLog& m = msgLog[msgLogN++];
+  strlcpy(m.who, who, sizeof(m.who));
+  m.kind = kind; m.flags = flags; m.when = when;
+  msgSave();
+}
+int unreadCount(const char* who) {
+  int n = 0;
+  for (int i = 0; i < msgLogN; i++) if ((msgLog[i].flags & MSG_UNREAD) && (!who || strcmp(msgLog[i].who, who) == 0)) n++;
+  return n;
+}
+void markRead(const char* who) {
+  bool changed = false;
+  for (int i = 0; i < msgLogN; i++) if ((msgLog[i].flags & MSG_UNREAD) && strcmp(msgLog[i].who, who) == 0) { msgLog[i].flags &= ~MSG_UNREAD; changed = true; }
+  if (changed) msgSave();
+}
+uint32_t epochNow() { return timeOK ? (uint32_t)time(nullptr) : 0; }
 
 void friendLabel(const char* id, char* out, size_t n) {
   for (int i = 0; i < friendN; i++) {
@@ -2909,6 +2973,16 @@ void friendLabel(const char* id, char* out, size_t n) {
   }
   snprintf(out, n, "A friend");
 }
+// Just the name for the ledger: the owner's name, or the creature ("Kitten")
+void friendShort(const char* id, char* out, size_t n) {
+  for (int i = 0; i < friendN; i++) {
+    if (strcmp(friends[i].id, id) != 0) continue;
+    if (friends[i].name[0]) strlcpy(out, friends[i].name, n);
+    else strlcpy(out, PET_LABEL[friends[i].pet % PK_COUNT], n);
+    return;
+  }
+  strlcpy(out, "Friend", n);
+}
 
 void friendNoteSet(const char* text, unsigned long ms) {
   strlcpy(friendNote, text, sizeof(friendNote));
@@ -2918,11 +2992,13 @@ void friendNoteSet(const char* text, unsigned long ms) {
 void queueWave(int kind, unsigned long now) {
   if (!friendN) return;
   if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down a little!", 2500); return; }
-  // Safe even while a request is running: that request only sends the waves that were waiting when it began,
+  // Safe even while a request is running: that request only sends what was waiting when it began,
   // and this one goes on the next visit, straight after.
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
   outbox[outboxN].kind = (uint8_t)kind;
   outboxN++;
+  msgAdd(friends[friendSel].id, (uint8_t)kind, MSG_MINE, epochNow());
+  threadScroll = 0;
   friendNextAt = now;                                    // go now
   friendNoteSet("Sending...", 20000);
   sfxPoint();
@@ -2941,7 +3017,15 @@ void friendResults(unsigned long now) {
     friendSel = 0;
     for (int i = 0; i < friendN; i++) if (strcmp(friends[i].id, keep) == 0) friendSel = i;
     int got = 0;
-    for (int i = 0; i < netInboxN; i++) if (inboxN < MAX_INBOX) { inbox[inboxN++] = netInbox[i]; got++; }
+    uint32_t e = epochNow();
+    bool looking = ui == UI_THREAD && friendN;           // the thread with this friend is open: it is read already
+    for (int i = 0; i < netInboxN; i++) {
+      const WaveMsg& w = netInbox[i];
+      bool seen = looking && strcmp(friends[friendSel].id, w.who) == 0;
+      msgAdd(w.who, w.kind, seen ? 0 : MSG_UNREAD, e && e > w.age ? e - w.age : e);
+      if (inboxN < MAX_INBOX) inbox[inboxN++] = w;
+      got++;
+    }
     netInboxN = 0;
     if (got) { char n[16]; snprintf(n, sizeof(n), "%d", got); logLine("waves in", n); }
     if (sent > 0) {
@@ -2960,23 +3044,56 @@ void friendResults(unsigned long now) {
   else friendNextAt = now + FRIEND_CHECK_S * 1000UL;
 }
 
-// A wave that came in: wait for a good moment, fly it in, then say who it is from
+void sfxFart() { beep(110, 140); beep(82, 200); beep(98, 120); }
+void sfxSong() { beep(523, 120); beep(659, 120); beep(784, 120); beep(659, 120); beep(880, 240); }
+
+// Something that came in, arriving on screen once the paper plane lands
 void waveArrive(unsigned long now) {
   char who[28], msg[48];
   friendLabel(waveNow.who, who, sizeof(who));
-  if (waveNow.kind == 1) {
-    snprintf(msg, sizeof(msg), "%s sent a heart!", who);
-    for (int i = 0; i < 6; i++) spawnFx(FX_HEART, pet.x + random(-12, 13), petTopY(), random(-12, 13), -34, 1.2f, { 236, 64, 100 });
-  } else {
-    snprintf(msg, sizeof(msg), "%s waved hi!", who);
-    burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 });
+  int kind = waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;   // a kind from a newer version shows as a wave
+  snprintf(msg, sizeof(msg), "%s %s", who, MSG_GOT[kind]);
+  switch (kind) {                                        // the needs first, so a level-up label cannot hide who it is from
+    case MK_HEART:
+      gainNeed(needLove, 3.0f);
+      for (int i = 0; i < 6; i++) spawnFx(FX_HEART, pet.x + random(-12, 13), petTopY(), random(-12, 13), -34, 1.2f, { 236, 64, 100 });
+      sfxCatch();
+      break;
+    case MK_FART:                                        // a green cloud, and a face
+      gainNeed(needFun, 2.0f);
+      for (int i = 0; i < 9; i++) spawnFx(FX_STINK, pet.x - pet.dir * random(4, 20), petMidY() + random(-6, 10), random(-10, 11), -random(3, 10), 2.2f + random(0, 80) / 100.0f, { 140, 200, 80 });
+      grumpyUntil = now + 2500;
+      pet.dir = -pet.dir;
+      sfxFart();
+      break;
+    case MK_FLOWERS:
+      gainNeed(needLove, 4.0f);
+      flowersUntil = now + 30000;
+      burst(FX_HEART, pet.x, petTopY(), 3, { 255, 150, 190 });
+      sfxCatch();
+      break;
+    case MK_BALL:                                        // dropped in from the side: fetch
+      throwBall(pet.x < 120 ? 196 : 44, 60, pet.x < 120 ? -70 : 70, -20, now);
+      sfxCatch();
+      break;
+    case MK_SNACK:
+      dropTreat(false, now);
+      sfxCatch();
+      break;
+    case MK_SONG:
+      gainNeed(needFun, 2.0f);
+      danceUntil = now + 6000;
+      sfxSong();
+      break;
+    default:
+      gainNeed(needLove, 2.0f);
+      burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 });
+      sfxCatch();
+      break;
   }
-  gainNeed(needLove, 3.0f);                              // first, so a level-up label cannot hide who it is from
   playXp(PLAY_OTHER, 1.0f);
   showLabelFor(msg, 4000);
-  startHop(12);
-  sfxCatch();
-  (void)now;
+  if (kind != MK_FART) startHop(12);
 }
 void waveTick(float dt, unsigned long now) {
   if (waveT >= 0) {
@@ -2985,11 +3102,48 @@ void waveTick(float dt, unsigned long now) {
     return;
   }
   if (!inboxN || now < nextWaveShowAt || ui != UI_WORLD || gameOn || hideState || petInside || petAsleep() || hopT >= 0) return;
+  if (ball.on || treat.on || now < eatUntil) return;     // let a ball or a snack already on the way finish first
   waveNow = inbox[0];
   for (int i = 1; i < inboxN; i++) inbox[i - 1] = inbox[i];
   inboxN--;
   waveT = 0;
   nextWaveShowAt = now + 7000;
+}
+
+// The little picture for each kind (ledger, Send grid, and riding on the paper plane)
+void drawMsgIcon(int kind, float x, float y) {
+  switch (kind) {
+    case MK_WAVE: {                                      // a waving hand
+      Col skin = { 255, 206, 150 };
+      fRR(x - 4, y - 1, 8, 7, 3, skin);
+      for (int i = 0; i < 4; i++) fRR(x - 4 + i * 2.2f, y - 6 + (i == 0 || i == 3 ? 1 : 0), 2, 6, 1, skin);
+      fRR(x + 3, y, 3, 2, 1, skin);
+      ln(x - 7, y - 5, x - 6, y - 2, { 120, 120, 140 }); ln(x + 7, y - 6, x + 6, y - 3, { 120, 120, 140 });
+      break;
+    }
+    case MK_HEART: drawHeart(x, y - 1, 4, { 236, 64, 100 }); break;
+    case MK_FART:
+      fCirc(x - 3, y + 1, 3.5f, { 150, 206, 90 }); fCirc(x + 2, y - 2, 4, { 130, 190, 80 }); fCirc(x + 4, y + 2, 3, { 160, 214, 100 });
+      dot(x - 6, y - 5, { 110, 160, 70 }); dot(x + 7, y - 6, { 110, 160, 70 });
+      break;
+    case MK_FLOWERS:
+      ln(x, y + 6, x - 3, y - 1, { 70, 150, 84 }); ln(x, y + 6, x, y - 2, { 70, 150, 84 }); ln(x, y + 6, x + 3, y - 1, { 70, 150, 84 });
+      fCirc(x - 3, y - 2, 2.2f, { 255, 120, 170 }); fCirc(x + 3, y - 2, 2.2f, { 180, 130, 255 }); fCirc(x, y - 4, 2.2f, { 255, 214, 96 });
+      break;
+    case MK_BALL:
+      fCirc(x, y, 5, { 240, 70, 70 }); ln(x - 5, y, x + 5, y, C_WHITE);
+      break;
+    case MK_SNACK: drawCookie(x, y, 5); break;
+    case MK_SONG: drawNote(x - 3, y + 3, { 96, 140, 240 }); drawNote(x + 3, y + 1, { 96, 140, 240 }); break;
+    default: drawStar(x, y, 4, { 255, 214, 96 }); break;
+  }
+}
+void drawBouquet(float x, float y) {                     // held in front of it while flowersUntil lasts
+  Col stem = { 70, 150, 84 };
+  lnThick(x, y + 9, x - 5, y - 2, stem); lnThick(x, y + 9, x, y - 4, stem); lnThick(x, y + 9, x + 5, y - 2, stem);
+  fCirc(x - 5, y - 3, 3.2f, { 255, 120, 170 }); fCirc(x + 5, y - 3, 3.2f, { 180, 130, 255 }); fCirc(x, y - 6, 3.2f, { 255, 214, 96 });
+  dot(x - 5, y - 3, C_WHITE); dot(x + 5, y - 3, C_WHITE); dot(x, y - 6, { 230, 120, 60 });
+  fTri(x - 4, y + 3, x + 4, y + 3, x, y + 10, { 250, 246, 236 });  // paper wrap
 }
 void drawWavePlane() {
   if (waveT < 0 || ui != UI_WORLD) return;
@@ -2997,8 +3151,50 @@ void drawWavePlane() {
   Col paper = { 250, 250, 252 }, fold = { 196, 204, 222 };
   fTri(x - 13, y - 5, x + 13, y, x - 13, y + 6, paper);              // a paper plane, nose first
   fTri(x - 13, y + 2, x + 13, y, x - 5, y + 10, fold);
-  if (waveNow.kind == 1) drawHeart(x - 20, y + 2, 3.2f, { 236, 64, 100 });
+  if (waveNow.kind != MK_WAVE) drawMsgIcon(waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE, x - 21, y + 2);
   for (int i = 1; i <= 4; i++) fRect(x - 16 - i * 6, y + 2 + sinf(waveT * 9 + i) * 2, 2, 2, blend(skyAt(y), C_WHITE, 0.6f));
+}
+// The envelope in the corner while something is unread. Tap it to open that thread.
+#define BADGE_X 186
+#define BADGE_Y 52
+void drawBadge() {
+  int n = unreadCount(nullptr);
+  if (!n || ui != UI_WORLD || gameOn) return;
+  float bob = sinf(nowS * 3) * 1.2f, y = BADGE_Y + bob;
+  fRR(BADGE_X - 11, y - 7, 22, 15, 3, { 250, 246, 236 });
+  ln(BADGE_X - 10, y - 6, BADGE_X, y + 1, { 150, 150, 170 }); ln(BADGE_X + 10, y - 6, BADGE_X, y + 1, { 150, 150, 170 });
+  fCirc(BADGE_X + 10, y - 7, 6, { 232, 70, 80 });
+  char num[12]; snprintf(num, sizeof(num), "%d", n > 9 ? 9 : n);
+  canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center); canvas.setTextColor(TFT_WHITE);
+  canvas.drawString(num, BADGE_X + 10, ri(y - 7));
+}
+void openThread(unsigned long now) {
+  ui = UI_THREAD; uiUntil = now + 60000; threadScroll = 0;
+  if (friendN) markRead(friends[friendSel].id);
+}
+// The badge was tapped: open the thread with whoever sent the oldest unread one
+bool badgeTap(float x, float y, unsigned long now) {
+  if (!unreadCount(nullptr) || hypotf(x - BADGE_X, y - BADGE_Y) > 16) return false;
+  for (int i = 0; i < msgLogN; i++) {
+    if (!(msgLog[i].flags & MSG_UNREAD)) continue;
+    for (int j = 0; j < friendN; j++) if (strcmp(friends[j].id, msgLog[i].who) == 0) { friendSel = j; openThread(now); return true; }
+    msgLog[i].flags &= ~MSG_UNREAD;                       // from someone no longer in the group
+  }
+  msgSave();
+  ui = UI_FRIENDS; uiUntil = now + 60000;
+  return true;
+}
+
+void drawFriendCreature(const Friend& f, float cx, float gy, float s) {
+  float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
+  dayAmt = 1; weather = W_CLEAR; petKind = f.pet % PK_COUNT; petPal = f.pal % PAL_COUNT;
+  Pose P;
+  P.cx = cx; P.gy = gy; P.d = -1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = sinf(nowS * 2) * 1.2f; P.f1 = 0; P.f2 = 0;
+  P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
+  scaleOn(cx, gy, s);
+  drawCreature(P);
+  scaleOff();
+  dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
 }
 
 void drawFriends(unsigned long now) {
@@ -3013,15 +3209,7 @@ void drawFriends(unsigned long now) {
   } else {
     const Friend& f = friends[friendSel % friendN];
     fEll(120, 99, 48, 7, { 48, 54, 92 });                             // their creature, on a little stage
-    float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
-    dayAmt = 1; weather = W_CLEAR; petKind = f.pet % PK_COUNT; petPal = f.pal % PAL_COUNT;
-    Pose P;
-    P.cx = 120; P.gy = 98; P.d = -1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = sinf(nowS * 2) * 1.2f; P.f1 = 0; P.f2 = 0;
-    P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
-    scaleOn(120, 98, 1.7f);
-    drawCreature(P);
-    scaleOff();
-    dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
+    drawFriendCreature(f, 120, 98, 1.7f);
     char who[28];
     friendLabel(f.id, who, sizeof(who));
     fRR(45, 106, 150, 24, 9, { 250, 246, 236 });
@@ -3031,14 +3219,19 @@ void drawFriends(unsigned long now) {
     if (canvas.textWidth(who) > 112) canvas.setFont(&fonts::Font0);
     textAt(who, 120, 118, C_INK);
     fRR(45, 140, 72, 30, 10, { 250, 246, 236 });
-    fRR(123, 140, 72, 30, 10, { 250, 246, 236 });
+    fRR(123, 140, 72, 30, 10, { 96, 196, 120 });
     canvas.setFont(&fonts::FreeSansBold9pt7b);
-    textAt("Wave", 81, 155, C_INK);
-    drawHeart(144, 154, 3.5f, { 236, 64, 100 });
-    textAt("Love", 167, 155, C_INK);
+    int n = unreadCount(f.id);
+    char chat[12];
+    if (n) snprintf(chat, sizeof(chat), "Chat %d", n); else snprintf(chat, sizeof(chat), "Chat");
+    textAt(chat, 81, 155, C_INK);
+    textAt("Send", 159, 155, C_INK);
+    if (n) fCirc(112, 142, 4, { 232, 70, 80 });
+    for (int i = 0; i < friendN && friendN > 1; i++)                   // a dot for anyone else with something unread
+      if (i != friendSel && unreadCount(friends[i].id)) { fCirc(i < friendSel ? 47 : 193, 104, 3, { 232, 70, 80 }); }
     if (now < friendNoteUntil) { canvas.setFont(&fonts::Font2); textAt(friendNote, 120, 181, { 140, 230, 170 }); }
   }
-  fRR(84, 192, 72, 22, 9, { 96, 196, 120 });
+  fRR(84, 192, 72, 22, 9, { 150, 152, 170 });
   canvas.setFont(&fonts::FreeSansBold9pt7b);
   textAt("OK", 120, 203, C_INK);
 }
@@ -3049,8 +3242,127 @@ void friendsTap(float x, float y, unsigned long now) {
   if (!relayUrl[0] || !friendN) return;
   if (fabsf(y - 118) <= 13 && friendN > 1 && (x < 70 || x > 170)) { friendSel = (friendSel + (x < 120 ? -1 : 1) + friendN) % friendN; return; }
   if (y >= 136 && y <= 174) {
-    if (x >= 41 && x <= 120) queueWave(0, now);
-    else if (x > 120 && x <= 199) queueWave(1, now);
+    if (x >= 41 && x <= 120) openThread(now);
+    else if (x > 120 && x <= 199) { ui = UI_SEND; uiUntil = now + 60000; }
+  }
+}
+
+// ---------- The thread with one friend: a ledger, newest at the bottom ----------
+#define THREAD_ROWS 6
+void ageText(uint32_t when, char* out, size_t n) {
+  uint32_t e = epochNow();
+  if (!when || !e) { snprintf(out, n, " "); return; }
+  long s = e > when ? (long)(e - when) : 0;
+  if (s < 60) snprintf(out, n, "now");
+  else if (s < 3600) snprintf(out, n, "%ldm", s / 60);
+  else if (s < 86400) snprintf(out, n, "%ldh", s / 3600);
+  else snprintf(out, n, "%ldd", s / 86400);
+}
+int threadCount(const char* who) {
+  int n = 0;
+  for (int i = 0; i < msgLogN; i++) if (strcmp(msgLog[i].who, who) == 0) n++;
+  return n;
+}
+void drawThread(unsigned long now) {
+  canvas.fillScreen(c565({ 30, 34, 60 }));
+  if (!friendN) { ui = UI_FRIENDS; return; }
+  const Friend& f = friends[friendSel % friendN];
+  if (unreadCount(f.id)) markRead(f.id);                 // anything that came in while it is open is read
+  char who[28], name[17];
+  friendLabel(f.id, who, sizeof(who));
+  friendShort(f.id, name, sizeof(name));
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  if (canvas.textWidth(who) > 150) canvas.setFont(&fonts::Font2);
+  textAt(who, 120, 36, { 255, 194, 77 });
+  int total = threadCount(f.id);
+  if (threadScroll > total - THREAD_ROWS) threadScroll = total - THREAD_ROWS;
+  if (threadScroll < 0) threadScroll = 0;
+  int first = total - THREAD_ROWS - threadScroll;        // the index (within this thread) of the top row
+  if (total == 0) {
+    canvas.setFont(&fonts::Font2);
+    textAt("Nothing yet.", 120, 100, C_WHITE);
+    textAt("Tap Send to say hi!", 120, 120, C_WHITE);
+  }
+  int k = 0, row = 0;
+  for (int i = 0; i < msgLogN && row < THREAD_ROWS; i++) {
+    if (strcmp(msgLog[i].who, f.id) != 0) continue;
+    if (k++ < first) continue;
+    const MsgLog& m = msgLog[i];
+    bool mine = m.flags & MSG_MINE;
+    int y = 64 + (row + (total < THREAD_ROWS ? THREAD_ROWS - total : 0)) * 19;   // a short thread sits at the bottom
+    fRR(30, y - 8, 180, 17, 7, mine ? Col{ 64, 86, 140 } : Col{ 250, 246, 236 });
+    drawMsgIcon(m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE, 42, y);
+    char line[32];
+    snprintf(line, sizeof(line), "%s: %s", mine ? "You" : name, MSG_NAME[m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE]);
+    canvas.setFont(&fonts::Font2);
+    if (canvas.textWidth(line) > 118) canvas.setFont(&fonts::Font0);
+    canvas.setTextDatum(middle_left);
+    canvas.setTextColor(c565(mine ? C_WHITE : C_INK));
+    canvas.drawString(line, 54, y);
+    char age[8]; ageText(m.when, age, sizeof(age));
+    canvas.setFont(&fonts::Font0);
+    canvas.setTextDatum(middle_right);
+    canvas.setTextColor(c565(mine ? Col{ 190, 200, 230 } : Col{ 120, 116, 130 }));
+    canvas.drawString(age, 204, y);
+    row++;
+  }
+  if (first > 0) fTri(114, 52, 126, 52, 120, 46, { 180, 186, 210 });          // more above: swipe down
+  if (threadScroll > 0) fTri(114, 172, 126, 172, 120, 178, { 180, 186, 210 });   // more below: swipe up
+  if (now < friendNoteUntil) { canvas.setFont(&fonts::Font0); textAt(friendNote, 120, 181, { 140, 230, 170 }); }
+  fRR(46, 188, 70, 24, 9, { 150, 152, 170 });
+  fRR(124, 188, 70, 24, 9, { 96, 196, 120 });
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  textAt("Back", 81, 200, C_INK);
+  textAt("Send", 159, 200, C_INK);
+}
+void threadTap(float x, float y, unsigned long now) {
+  uiUntil = now + 60000;
+  if (y >= 184) {
+    if (x < 120) ui = UI_FRIENDS;
+    else { ui = UI_SEND; }
+  }
+}
+void threadScrollBy(int lines) {                         // + = older (swipe down), - = newer (swipe up)
+  threadScroll += lines;
+  if (threadScroll < 0) threadScroll = 0;
+}
+
+// ---------- The Send grid ----------
+void sendCell(int i, int& x, int& y) { int row = i / 3, col = i % 3; x = row < 2 ? 72 + col * 48 : 120; y = 84 + row * 42; }
+void drawSend(unsigned long now) {
+  canvas.fillScreen(c565({ 30, 34, 60 }));
+  if (!friendN) { ui = UI_FRIENDS; return; }
+  char name[17], title[32];
+  friendShort(friends[friendSel % friendN].id, name, sizeof(name));
+  snprintf(title, sizeof(title), "Send to %s", name);
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  if (canvas.textWidth(title) > 150) canvas.setFont(&fonts::Font2);
+  textAt(title, 120, 44, { 255, 194, 77 });
+  for (int i = 0; i < MK_COUNT; i++) {
+    int x, y; sendCell(i, x, y);
+    bool locked = level < MSG_LEVEL[i];
+    fRR(x - 22, y - 19, 44, 38, 9, locked ? Col{ 96, 100, 122 } : Col{ 250, 246, 236 });
+    if (!locked) drawMsgIcon(i, x, y - 6);
+    canvas.setFont(&fonts::Font0);
+    char lab[12];
+    if (locked) snprintf(lab, sizeof(lab), "Lv %d", MSG_LEVEL[i]); else snprintf(lab, sizeof(lab), "%s", MSG_LABEL[i]);
+    textAt(lab, x, locked ? y : y + 11, locked ? Col{ 210, 212, 226 } : C_INK);
+  }
+  if (now < friendNoteUntil) { canvas.setFont(&fonts::Font0); textAt(friendNote, 120, 184, { 140, 230, 170 }); }
+  fRR(84, 192, 72, 22, 9, { 150, 152, 170 });
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  textAt("Back", 120, 203, C_INK);
+}
+void sendTap(float x, float y, unsigned long now) {
+  uiUntil = now + 60000;
+  if (y >= 190 && x >= 78 && x <= 162) { ui = UI_THREAD; return; }
+  for (int i = 0; i < MK_COUNT; i++) {
+    int cx, cy; sendCell(i, cx, cy);
+    if (fabsf(x - cx) > 23 || fabsf(y - cy) > 20) continue;
+    if (level < MSG_LEVEL[i]) { char t[32]; snprintf(t, sizeof(t), "%s unlocks at level %d", MSG_LABEL[i], MSG_LEVEL[i]); friendNoteSet(t, 2500); return; }
+    queueWave(i, now);
+    openThread(now);
+    return;
   }
 }
 
@@ -3116,6 +3428,8 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_STATUS) { ui = UI_WORLD; return; }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
   if (ui == UI_FRIENDS) { friendsTap(x, y, now); return; }
+  if (ui == UI_THREAD) { threadTap(x, y, now); return; }
+  if (ui == UI_SEND) { sendTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (newTricks) {                                                     // first tap after an over-the-air update
@@ -3125,6 +3439,7 @@ void onTap(float x, float y, unsigned long now) {
     sfxJingle();
     return;
   }
+  if (badgeTap(x, y, now)) return;                                    // the unread envelope
   if (hideState) { hideTap(x, y, now); return; }
   if (petInside && overHouse(x, y)) { enterHouse(now); return; }       // it is indoors: look in
   if (overHouse(x, y) && !nearPet(x, y, 22)) { enterHouse(now); return; }   // the house, unless it was right on the creature
@@ -3147,6 +3462,11 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
     if (fabsf(dx) > fabsf(dy)) showLabel("The ball is outside!");
     else if (dy < 0) { ui = UI_STATUS; uiUntil = now + 9000; }
     else leaveHouse(now);
+    return;
+  }
+  if (ui == UI_THREAD || ui == UI_SEND) {                              // the thread scrolls; sideways does nothing here
+    uiUntil = now + 60000;
+    if (ui == UI_THREAD && fabsf(dy) > fabsf(dx)) threadScrollBy(dy > 0 ? 3 : -3);   // down = older, up = newer
     return;
   }
   if (ui == UI_FRIENDS && fabsf(dx) > fabsf(dy)) {                     // Friends screen: next or previous friend
@@ -4335,15 +4655,16 @@ void friendSync() {
     String line = text.substring(at, end);
     at = end + 1;
     const char* l = line.c_str();
-    char id[8]; int a = 0, b = 0, used = 0;
+    char id[8]; int a = 0, b = 0, used = 0; long age = 0;
     if (l[0] == 'f' && fN < MAX_FRIENDS && sscanf(l, "f %7s %d %d %n", id, &a, &b, &used) >= 3) {
       Friend& f = netFriends[fN++];
       strlcpy(f.id, id, sizeof(f.id));
       f.pet = (uint8_t)(a & 15); f.pal = (uint8_t)(b & 15);
       strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
-    } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d", id, &a) == 2) {
+    } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld", id, &a, &age) >= 2) {
       strlcpy(netInbox[wN].who, id, sizeof(netInbox[0].who));
       netInbox[wN].kind = (uint8_t)a;
+      netInbox[wN].age = age > 0 ? (uint32_t)age : 0;
       wN++;
     }
   }
@@ -4723,6 +5044,7 @@ void setup() {
   level = levelFor(xpF);
   hatSel = prefs.getUChar("hat", HAT_NONE) % HAT_COUNT;
   noHat = prefs.getBool("nohat", false);
+  msgLoad();
   soundOn = prefs.getBool("sound", false);
   bestScore = prefs.getUShort("best", 0);
   runMin = prefs.getFloat("runMin", 0);
@@ -4878,6 +5200,9 @@ void loop() {
   else if (ui == UI_STATUS) drawStatus();
   else if (ui == UI_LOOK) drawLook();
   else if (ui == UI_FRIENDS) drawFriends(now);
+  else if (ui == UI_THREAD) drawThread(now);
+  else if (ui == UI_SEND) drawSend(now);
+  else drawBadge();
   }
   drawLabel(now);
   presentFrame();
