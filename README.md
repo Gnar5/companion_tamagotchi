@@ -57,16 +57,26 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 
 - Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.10.2)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
-- Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards (Dec 12) are confirmed on real hardware. Message threads (v0.9.0) are published and not yet confirmed on a board.
-- The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group: 774924 and D0C258.
+- Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
+- Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
+- Published but not yet checked on a board: message threads and the things to send beyond a wave (v0.9.0), lines that stay up until tapped and the dance-trick music (v0.10.1).
+- The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group and have the voice on: 774924 and D0C258. It keeps the last 50 lines each unit said, for review.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
 
 ## Where it's going
 
-Planned, not built yet:
+### Before the gifts go out (Dec 22)
+
+- **Two more boards:** flash them, then add their unit IDs to the relay group and to the update list.
+- **The voice:** read the logged lines over a few days and tune the prompt until the creatures feel real, not like greeting cards. Then decide whether it is on for every gift (`TALK_UNITS = "*"`).
+- **Check on the boards:** message threads and each thing you can send, the bubble staying up, the dance music.
+- **Battery life:** a day's battery log with 60-second friend checks and the voice on.
+- **The rest of the hardware:** order about 6 more boards and 2 battery packs, and print the cases (a keychain-style shell with room for the battery).
+- **Before wrapping:** a gift-wrap reset on each unit (key G twice), and maybe a small quick-start card.
+
+### After Christmas
 
 - **Level rewards 9 to 20.** A yard toy, string lights, more hats, a bookshelf, a magic trick, a garden, a fish tank, a telescope, a golden crown. They arrive over the air as owners level up.
-- **A printed case.** A keychain-style shell with room for the battery.
 - **More things to send.** New message kinds as level rewards 9 to 20.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
