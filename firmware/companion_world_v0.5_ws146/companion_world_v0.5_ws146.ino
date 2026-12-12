@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.9.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.0)
+// (v0.10.0: its voice. Where the relay has it switched on, Claude writes short lines it says in a speech bubble now
+//           and then (and sometimes when booped), what it thinks when something arrives from a friend, a tune for
+//           each song sent to a friend, and now and then a tune to hum (sound on). Key Y: say the next line now.)
 // (v0.9.1: personalities spread out properly (every unit came out nearly the same before): a third each Mellow,
 //          Steady and Peppy, seven favorite weathers that suit the scene, two more habits (a wiggle, a blown kiss).
 //          The battery log's start-up line now says "updated over the air" or "vX would not start; back on this one".)
@@ -123,6 +126,7 @@
 //   T test the secure (HTTPS) connection
 //   N no naps until the next restart (for working at the bench: a nap drops the Serial Monitor)
 //   F friends: the relay, the roster, waves waiting; and check the relay now
+//   Y say the next line now (its voice; only if the relay sends lines)
 //   U check for an over-the-air update now, and install it straight away if there is one
 //   G reset for gift wrapping (type it twice): forgets the WiFi, name, city, progress and battery log,
 //     keeps the creature and its colors, then switches off. The next start is the Setup screen.
@@ -152,7 +156,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.9.1"
+#define FW_VERSION      "0.10.0"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -524,7 +528,8 @@ void enterHouse(unsigned long now);
 // ---------- State: friend waves (through the relay) ----------
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
 struct Friend { char id[8]; uint8_t pet, pal; char name[17]; };
-struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; };    // kind: see MsgKind; age: seconds since it was sent
+struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; };   // kind: see MsgKind; age: seconds since sent;
+                                                                                              // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
 #define MAX_INBOX   6
 #define MAX_OUTBOX  5
@@ -545,6 +550,21 @@ volatile int netFriendN = -1, netInboxN = 0, netOutSent = 0, relayStatus = 0;
 volatile bool wantFriendResults = false, netFriendsOnly = false;
 char relayWhy[40] = "";
 float waveT = -1;                  // 0..1 while a wave flies in, -1 = none
+
+// ---------- State: its voice (lines and tunes written by Claude, through the relay) ----------
+// Nothing here runs unless the relay sends lines, which it does only for units switched on there.
+#define TALK_LINES 4
+char talkIdle[TALK_LINES][46], talkTap[TALK_LINES][46];   // things to say now and then, and when tapped
+int talkIdleN = 0, talkTapN = 0;
+char humTune[200] = "";            // a tune to hum: "title|hz:ms,hz:ms,..."
+char sayText[48] = "";             // what is in its speech bubble right now
+unsigned long sayUntil = 0, nextSayAt = 0, nextHumAt = 0;
+struct TalkReact { char who[8]; uint8_t kind; char text[46]; };
+char netIdle[TALK_LINES][46], netTap[TALK_LINES][46], netHum[200];   // handed over by the internet task
+TalkReact netReact[MAX_INBOX];
+volatile int netIdleN = 0, netTapN = 0, netReactN = 0;
+void say(const char* text, unsigned long ms);
+bool popLine(char lines[][46], int& n, char* out, size_t outN);
 WaveMsg waveNow;
 bool friendsOn();
 void friendsTap(float x, float y, unsigned long now);
@@ -1552,7 +1572,7 @@ void drawPet(unsigned long now) {
     Col dark = { 70, 72, 90 };
     float gx = A.hx - P.d * 2, gy = A.top - 10 + sinf(nowS * 5) * 1.5f;
     fCirc(gx - 4, gy, 3.5f, dark); fCirc(gx + 1, gy - 2, 4.5f, dark); fCirc(gx + 6, gy, 3.5f, dark);
-  } else if (now < bubbleUntil && !gameOn) {
+  } else if (now < bubbleUntil && !gameOn && now >= sayUntil) {     // (its speech bubble wins over a thought bubble)
     drawBubble(A, P.d, bubbleIcon);
   }
   scaleOff();
@@ -2012,6 +2032,10 @@ void doBoop(unsigned long now) {
   startHop(9);
   spawnFx(FX_HEART, pet.x, petTopY(), 0, -26, 0.9f, { 236, 64, 100 });
   sfxBoop();
+  if (talkTapN && random(3) == 0 && now >= sayUntil) {  // now and then a boop gets a line back
+    char line[46];
+    if (popLine(talkTap, talkTapN, line, sizeof(line))) say(line, 3500);
+  }
   gainNeed(needFun, 1.5f);
   gainNeed(needLove, 1.0f);
   playXp(PLAY_OTHER, 0.5f);
@@ -3060,6 +3084,13 @@ void friendResults(unsigned long now) {
       got++;
     }
     netInboxN = 0;
+    for (int i = 0; i < netReactN; i++)                  // what it will say about each one when it arrives on screen
+      for (int j = inboxN - 1; j >= 0; j--)
+        if (!inbox[j].react[0] && inbox[j].kind == netReact[i].kind && strcmp(inbox[j].who, netReact[i].who) == 0) { strlcpy(inbox[j].react, netReact[i].text, sizeof(inbox[j].react)); break; }
+    for (int i = 0; i < netIdleN && talkIdleN < TALK_LINES; i++) strlcpy(talkIdle[talkIdleN++], netIdle[i], sizeof(talkIdle[0]));
+    for (int i = 0; i < netTapN && talkTapN < TALK_LINES; i++) strlcpy(talkTap[talkTapN++], netTap[i], sizeof(talkTap[0]));
+    if (netHum[0] && !humTune[0]) strlcpy(humTune, netHum, sizeof(humTune));
+    netIdleN = netTapN = netReactN = 0;
     if (got) { char n[16]; snprintf(n, sizeof(n), "%d", got); logLine("waves in", n); }
     if (sent > 0) {
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
@@ -3078,11 +3109,110 @@ void friendResults(unsigned long now) {
 }
 
 void sfxFart() { beep(110, 140); beep(82, 200); beep(98, 120); }
+
+// ---------- Its voice ----------
+void say(const char* text, unsigned long ms) {
+  strlcpy(sayText, text, sizeof(sayText));
+  sayUntil = millis() + ms;
+}
+// Take the first line from a list of lines
+bool popLine(char lines[][46], int& n, char* out, size_t outN) {
+  if (n <= 0) return false;
+  strlcpy(out, lines[0], outN);
+  for (int i = 1; i < n; i++) memcpy(lines[i - 1], lines[i], sizeof(lines[0]));
+  n--;
+  return true;
+}
+// Play "title|hz:ms,hz:ms,..." (0 hz = a rest). Returns how long it lasts. The notes only sound with the sound on.
+unsigned long playTune(const char* data, char* title, size_t titleN) {
+  const char* bar = strchr(data, '|');
+  if (!bar) return 0;
+  size_t tl = (size_t)(bar - data);
+  if (title && titleN) { if (tl >= titleN) tl = titleN - 1; memcpy(title, data, tl); title[tl] = 0; }
+  unsigned long total = 0;
+  int notes = 0;
+  for (const char* p = bar + 1; *p && notes < 20; notes++) {
+    int hz = 0, ms = 0;
+    if (sscanf(p, "%d:%d", &hz, &ms) != 2 || ms <= 0 || ms > 800 || hz < 0 || hz > 2000) break;
+    beep((uint16_t)hz, (uint16_t)ms);
+    total += ms;
+    const char* c = strchr(p, ',');
+    if (!c) break;
+    p = c + 1;
+  }
+  return total;
+}
+// A little about it and its day, for the relay to write lines that fit: creature, personality, mood, weather,
+// time of day, scene, level, season. Nothing about the owner beyond the first name the relay already has.
+String talkContext() {
+  const char* moodW[4] = { "sad", "glum", "okay", "happy" };
+  const char* habits[5] = { "hops", "spins", "looks around", "wiggles", "blows kisses" };
+  const char* sceneW[4] = { "desert", "forest", "beach", "city" };
+  const char* doing = gameOn ? "playing the hop game" : (petInside ? "inside its house" : (pet.mode == P_DANCE ? "dancing" : "hanging out"));
+  int mon = 0, mday = 0, yday = 0, hour = (int)dayHour;
+  const char* season = "";
+  if (localDate(mon, mday, yday, hour)) season = mon == 12 ? "christmas time" : (mon == 10 ? "halloween time" : (mon <= 2 ? "winter" : (mon <= 5 ? "spring" : (mon <= 8 ? "summer" : "fall"))));
+  char c[200];
+  snprintf(c, sizeof(c), "pet:%s;pep:%s;fav:%s;mood:%s;wx:%s;hour:%d;scene:%s;lv:%d;doing:%s;season:%s",
+           PET_NAME[petKind], pepWord(), favWord(), moodW[mood], WX_NAME[weather], hour, sceneW[scene % 4], level, doing, season);
+  (void)habits;
+  return String(c);
+}
+// Now and then it says something, or hums, while someone is around to see it
+void talkTick(unsigned long now) {
+  bool free = ui == UI_WORLD && !gameOn && !petAsleep() && !petInside && !hideState && waveT < 0 && now >= sayUntil;
+  bool around = now - lastTouchAt < 600000UL || now - lastMotionAt < 600000UL;
+  if (!free || !around) return;
+  if (talkIdleN && now > nextSayAt) {
+    char line[46];
+    if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 5000);
+    nextSayAt = now + random(15, 41) * 60000UL;
+    return;
+  }
+  if (soundOn && humTune[0] && now > nextHumAt && !isBedtime()) {
+    char title[24];
+    unsigned long ms = playTune(humTune, title, sizeof(title));
+    humTune[0] = 0;
+    nextHumAt = now + random(60, 151) * 60000UL;
+    if (ms) {
+      danceUntil = now + ms;
+      char line[48]; snprintf(line, sizeof(line), "Hmm hm... %s", title);
+      say(line, ms + 1500);
+    }
+  }
+}
+// Its speech bubble, above its head
+void drawSay(unsigned long now) {
+  if (now >= sayUntil || !sayText[0] || ui != UI_WORLD || petInside || hideState || gameOn) return;
+  char l1[48], l2[48] = "";
+  strlcpy(l1, sayText, sizeof(l1));
+  canvas.setFont(&fonts::Font2);
+  if (canvas.textWidth(l1) > 150) {                     // two lines, split at the space nearest the middle
+    int n = (int)strlen(l1), best = -1;
+    for (int i = 0; i < n; i++) if (l1[i] == ' ' && (best < 0 || abs(i - n / 2) < abs(best - n / 2))) best = i;
+    if (best > 0) { strlcpy(l2, l1 + best + 1, sizeof(l2)); l1[best] = 0; }
+  }
+  int w = canvas.textWidth(l1), w2 = l2[0] ? canvas.textWidth(l2) : 0;
+  if (w2 > w) w = w2;
+  if (w > 172) { canvas.setFont(&fonts::Font0); w = canvas.textWidth(l1); if (l2[0] && canvas.textWidth(l2) > w) w = canvas.textWidth(l2); }
+  int lh = canvas.fontHeight(), h = lh * (l2[0] ? 2 : 1) + 8;
+  w += 14;
+  float head = petTopY();
+  float cx = clampf(pet.x, 26 + w / 2.0f, 214 - w / 2.0f);
+  float top = fmaxf(head - 10 - h, 30);
+  Col paper = { 250, 250, 252 };
+  fTri(clampf(pet.x - 5, cx - w / 2 + 8, cx + w / 2 - 14), top + h - 1, clampf(pet.x + 5, cx - w / 2 + 14, cx + w / 2 - 8), top + h - 1, pet.x, fminf(head - 2, top + h + 8), paper);
+  fRR(cx - w / 2.0f, top, w, h, 8, paper);
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(c565(C_INK));
+  canvas.drawString(l1, ri(cx), ri(top + 4 + lh / 2.0f));
+  if (l2[0]) canvas.drawString(l2, ri(cx), ri(top + 4 + lh * 1.5f));
+}
 void sfxSong() { beep(523, 120); beep(659, 120); beep(784, 120); beep(659, 120); beep(880, 240); }
 
 // Something that came in, arriving on screen once the paper plane lands
 void waveArrive(unsigned long now) {
-  char who[28], msg[48];
+  char who[28], msg[64];
   friendLabel(waveNow.who, who, sizeof(who));
   int kind = waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;   // a kind from a newer version shows as a wave
   snprintf(msg, sizeof(msg), "%s %s", who, MSG_GOT[kind]);
@@ -3113,11 +3243,15 @@ void waveArrive(unsigned long now) {
       dropTreat(false, now);
       sfxCatch();
       break;
-    case MK_SONG:
+    case MK_SONG: {
       gainNeed(needFun, 2.0f);
-      danceUntil = now + 6000;
-      sfxSong();
+      char title[24] = "";
+      unsigned long ms = waveNow.tune[0] ? playTune(waveNow.tune, title, sizeof(title)) : 0;
+      if (!ms) { sfxSong(); ms = 6000; }
+      else snprintf(msg, sizeof(msg), "%s: \"%s\"", who, title);
+      danceUntil = now + (ms > 3000 ? ms : 3000);
       break;
+    }
     default:
       gainNeed(needLove, 2.0f);
       burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 });
@@ -3127,6 +3261,7 @@ void waveArrive(unsigned long now) {
   playXp(PLAY_OTHER, 1.0f);
   showLabelFor(msg, 4000);
   if (kind != MK_FART) startHop(12);
+  if (waveNow.react[0]) say(waveNow.react, 5500);       // and what it thinks of it
 }
 void waveTick(float dt, unsigned long now) {
   if (waveT >= 0) {
@@ -4654,10 +4789,19 @@ void friendSync() {
   int sending = outboxN;
   String body = String("unit=") + unitId + "&key=" + friendKey + "&name=" + urlEncode(ownerName) +
                 "&pet=" + String(petKind) + "&pal=" + String((int)petPal);
+  bool songOut = false;
   if (sending) {
     body += "&out=";
-    for (int i = 0; i < sending; i++) { if (i) body += ","; body += outbox[i].who; body += ":"; body += String((int)outbox[i].kind); }
+    for (int i = 0; i < sending; i++) {
+      if (i) body += ",";
+      body += outbox[i].who; body += ":"; body += String((int)outbox[i].kind);
+      if (outbox[i].kind == MK_SONG) songOut = true;
+    }
   }
+  // Its voice: ask for more lines when running low (the relay only answers if the voice is switched on there)
+  int wi = talkIdleN < 2 ? TALK_LINES - talkIdleN : 0, wp = talkTapN < 2 ? TALK_LINES - talkTapN : 0, wh = humTune[0] ? 0 : 1;
+  if (wi || wp || wh) body += "&wi=" + String(wi) + "&wp=" + String(wp) + "&wh=" + String(wh);
+  if (wi || wp || wh || songOut) body += "&ctx=" + urlEncode(talkContext());
   WiFiClientSecure tls;
   HTTPClient http;
   tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
@@ -4683,7 +4827,8 @@ void friendSync() {
     return;
   }
   relayWhy[0] = 0;
-  int fN = 0, wN = 0;
+  int fN = 0, wN = 0, tiN = 0, tpN = 0, rN = 0;
+  netHum[0] = 0;
   unsigned int at = 0;
   while (at < text.length()) {                           // one line per friend ("f") and per wave ("w")
     int end = text.indexOf('\n', at);
@@ -4697,18 +4842,32 @@ void friendSync() {
       strlcpy(f.id, id, sizeof(f.id));
       f.pet = (uint8_t)(a & 15); f.pal = (uint8_t)(b & 15);
       strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
-    } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld", id, &a, &age) >= 2) {
-      strlcpy(netInbox[wN].who, id, sizeof(netInbox[0].who));
-      netInbox[wN].kind = (uint8_t)a;
-      netInbox[wN].age = age > 0 ? (uint32_t)age : 0;
-      wN++;
+    } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld %n", id, &a, &age, &used) >= 2) {
+      WaveMsg& w = netInbox[wN++];
+      strlcpy(w.who, id, sizeof(w.who));
+      w.kind = (uint8_t)a;
+      w.age = age > 0 ? (uint32_t)age : 0;
+      strlcpy(w.tune, used > 0 ? l + used : "", sizeof(w.tune));   // a song's tune, if it came with one
+      w.react[0] = 0;
+    } else if (l[0] == 't' && strlen(l) > 4 && (l[2] == 'i' || l[2] == 'p')) {   // a line to say: "t i ..." now and then, "t p ..." when tapped
+      if (l[2] == 'i' && tiN < TALK_LINES) strlcpy(netIdle[tiN++], l + 4, sizeof(netIdle[0]));
+      if (l[2] == 'p' && tpN < TALK_LINES) strlcpy(netTap[tpN++], l + 4, sizeof(netTap[0]));
+    } else if (l[0] == 'h' && l[1] == ' ') {                                        // a tune to hum
+      strlcpy(netHum, l + 2, sizeof(netHum));
+    } else if (l[0] == 'r' && rN < MAX_INBOX && sscanf(l, "r %7s %d %n", id, &a, &used) >= 2 && used > 0) {   // what it says about one that came in
+      strlcpy(netReact[rN].who, id, sizeof(netReact[0].who));
+      netReact[rN].kind = (uint8_t)a;
+      strlcpy(netReact[rN].text, l + used, sizeof(netReact[0].text));
+      rN++;
     }
   }
   netInboxN = wN;
+  netIdleN = tiN; netTapN = tpN; netReactN = rN;
   netOutSent = sending;
   netFriendN = fN;
   wantFriendResults = true;
-  Serial.printf("  %d friend%s in the group, %d wave%s in, %d out.\n", fN, fN == 1 ? "" : "s", wN, wN == 1 ? "" : "s", sending);
+  Serial.printf("  %d friend%s in the group, %d wave%s in, %d out.%s\n", fN, fN == 1 ? "" : "s", wN, wN == 1 ? "" : "s", sending,
+                (tiN || tpN || netHum[0]) ? " New things to say." : "");
 }
 
 // Call while WiFi is connected. Returns true if the weather came through.
@@ -5001,6 +5160,11 @@ void handleInput(unsigned long now) {
       case 'M': logFastUntil = now + 3UL * 3600000UL; nextLogAt = now;
                 Serial.println("Battery log: a line every minute for the next 3 hours (until a restart)."); break;
       case 'W': logWipe(); break;
+      case 'Y': { char line[46];                              // say the next line now (to try the voice)
+                  if (popLine(talkIdle, talkIdleN, line, sizeof(line))) { say(line, 5000); Serial.printf("Saying: %s\n", line); }
+                  else Serial.println("Nothing to say yet: the voice is off on the relay, or no lines have come in.");
+                  Serial.printf("Lines waiting: %d to say, %d for taps, hum %s.\n", talkIdleN, talkTapN, humTune[0] ? "ready" : "none");
+                  break; }
       case 'F': Serial.printf("Friends: relay %s, %s. %d in the roster, %d waves waiting to show, %d to send. Last answer %d %s\n",
                               relayUrl[0] ? relayUrl : "(none set)", friendsOn() ? "on" : "off", friendN, inboxN, outboxN, (int)relayStatus, relayWhy);
                 for (int i = 0; i < friendN; i++) Serial.printf("  %s  %s %s (%s)\n", friends[i].id, friends[i].name[0] ? friends[i].name : "-", PET_NAME[friends[i].pet % PK_COUNT], PALS[friends[i].pet % PK_COUNT][friends[i].pal % PAL_COUNT].name);
@@ -5150,6 +5314,8 @@ void setup() {
   nextBubbleAt = now + 8000;
   nextJoyAt = now + 20000;
   nextQuirkAt = now + 30000;
+  nextSayAt = now + random(2, 7) * 60000UL;   // its first line a few minutes in (if the voice is on)
+  nextHumAt = now + random(15, 41) * 60000UL;
   nextSaveAt = now + 15UL * 60UL * 1000UL;
   nextChargeSnackAt = now + 20000;
   lastTouchAt = now;
@@ -5159,7 +5325,7 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | Y say a line | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
@@ -5213,6 +5379,7 @@ void loop() {
   hideTick(now);
   if (ui == UI_HOUSE) updateRoom(dt, now);
   waveTick(dt, now);
+  talkTick(now);
   logTick(now);
 
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); }
@@ -5228,6 +5395,7 @@ void loop() {
   drawPet(now);
   drawBuddy();
   drawWavePlane();
+  drawSay(now);
   drawBall();
   sceneFront();
   drawParticles(dt);

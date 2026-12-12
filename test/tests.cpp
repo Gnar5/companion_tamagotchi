@@ -814,7 +814,7 @@ static void t_regress_touch() {
   pet.x = 120; pet.mode = P_IDLE;
   tap(200, 40); run(300);                           // (the first touch of the day away from the creature is a hello)
   tap(70, groundY(70) + 4);
-  run(4000);
+  for (int i = 0; i < 40 && gotoUntil; i++) run(100);   // until it gets there (it may wander off again a few seconds later)
   CHECK(fabsf(pet.x - 70) < 6, "tap the ground: it walks over");
   // status card and menu
   swipe(120, 150, 120, 80, 150);
@@ -1252,6 +1252,10 @@ struct FakeRelay {
   std::vector<std::string> waiting;                 // "w <from> <kind> <age>" lines for this unit
   std::vector<std::string> received;                // "<to>:<kind>" items this unit sent
   int status = 200; std::string why;
+  bool talk = false;                                // the voice switched on for this unit
+  std::vector<std::string> react;                   // "r ..." lines to send with the next delivery
+  int asks = 0;
+  static int num(const std::string& b, const char* k) { size_t p = b.find(k); return p == std::string::npos ? 0 : atoi(b.c_str() + p + strlen(k)); }
   int answer(const std::string& body, std::string& reply) {
     if (status != 200) { reply = "err " + why + "\n"; return status; }
     size_t o = body.find("&out=");
@@ -1265,6 +1269,14 @@ struct FakeRelay {
     for (auto& l : roster) reply += l + "\n";
     for (auto& w : waiting) reply += w + "\n";
     waiting.clear();
+    if (body.find("&wi=") != std::string::npos) asks++;
+    if (talk) {
+      for (int i = 0; i < num(body, "&wi="); i++) reply += "t i Idle line " + std::to_string(asks) + "." + std::to_string(i) + "\n";
+      for (int i = 0; i < num(body, "&wp="); i++) reply += "t p Tap line " + std::to_string(i) + "\n";
+      if (num(body, "&wh=")) reply += "h Desert Hum|523:340,0:170,659:340,784:680\n";
+      for (auto& r : react) reply += r + "\n";
+      react.clear();
+    }
     return 200;
   }
 };
@@ -1526,6 +1538,71 @@ static void t_personality() {
   CHECK(!bad, "favorites fit the scene");
 }
 
+// ---------- v0.10: its voice ----------
+static void t_voice() {
+  relayOn(); g_relay.talk = true;
+  bootLive(12); run(2000);
+  const std::string& b0 = sim::relayPosts[0];
+  CHECK(b0.find("&wi=4&wp=4&wh=1") != std::string::npos && b0.find("&ctx=pet%3A") != std::string::npos, "it asks for lines, with a little context about itself");
+  CHECK(b0.find("Sam") == std::string::npos && b0.find("season%3A") != std::string::npos, "the context is about the creature, its weather and the season");
+  CHECK(talkIdleN == 4 && talkTapN == 4 && strstr(humTune, "Desert Hum|") == humTune, "four lines to say, four for taps, and a tune to hum");
+  nextHideAt = millis() + 10 * 3600000UL;            // (no hide and seek in the middle of this)
+  size_t p0 = sim::relayPosts.size();
+  friendNextAt = millis(); run(3000);
+  CHECK(sim::relayPosts.size() > p0 && sim::relayPosts.back().find("&wi=") == std::string::npos, "with plenty in hand it stops asking");
+  // Now and then: a line in a speech bubble, while someone is around
+  lastTouchAt = millis(); nextSayAt = millis(); run(600);
+  CHECK(millis() < sayUntil && strcmp(sayText, "Idle line 1.0") == 0 && talkIdleN == 3, "it says the first line");
+  dumpFrame("say");
+  run(6000);
+  CHECK(millis() >= sayUntil, "for a few seconds");
+  CHECK(nextSayAt > millis() + 14 * 60000UL, "and not again for a while");
+  // Nobody around: nothing said
+  nextSayAt = millis(); lastTouchAt = lastMotionAt = millis() - 20 * 60000UL; noNaps = true; run(1000);
+  CHECK(millis() >= sayUntil, "nobody around: it keeps quiet");
+  lastTouchAt = lastMotionAt = millis();            // (naps stay off for the rest: this is about what it says)
+  // Boops sometimes get a line back
+  int saidTap = 0;
+  for (int i = 0; i < 20 && !saidTap; i++) { tap(pet.x, petMidY()); run(1300); if (strstr(sayText, "Tap line") && millis() < sayUntil + 1300) saidTap = 1; }
+  CHECK(saidTap, "a boop sometimes gets a line back");
+  // Humming, with the sound on
+  soundOn = true; lastTouchAt = millis(); nextSayAt = millis() + 3600000UL; nextHumAt = millis(); grumpyUntil = 0; sayUntil = 0; run(600);
+  CHECK(strstr(sayText, "Hmm hm... Desert Hum") && millis() < danceUntil && !humTune[0], "it hums its tune and sways along");
+  if (!strstr(sayText, "Hmm hm")) printf("    say '%s' until %lu now %lu hop %.2f wave %.2f inside %d asleep %d ui %d grumpy %lu hum '%s' next %lu hide %d nap %d game %d sound %d touch %lu\n", sayText, sayUntil, millis(), hopT, waveT, (int)petInside, (int)petAsleep(), (int)ui, grumpyUntil, humTune, nextHumAt, (int)hideState, (int)napping, (int)gameOn, (int)soundOn, lastTouchAt);
+  // A song from a friend, with its tune, and what it thinks of it
+  sayUntil = 0;
+  g_relay.waiting.push_back("w BBBBBB 6 10 Cactus Shuffle|523:340,659:340,784:340,1047:680");
+  g_relay.react.push_back("r BBBBBB 6 A song! My feet are tapping!");
+  bool sawTitle = false, sawReact = false, danced = false;
+  for (int i = 0; i < 4 * 60 * 10 && !(sawTitle && sawReact); i++) {
+    lastMotionAt = millis();
+    run(100);
+    if (strstr(labelBuf, "Sam's kitten: \"Cactus Shuffle\"") && millis() < labelUntil) sawTitle = true;
+    if (strstr(sayText, "My feet are tapping") && millis() < sayUntil) { if (!sawReact) dumpFrame("song_react"); sawReact = true; }
+    if (sawTitle && millis() < danceUntil) danced = true;
+  }
+  CHECK(sawTitle && sawReact && danced, "a friend's song plays its own tune with its title, and it says what it thinks");
+  // A song with a broken tune still arrives (its own tune plays)
+  g_relay.waiting.push_back("w BBBBBB 6 5 nonsense with no bar");
+  bool sawPlain = false;
+  for (int i = 0; i < 4 * 60 * 10 && !sawPlain; i++) { lastMotionAt = millis(); run(100); if (strstr(labelBuf, "Sam's kitten sent a song!") && millis() < labelUntil) sawPlain = true; }
+  CHECK(sawPlain, "a song with a broken tune still arrives");
+  // Key Y says the next line now
+  sim::serialOut.clear(); key('Y'); run(100);
+  CHECK(said("Saying: Idle line"), "key Y says the next line");
+}
+static void t_voice_off() {
+  relayOn();                                        // the relay has the voice off for this unit
+  bootLive(12); run(2000);
+  CHECK(talkIdleN == 0 && talkTapN == 0 && !humTune[0], "voice off: no lines");
+  lastTouchAt = millis(); nextSayAt = millis(); run(2000);
+  CHECK(millis() >= sayUntil, "and nothing is said");
+  for (int i = 0; i < 6; i++) { tap(pet.x, petMidY()); run(1300); }
+  CHECK(millis() >= sayUntil || !strstr(sayText, "Tap line"), "boops are just boops");
+  sim::serialOut.clear(); key('Y'); run(100);
+  CHECK(said("Nothing to say yet"), "key Y says why");
+}
+
 // ---------- v0.7.1 ----------
 static void t_v071() {
   bootLive(12); run(2000);
@@ -1627,7 +1704,7 @@ static void t_soak() {
       int f = rand() % 4;
       if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
       else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
-      else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; }
+      else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; g_relay.talk = rand() % 2; if (rand() % 3 == 0) key('Y'); }
       else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
     }
     else run(200 + rand() % 4000);
@@ -1754,6 +1831,8 @@ static std::vector<Test> tests = {
   { "v0.8.1: friend checks every minute, naps still happen", { t_friends_nap } },
   { "v0.9: message threads", { t_messages, t_messages2 } },
   { "v0.9.1: personalities", { t_personality } },
+  { "v0.10: its voice", { t_voice } },
+  { "v0.10: voice off", { t_voice_off } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },

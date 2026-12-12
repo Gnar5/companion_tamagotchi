@@ -5,7 +5,7 @@ import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 // The relay runs inside Miniflare, the same local runtime wrangler dev uses, with a real local D1 database.
 const mf = new Miniflare(convertV4MiniflareOptions({
   cf: false, scriptPath: "src/index.js", modules: true, compatibilityDate: "2026-12-01",
-  d1Databases: ["DB"], bindings: { GROUP: "AAAAAA,BBBBBB,CCCCCC" },
+  d1Databases: ["DB"], bindings: { GROUP: "AAAAAA,BBBBBB,CCCCCC", TALK_UNITS: "AAAAAA,BBBBBB", FAKE_MODEL: "1" },
 }));
 const BASE = "http://relay.test";
 const fetch = (u, o) => mf.dispatchFetch(u, o);
@@ -68,6 +68,28 @@ try {
   r = await sync({ ...A, name: "Sammy", pet: "0" });
   r = await sync(B);
   check(r.text.includes("f AAAAAA 0 1 Sammy\n"), "a changed name and creature show up");
+  // The voice (a stand-in model here): lines, a hum, songs with tunes, reactions, the switch and the daily cap
+  r = await sync({ ...A, wi: "4", wp: "2", wh: "1", ctx: "pet:kitten;pep:Steady;nonsense:zzz;mood:happy" });
+  const lines = r.text.split("\n");
+  const idle = lines.filter((l) => l.startsWith("t i ")), tap = lines.filter((l) => l.startsWith("t p ")), hum = lines.filter((l) => l.startsWith("h "));
+  check(idle.length === 2 && idle[0] === "t i idle line, kitten 0" && idle[1] === "t i idle with emoji 1", "idle lines: emoji stripped, too long and web addresses dropped: " + JSON.stringify(idle));
+  check(tap.length === 2 && tap[0] === "t p tap line 10", "tap lines");
+  check(hum.length === 1 && hum[0] === "h Hum Along|523:340,659:340,784:340,0:170,1047:680", "a hum: notes turned into hz:ms, bad notes dropped: " + JSON.stringify(hum));
+  r = await sync({ ...C, wi: "3" });
+  check(!r.text.includes("\nt "), "a unit not in TALK_UNITS gets no lines");
+  r = await sync(A);
+  check(!r.text.includes("\nt ") && !r.text.includes("\nh "), "no lines unless asked for");
+  r = await sync({ ...B, out: "AAAAAA:6,AAAAAA:2" });   // (A has used up its hourly allowance above)
+  r = await sync(A);
+  const song = r.text.split("\n").find((l) => l.startsWith("w BBBBBB 6 "));
+  check(song && / Song 1\|523:340,/.test(song), "a song arrives with its tune: " + JSON.stringify(song));
+  check(r.text.includes("r BBBBBB 6 Ooh, a song from Jo Jo's sasquatch!") && r.text.includes("r BBBBBB 2 Ooh, a fart from Jo Jo's sasquatch!"), "and a line about each: " + JSON.stringify(r.text));
+  r = await sync({ ...C, out: "BBBBBB:6" });
+  r = await sync(B);
+  check(/w CCCCCC 6 \d+\n/.test(r.text), "a song from a unit with no voice arrives without a tune (the toy plays its own)");
+  let last = "";
+  for (let i = 0; i < 45; i++) last = (await sync({ ...B, wi: "1" })).text;
+  check(!last.includes("\nt "), "at most 40 model calls a unit a day");
 } catch (e) {
   fail++; console.log("ERROR:", e.message);
 } finally {

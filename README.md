@@ -49,10 +49,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.8.2 | Fix: a wave tapped right after opening Friends (while it was checking in) was dropped. |
 | v0.9.0 | Message threads: Menu > Friends > Chat shows everything sent and received with that friend; Send has wave, love and fart, then flowers, a ball, a snack and a song as levels unlock. Each arrives with its own effect; an envelope badge shows unread ones. |
 | v0.9.1 | Personalities spread out properly (units were coming out nearly the same): a third each Mellow, Steady and Peppy, seven favorite weathers that suit the scene, five habits. The battery log says "updated over the air" or "vX would not start" at start-up. |
+| v0.10.0 | Its voice: where switched on at the relay, Claude writes short lines it says in a speech bubble now and then and sometimes when booped, what it thinks of each message from a friend, a tune for every song sent, and tunes to hum. Key Y says the next line. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.9.1)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.10.0)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards (Dec 12) are confirmed on real hardware. Message threads (v0.9.0) are published and not yet confirmed on a board.
 - The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group: 774924 and D0C258.
@@ -78,6 +79,7 @@ Planned, not built yet:
 - A room inside its house, with furniture that comes with levels and a bowl for snacks
 - Sunglasses on sunny days; a little buddy that follows it around from level 7
 - Friend messages between companions in different homes: a thread with each friend, and things to send (wave, love, fart, flowers, a ball to chase, a snack, a song), each with its own arrival
+- A voice (where switched on): short lines in a speech bubble, written by Claude through the relay, plus tunes for songs and humming
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
@@ -163,6 +165,7 @@ T test the secure (HTTPS) connection
 M battery log every minute for the next 3 hours
 N no naps until the next restart (a nap drops the Serial Monitor; wake it before typing)
 F friends: the relay, the roster, messages waiting; and check the relay now
+Y say the next line now (its voice; only if the relay sends lines)
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
@@ -173,7 +176,7 @@ The top of the sketch has one-line settings: mic dance level, creature and home 
 
 ## Friends (the relay)
 
-Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps). Each companion checks in every minute while it is awake, never while asleep or napping. Only unit IDs listed in `GROUP` in `relay/wrangler.toml` are let in. To add a companion: put its unit ID (printed at start-up) in `GROUP`, run `npx wrangler deploy` from the relay folder, and add the ID to `units` in `ota/release.json` so it gets updates too. Nothing free-form passes between homes: only the kind of message, the owner's first name from the setup page and the creature.
+Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps). Each companion checks in every minute while it is awake, never while asleep or napping. Only unit IDs listed in `GROUP` in `relay/wrangler.toml` are let in. To add a companion: put its unit ID (printed at start-up) in `GROUP`, run `npx wrangler deploy` from the relay folder, and add the ID to `units` in `ota/release.json` so it gets updates too. Nothing free-form passes between homes: only the kind of message, the owner's first name from the setup page and the creature. **Its voice** (v0.10): for units listed in `TALK_UNITS`, the relay asks Claude (Haiku) for short lines and tunes, with the creature's kind, personality, mood, weather, time of day, scene, level and season, plus the owner's first name. The relay checks every line before sending it (plain letters, short, no words a kids' toy should never say) and allows each unit 40 model calls a day. The key is a Worker secret (`npx wrangler secret put ANTHROPIC_API_KEY`), never in the firmware or this repo.
 
 ## Notes
 

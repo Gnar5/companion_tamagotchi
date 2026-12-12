@@ -689,6 +689,7 @@ class LGFX_Sprite {
   void setTextDatum(int d) { datum = d; }
   void setTextColor(uint16_t c) { textCol = c; }
   int textWidth(const char* t) { return (int)strlen(t) * font->w; }
+  int fontHeight() { return font->h; }
   void drawString(const char* t, int x, int y) {         // letters are drawn as little blocks: enough to see where text lands
     int w = textWidth(t), h = font->h;
     if (datum == middle_center) { x -= w / 2; y -= h / 2; }

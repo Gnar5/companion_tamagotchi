@@ -36,6 +36,27 @@ Domains & Routes > add custom domain `companion-relay.crosscutanalytics.com`.
 Check: https://companion-relay.crosscutanalytics.com should say `companion relay ok`. The firmware
 (v0.8.0 on) already uses that address.
 
+## Its voice (lines and tunes by Claude)
+
+For units listed in `TALK_UNITS` in `wrangler.toml` (`"*"` = every unit, `""` = off), the relay asks Claude
+(`MODEL`, Claude Haiku) for short lines, reactions to friends' messages, and little tunes. It needs an Anthropic
+API key, kept as a Worker secret, never in a file:
+
+```
+npx wrangler secret put ANTHROPIC_API_KEY     # paste the key when asked
+npx wrangler deploy
+```
+
+- A companion asks only when it is running low on lines, so a typical unit causes a handful of calls a day; the relay
+  allows at most 40 per unit per day (`TALK_PER_DAY`). Roughly 150 calls a day for 10 units comes to about
+  a dollar a month at Haiku's prices.
+- Every line is checked before it goes out: plain letters only, at most 44 characters, and nothing from a list of
+  words a kids' toy should never say. Tunes are checked too (C4 to C6, at most 20 notes, about 6 seconds).
+- Sent to Claude: the creature's kind, personality, mood, the weather, the hour, the scene, its level, the season,
+  and the owner's first name. Nothing else.
+- To switch the voice on for more units, edit `TALK_UNITS` and deploy again. With no key, or a unit not listed,
+  nothing changes: no lines, and songs arrive without a tune (the toy plays its own).
+
 ## Adding a companion later
 
 Add its unit ID to `GROUP` in `wrangler.toml` and run `npx wrangler deploy` again. (Or edit the `GROUP`

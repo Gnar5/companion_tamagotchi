@@ -10,6 +10,10 @@ workers_dev = true
 # The companions in the group: their unit IDs (printed at start-up as "Unit ID ..."), comma-separated.
 [vars]
 GROUP = "774924,D0C258"
+# The creature's voice (lines and tunes written by Claude): which units get it ("*" = all, "" = off).
+# Also needs the API key, stored as a secret, never in this file:  npx wrangler secret put ANTHROPIC_API_KEY
+TALK_UNITS = "774924,D0C258"
+MODEL = "claude-haiku-5-5"
 
 # The database (created Dec 12 in the account with the Arizona Painting workers; the tables are already made).
 [[d1_databases]]
