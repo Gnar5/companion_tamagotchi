@@ -1,5 +1,6 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.0)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.8.1)
+// (v0.8.1: checks for waves every minute while awake, not every 5 minutes)
 // (v0.8.0: friend waves. Menu > Friends: pick a friend from the group, then Wave or Love. Waves come in every
 //          few minutes while it is awake, through a small relay (RELAY_URL; relay/ in the repository), and fly
 //          in as a paper plane. Also: a "No hat" choice (see below). Key F: friends.)
@@ -144,7 +145,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.8.0"
+#define FW_VERSION      "0.8.1"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -157,7 +158,7 @@
 #ifndef RELAY_URL
 #define RELAY_URL       "https://companion-relay.crosscutanalytics.com"
 #endif
-#define FRIEND_CHECK_MIN 5        // while awake, it checks for waves this often (WiFi on for a few seconds)
+#define FRIEND_CHECK_S  60        // while awake, it checks for waves this often (WiFi on for a few seconds each time)
 
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
@@ -2951,7 +2952,7 @@ void friendResults(unsigned long now) {
     if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet; trying again", 4000);
     if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
   }
-  friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+  friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
 }
 
 // A wave that came in: wait for a good moment, fly it in, then say who it is from
@@ -4404,7 +4405,7 @@ void netTick(unsigned long now) {
     applyNetResults();
     if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
       netFriendsOnly = false;
-      if (!ok) friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+      if (!ok) friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
       return;
     }
     if (ok) netFails = 0; else netFails++;
@@ -4428,7 +4429,7 @@ void netTick(unsigned long now) {
       wifiBusy = true; wifiStartedAt = now;
     } else if (friendsOn() && !petAsleep() && (long)(now - friendNextAt) >= 0) {   // a quick visit for waves
       netFriendsOnly = true;
-      friendNextAt = now + FRIEND_CHECK_MIN * 60000UL;
+      friendNextAt = now + FRIEND_CHECK_S * 1000UL;
       WiFi.mode(WIFI_STA);
       WiFi.begin();
       wifiBusy = true; wifiStartedAt = now;
@@ -4443,7 +4444,7 @@ void netTick(unsigned long now) {
     if (netFriendsOnly) {
       netFriendsOnly = false;
       if (outboxN) friendNoteSet("No WiFi; trying again", 4000);
-      friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_MIN * 60000UL);
+      friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
       return;
     }
     netFails++;

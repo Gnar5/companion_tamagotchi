@@ -1380,6 +1380,19 @@ static void t_friends_key2() {
   makeSetUp(); relayOn(); setHour(12); boot(); run(500);
   CHECK(was == friendKey, "and the new owner's unit still uses it");
 }
+static void t_friends_nap() {
+  relayOn();
+  bootLive(12); run(2000);
+  size_t p0 = sim::relayPosts.size();
+  run(5 * 60000);
+  int checks = (int)(sim::relayPosts.size() - p0);
+  CHECK(checks >= 4 && checks <= 6, "awake: it checks for waves about once a minute"); printf("    %d checks in 5 minutes\n", checks);
+  run(8 * 60000);
+  CHECK(napping, "checking every minute does not stop it from napping when left alone");
+  size_t p1 = sim::relayPosts.size();
+  run(20 * 60000);
+  CHECK(sim::relayPosts.size() - p1 == 0, "no checks while napping");
+}
 static void t_friends_off() {
   bootLive(12); run(2000);
   CHECK(sim::relayPosts.empty() && !friendsOn(), "no relay set: friends are off, no requests");
@@ -1616,6 +1629,7 @@ static std::vector<Test> tests = {
   { "v0.8: friend waves, no WiFi, refused, night", { t_friends_edges } },
   { "v0.8: friend key and gift wrap", { t_friends_key0, t_friends_key, t_friends_key2 } },
   { "v0.8: friends off", { t_friends_off } },
+  { "v0.8.1: friend checks every minute, naps still happen", { t_friends_nap } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures v0.7", { t_pictures_v07 } },
