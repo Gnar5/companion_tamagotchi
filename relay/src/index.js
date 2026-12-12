@@ -33,6 +33,8 @@ const MAX_PER_HOUR = 30;    // messages a unit may send in an hour
 const MAX_INBOX = 20;       // messages kept waiting for one unit; the oldest go first
 const KEEP_DAYS = 14;       // undelivered messages older than this are dropped
 const TALK_PER_DAY = 40;    // model calls one unit may cause in a day
+const KEEP_LINES = 50;      // lines kept per unit, newest first (to read back, and so it does not repeat itself)
+const RECENT_LINES = 12;    // of those, how many the model sees each time
 const KIND_SONG = 6;
 const PETS = ["dinosaur", "sasquatch", "axolotl", "kitten"];
 const KINDS = ["wave", "heart", "fart", "flowers", "ball", "snack", "song"];
@@ -41,6 +43,8 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', pet INTEGER NOT NULL DEFAULT 0, pal INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, sent_n INTEGER NOT NULL DEFAULT 0, talk_day INTEGER NOT NULL DEFAULT 0, talk_n INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS waves (n INTEGER PRIMARY KEY AUTOINCREMENT, dest TEXT NOT NULL, src TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL DEFAULT '')",
   "CREATE INDEX IF NOT EXISTS waves_dest ON waves (dest)",
+  "CREATE TABLE IF NOT EXISTS lines (n INTEGER PRIMARY KEY AUTOINCREMENT, unit TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)",
+  "CREATE INDEX IF NOT EXISTS lines_unit ON lines (unit, n)",
 ];
 
 function reply(text, status = 200) {
@@ -99,10 +103,28 @@ function cleanTune(t) {
   return out.length >= 4 ? `${title}|${out.join(",")}` : "";
 }
 
-const VOICE = `You write tiny things for a cute creature that lives in a little round-screen toy, given as a Christmas gift to kids and grown-ups.
-Rules for every line: first person, as the creature; playful, warm and kind; at most 40 characters; plain letters and punctuation only (no emoji, no hashtags, no quotes); nothing scary, sad, mean, rude or grown-up (silly fart jokes are fine); never mention AI, phones, the internet or money; never ask for personal details; never tell anyone to do anything. Use the owner's first name only now and then.
-Tunes: cheerful and simple, 8 to 16 notes in C major between C4 and C6, as [note, beats] pairs where beats is 1 to 4 eighth notes and "R" is a rest; each with a silly title of at most 20 characters.
+const VOICE = `You are the voice of a small creature that lives in a little round-screen desk toy, given as a Christmas gift to kids and grown-ups. You write what it says out loud in its speech bubble.
+Make it feel like a real little someone with an inner life, not a greeting card:
+- Small, specific thoughts: something it noticed (a sound, the light, a crumb, a cloud, its own tail), a little opinion, a wondering, a half-remembered dream, a plan it will never carry out, a tiny confession, a gentle joke.
+- Mix the shapes: statements, questions, trailing "hmm..." thoughts, sometimes just a word or two. Don't start two lines the same way.
+- Its personality sets the voice: Mellow is slow and cozy, few exclamation marks; Steady is calm and curious; Peppy is bouncy and excitable.
+- What it is shapes what it thinks about: a dinosaur has big feelings and tiny arms; a sasquatch is shy, woodsy and big-footed; an axolotl is watery and smiley; a kitten naps, pounces and wonders.
+- The context is background, not the topic. Mention the weather, the scene or its favorite weather in at most one line of a reply; most lines are about other things.
+- Use the owner's first name in at most one line of a reply, and often not at all. Now and then it may mention a friend from context.friends.
+- Never repeat or closely echo anything in "recent".
+- Reactions: about that friend and that exact thing (a fart is gross-funny, flowers are lovely, a ball means play...), each different.
+Rules for every line: first person, as the creature; warm and kind; at most 40 characters; plain letters and punctuation only (no emoji, no hashtags, no quotes); nothing scary, sad, mean, rude or grown-up (silly fart jokes are fine); never mention AI, phones, the internet or money; never ask for personal details; never tell anyone to do anything.
+Tunes: simple and catchy, 8 to 16 notes in C major between C4 and C6, as [note, beats] pairs where beats is 1 to 4 eighth notes and "R" is a rest; each with a silly title of at most 20 characters.
 Reply with one JSON object and nothing else.`;
+
+// The owner's name in at most one of the lines (the rest are dropped)
+function capName(lines, name) {
+  if (!name) return lines;
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, "i");
+  let used = false;
+  return lines.filter((l) => { if (!re.test(l)) return true; if (used) return false; used = true; return true; });
+}
 
 function talkOn(env, unit) {
   const units = (env.TALK_UNITS || "").toUpperCase().split(/[\s,]+/).filter(Boolean);
@@ -156,6 +178,8 @@ function fakeModel(req) {
     hum: w.hum ? tune("Hum Along") : undefined,
     songs: Array.from({ length: w.songs || 0 }, (_, i) => tune(`Song ${i + 1}`)),
     reactions: (w.reactions || []).map((x) => `Ooh, a ${x.kind} from ${x.from}!`),
+    ...(req.context.owner === "Namey" ? { idle: ["Hi Namey!", "Namey, look!", "no name here", "Ha, Nameyish is not it"] } : {}),
+    ...(req.recent && req.recent.length && w.tap ? { tap: [`I remember ${req.recent.length} things`] } : {}),
   };
 }
 
@@ -231,8 +255,12 @@ export default {
       if (want.idle || want.tap || want.hum || want.songs || want.reactions.length) {
         const ctx = parseCtx(f.get("ctx"));
         ctx.owner = name || undefined;
+        const pals = roster.slice(0, 4).map((r) => who(r.id));
+        if (pals.length) ctx.friends = pals;
+        const recent = await db.prepare("SELECT text FROM lines WHERE unit = ? ORDER BY n DESC LIMIT ?").bind(unit, RECENT_LINES).all();
         talk = await callModel(env, {
           context: ctx,
+          recent: (recent.results || []).map((x) => x.text),
           want,
           reply_as: { idle: ["line", "..."], tap: ["line", "..."], hum: { title: "...", notes: [["C5", 2]] },
                       songs: [{ title: "...", notes: [["C5", 2]] }], reactions: ["one line per item in want.reactions, in order"] },
@@ -258,15 +286,25 @@ export default {
     for (const r of roster) text += `f ${r.id} ${r.pet} ${r.pal} ${r.name}\n`;
     for (const w of rows) text += `w ${w.src} ${w.kind} ${Math.max(0, now - w.at)}${w.data ? " " + w.data : ""}\n`;
     if (talk) {
-      for (const l of (Array.isArray(talk.idle) ? talk.idle : []).slice(0, 4)) { const c = cleanLine(l); if (c) text += `t i ${c}\n`; }
-      for (const l of (Array.isArray(talk.tap) ? talk.tap : []).slice(0, 4)) { const c = cleanLine(l); if (c) text += `t p ${c}\n`; }
+      const kept = [];                                   // everything said, kept for reading back and for "recent"
+      const clean = (a) => (Array.isArray(a) ? a : []).slice(0, 4).map((l) => cleanLine(l)).filter(Boolean);
+      const idle = clean(talk.idle), tap = clean(talk.tap);
+      const ok = new Set(capName([...idle, ...tap], name));
+      for (const c of idle) if (ok.has(c)) { text += `t i ${c}\n`; kept.push(["i", c]); }
+      for (const c of tap) if (ok.has(c)) { text += `t p ${c}\n`; kept.push(["p", c]); }
       const hum = cleanTune(talk.hum);
-      if (hum) text += `h ${hum}\n`;
+      if (hum) { text += `h ${hum}\n`; kept.push(["h", hum.split("|")[0]]); }
       const reacted = rows.slice(-4);
       (Array.isArray(talk.reactions) ? talk.reactions : []).slice(0, reacted.length).forEach((l, i) => {
         const c = cleanLine(l);
-        if (c) text += `r ${reacted[i].src} ${reacted[i].kind} ${c}\n`;
+        if (c) { text += `r ${reacted[i].src} ${reacted[i].kind} ${c}\n`; kept.push(["r", c]); }
       });
+      for (const o of outgoing) if (o.data) kept.push(["s", o.data.split("|")[0]]);
+      if (kept.length) {
+        const adds = kept.map(([k, t]) => db.prepare("INSERT INTO lines (unit, at, kind, text) VALUES (?, ?, ?, ?)").bind(unit, now, k, t));
+        adds.push(db.prepare("DELETE FROM lines WHERE unit = ? AND n <= (SELECT n FROM lines WHERE unit = ? ORDER BY n DESC LIMIT 1 OFFSET ?)").bind(unit, unit, KEEP_LINES));
+        await db.batch(adds);
+      }
     }
     return reply(text);
   },

@@ -1553,10 +1553,26 @@ static void t_voice() {
   // Now and then: a line in a speech bubble, while someone is around
   lastTouchAt = millis(); nextSayAt = millis(); run(600);
   CHECK(millis() < sayUntil && strcmp(sayText, "Idle line 1.0") == 0 && talkIdleN == 3, "it says the first line");
+  CHECK(saySticky && said("Says: Idle line 1.0"), "said on its own: the bubble stays up, and serial shows the line");
   dumpFrame("say");
   run(6000);
-  CHECK(millis() >= sayUntil, "for a few seconds");
-  CHECK(nextSayAt > millis() + 14 * 60000UL, "and not again for a while");
+  CHECK(millis() < sayUntil && saySticky, "it is still up a few seconds later");
+  CHECK(nextSayAt > millis() + 14 * 60000UL, "and it will not say another for a while");
+  { float bx = (sayBox[0] + sayBox[2]) / 2.0f, by = (sayBox[1] + sayBox[3]) / 2.0f;
+    int boops = sim::notes; float x0 = pet.x;
+    tap(bx, by); run(300);
+    CHECK(millis() >= sayUntil && !saySticky && pet.x == x0, "a tap on the bubble puts it away (and does nothing else)"); (void)boops; }
+  // A tap anywhere else also puts it away, and does its usual thing
+  nextSayAt = millis(); lastTouchAt = millis(); run(600);
+  CHECK(saySticky, "the next line stays up too");
+  key('i'); run(50); ui = UI_WORLD;
+  { unsigned long t0 = millis(); tap(pet.x, petMidY()); run(400);
+    CHECK(!saySticky && pokeAt[4] >= t0, "a boop puts it away and still boops"); }
+  // A need comes up: the line gives way to the thought bubble
+  nextSayAt = millis(); lastTouchAt = millis(); run(600);
+  CHECK(saySticky, "another line");
+  run(9000); bubbleUntil = millis() + 4000; run(200);
+  CHECK(!saySticky && millis() >= sayUntil, "it gives way when a need bubble comes up");
   // Nobody around: nothing said
   nextSayAt = millis(); lastTouchAt = lastMotionAt = millis() - 20 * 60000UL; noNaps = true; run(1000);
   CHECK(millis() >= sayUntil, "nobody around: it keeps quiet");
@@ -1567,7 +1583,8 @@ static void t_voice() {
   CHECK(saidTap, "a boop sometimes gets a line back");
   // Humming, with the sound on
   soundOn = true; lastTouchAt = millis(); nextSayAt = millis() + 3600000UL; nextHumAt = millis(); grumpyUntil = 0; sayUntil = 0; run(600);
-  CHECK(strstr(sayText, "Hmm hm... Desert Hum") && millis() < danceUntil && !humTune[0], "it hums its tune and sways along");
+  CHECK(strstr(sayText, "Hmm hm... Desert Hum") && millis() < danceUntil && !humTune[0] && said("Hums: Desert Hum"), "it hums its tune and sways along");
+  CHECK(nextHumAt > millis() + 44 * 60000UL && nextHumAt < millis() + 121 * 60000UL, "the next hum comes 45 to 120 minutes later");
   if (!strstr(sayText, "Hmm hm")) printf("    say '%s' until %lu now %lu hop %.2f wave %.2f inside %d asleep %d ui %d grumpy %lu hum '%s' next %lu hide %d nap %d game %d sound %d touch %lu\n", sayText, sayUntil, millis(), hopT, waveT, (int)petInside, (int)petAsleep(), (int)ui, grumpyUntil, humTune, nextHumAt, (int)hideState, (int)napping, (int)gameOn, (int)soundOn, lastTouchAt);
   // A song from a friend, with its tune, and what it thinks of it
   sayUntil = 0;
@@ -1589,7 +1606,22 @@ static void t_voice() {
   CHECK(sawPlain, "a song with a broken tune still arrives");
   // Key Y says the next line now
   sim::serialOut.clear(); key('Y'); run(100);
-  CHECK(said("Saying: Idle line"), "key Y says the next line");
+  CHECK(said("Says: Idle line") && saySticky, "key Y says the next line (and it stays up)");
+  // Key J hums now
+  strcpy(humTune, "Test Hum|523:170,659:170,784:170,1047:340"); sayUntil = 0; saySticky = false;
+  sim::serialOut.clear(); { int n0 = sim::notes; key('J'); run(100);
+  CHECK(said("Hums: Test Hum") && sim::notes >= n0 + 4 && !humTune[0], "key J hums now"); }
+  sim::serialOut.clear(); key('J'); run(100);
+  CHECK(said("No hum waiting yet"), "and says so when there is nothing to hum");
+  // The dance trick has its own music now (about three seconds of it)
+  { bool danced = false; int got = 0;
+    for (int i = 0; i < 30 && !danced; i++) {
+      trickBusyUntil = 0; grumpyUntil = 0; eatUntil = 0; dizzyUntil = 0; danceUntil = 0;
+      int n0 = sim::notes; doTrick(millis());
+      if (danceUntil > millis() + 2500) { danced = true; got = sim::notes - n0; }
+      run(1700);
+    }
+    CHECK(danced && got >= 10, "the dance trick plays a little tune"); }
 }
 static void t_voice_off() {
   relayOn();                                        // the relay has the voice off for this unit

@@ -75,6 +75,12 @@ try {
   check(idle.length === 2 && idle[0] === "t i idle line, kitten 0" && idle[1] === "t i idle with emoji 1", "idle lines: emoji stripped, too long and web addresses dropped: " + JSON.stringify(idle));
   check(tap.length === 2 && tap[0] === "t p tap line 10", "tap lines");
   check(hum.length === 1 && hum[0] === "h Hum Along|523:340,659:340,784:340,0:170,1047:680", "a hum: notes turned into hz:ms, bad notes dropped: " + JSON.stringify(hum));
+  r = await sync({ ...A, wp: "1" });
+  check(r.text.includes("t p I remember 5 things\n"), "the model is shown what it said before: " + JSON.stringify(r.text));
+  r = await sync({ ...A, name: "Namey", wi: "4" });
+  const named = r.text.split("\n").filter((l) => l.startsWith("t i "));
+  check(JSON.stringify(named) === JSON.stringify(["t i Hi Namey!", "t i no name here", "t i Ha, Nameyish is not it"]), "the owner's name in at most one line: " + JSON.stringify(named));
+  r = await sync({ ...A, name: "Sammy" });
   r = await sync({ ...C, wi: "3" });
   check(!r.text.includes("\nt "), "a unit not in TALK_UNITS gets no lines");
   r = await sync(A);
@@ -88,8 +94,14 @@ try {
   r = await sync(B);
   check(/w CCCCCC 6 \d+\n/.test(r.text), "a song from a unit with no voice arrives without a tune (the toy plays its own)");
   let last = "";
-  for (let i = 0; i < 45; i++) last = (await sync({ ...B, wi: "1" })).text;
+  for (let i = 0; i < 45; i++) last = (await sync({ ...B, wi: "2" })).text;
   check(!last.includes("\nt "), "at most 40 model calls a unit a day");
+  const db = await mf.getD1Database("DB");
+  const nB = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'BBBBBB'").first()).c;
+  const nA = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'AAAAAA'").first()).c;
+  const kinds = (await db.prepare("SELECT DISTINCT kind FROM lines WHERE unit = 'AAAAAA' ORDER BY kind").all()).results.map((x) => x.kind).join("");
+  check(nB === 50, `the line log keeps the newest 50 a unit (B has ${nB})`);
+  check(nA > 5 && kinds.includes("i") && kinds.includes("p") && kinds.includes("h") && kinds.includes("r"), `it logs lines, tap lines, hums and reactions (A: ${nA}, kinds ${kinds})`);
 } catch (e) {
   fail++; console.log("ERROR:", e.message);
 } finally {

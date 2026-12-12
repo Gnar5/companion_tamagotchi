@@ -53,7 +53,12 @@ npx wrangler deploy
 - Every line is checked before it goes out: plain letters only, at most 44 characters, and nothing from a list of
   words a kids' toy should never say. Tunes are checked too (C4 to C6, at most 20 notes, about 6 seconds).
 - Sent to Claude: the creature's kind, personality, mood, the weather, the hour, the scene, its level, the season,
-  and the owner's first name. Nothing else.
+  the owner's first name, its friends' names and creatures, and the last 12 things it said (so it does not repeat
+  itself). Nothing else.
+- The owner's name appears in at most one line of each batch (extra ones are dropped).
+- The last 50 things each unit said are kept in the `lines` table, to read back:
+  `npx wrangler d1 execute companion-relay --remote --command "SELECT unit, kind, text FROM lines ORDER BY n DESC LIMIT 40"`
+  (kind: i on its own, p when tapped, h a hum's title, r a reaction, s a song's title).
 - To switch the voice on for more units, edit `TALK_UNITS` and deploy again. With no key, or a unit not listed,
   nothing changes: no lines, and songs arrive without a tune (the toy plays its own).
 

@@ -50,10 +50,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.9.0 | Message threads: Menu > Friends > Chat shows everything sent and received with that friend; Send has wave, love and fart, then flowers, a ball, a snack and a song as levels unlock. Each arrives with its own effect; an envelope badge shows unread ones. |
 | v0.9.1 | Personalities spread out properly (units were coming out nearly the same): a third each Mellow, Steady and Peppy, seven favorite weathers that suit the scene, five habits. The battery log says "updated over the air" or "vX would not start" at start-up. |
 | v0.10.0 | Its voice: where switched on at the relay, Claude writes short lines it says in a speech bubble now and then and sometimes when booped, what it thinks of each message from a friend, a tune for every song sent, and tunes to hum. Key Y says the next line. |
+| v0.10.1 | What it says on its own stays up (with a chime) until you tap; the dance trick has its own music; first hum 5-15 min in, then every 45-120 min; every line printed to serial; key J hums now. Relay: keeps the last 50 lines per unit, shows the model what it said recently so it doesn't repeat, owner's name at most once a batch, a more natural voice. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.10.0)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.10.1)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards (Dec 12) are confirmed on real hardware. Message threads (v0.9.0) are published and not yet confirmed on a board.
 - The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group: 774924 and D0C258.
@@ -166,6 +167,7 @@ M battery log every minute for the next 3 hours
 N no naps until the next restart (a nap drops the Serial Monitor; wake it before typing)
 F friends: the relay, the roster, messages waiting; and check the relay now
 Y say the next line now (its voice; only if the relay sends lines)
+J hum now (if a hum has come in)
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```

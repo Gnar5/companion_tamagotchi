@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.0)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.1)
+// (v0.10.1: what it says on its own stays up (with a little chime) until you tap the screen, or a need comes up, or
+//           it nods off; every line, hum and reaction is printed to serial; the dance trick has its own music; its
+//           first hum comes 5-15 minutes in, then every 45-120 minutes. Key J: hum now.)
 // (v0.10.0: its voice. Where the relay has it switched on, Claude writes short lines it says in a speech bubble now
 //           and then (and sometimes when booped), what it thinks when something arrives from a friend, a tune for
 //           each song sent to a friend, and now and then a tune to hum (sound on). Key Y: say the next line now.)
@@ -156,7 +159,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.10.0"
+#define FW_VERSION      "0.10.1"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -558,12 +561,18 @@ char talkIdle[TALK_LINES][46], talkTap[TALK_LINES][46];   // things to say now a
 int talkIdleN = 0, talkTapN = 0;
 char humTune[200] = "";            // a tune to hum: "title|hz:ms,hz:ms,..."
 char sayText[48] = "";             // what is in its speech bubble right now
-unsigned long sayUntil = 0, nextSayAt = 0, nextHumAt = 0;
+unsigned long sayUntil = 0, nextSayAt = 0, nextHumAt = 0, saidAt = 0;
+bool saySticky = false;            // said on its own: stays up until a tap (or a need, or sleep)
+int sayBox[4] = { 0, 0, 0, 0 };    // where the bubble was drawn: x0, y0, x1, y1
+#define SAY_STICKY_MS (30UL * 60000UL)   // even so, gone after half an hour
 struct TalkReact { char who[8]; uint8_t kind; char text[46]; };
 char netIdle[TALK_LINES][46], netTap[TALK_LINES][46], netHum[200];   // handed over by the internet task
 TalkReact netReact[MAX_INBOX];
 volatile int netIdleN = 0, netTapN = 0, netReactN = 0;
 void say(const char* text, unsigned long ms);
+void unsay();
+void sfxDance();
+unsigned long playTune(const char* data, char* title, size_t titleN);
 bool popLine(char lines[][46], int& n, char* out, size_t outN);
 WaveMsg waveNow;
 bool friendsOn();
@@ -2065,7 +2074,7 @@ void doTrick(unsigned long now) {
   switch (t) {
     case 0: spinUntil = now + 1100; sfxPoint(); break;                                             // a spin
     case 1: startHop(18); burst(FX_STAR, pet.x, petTopY(), 6, { 255, 226, 110 }); sfxJump(); break;   // a big jump
-    case 2: danceUntil = now + 3000; sfxJingle(); break;                                           // a little dance
+    case 2: danceUntil = now + 3000; sfxDance(); break;                                           // a little dance
     case 3:                                                                                        // blows kisses
       for (int i = 0; i < 5; i++) spawnFx(FX_HEART, pet.x + random(-10, 11), petTopY(), random(-14, 15), -34, 1.1f, { 236, 64, 100 });
       sfxPurr();
@@ -3111,9 +3120,41 @@ void friendResults(unsigned long now) {
 void sfxFart() { beep(110, 140); beep(82, 200); beep(98, 120); }
 
 // ---------- Its voice ----------
+// ms = 0: it said this on its own, so the bubble stays until dismissed (with a little chime first)
 void say(const char* text, unsigned long ms) {
   strlcpy(sayText, text, sizeof(sayText));
-  sayUntil = millis() + ms;
+  saidAt = millis();
+  saySticky = (ms == 0);
+  sayUntil = saidAt + (saySticky ? SAY_STICKY_MS : ms);
+  if (saySticky) { beep(1047, 50); beep(1568, 90); }
+  Serial.printf("Says: %s\n", text);
+}
+void unsay() { saySticky = false; sayUntil = 0; sayText[0] = 0; }
+// Hum the tune it has waiting (Serial key J does it now). Returns false with nothing to hum.
+bool humNow(unsigned long now) {
+  if (!humTune[0]) return false;
+  char title[24];
+  unsigned long ms = playTune(humTune, title, sizeof(title));
+  Serial.printf("Hums: %s%s\n", title, soundOn ? "" : " (sound is off, so silently)");
+  humTune[0] = 0;
+  if (ms) {
+    danceUntil = now + ms;
+    char line[48]; snprintf(line, sizeof(line), "Hmm hm... %s", title);
+    say(line, ms + 1500);
+  }
+  return true;
+}
+// A little tune for the dance trick, about three seconds, a different one from last time
+void sfxDance() {
+  static const uint16_t T[3][12][2] = {
+    { {523,170},{659,170},{784,170},{659,170},{698,170},{880,170},{784,340},{659,170},{523,170},{587,170},{659,170},{523,340} },
+    { {784,170},{784,170},{659,170},{784,170},{880,340},{784,170},{659,170},{587,170},{659,170},{523,340},{0,0},{0,0} },
+    { {392,170},{523,170},{659,170},{523,170},{392,170},{523,170},{659,170},{784,340},{698,170},{659,170},{587,170},{523,340} } };
+  static int last = -1;
+  int t = (int)random(3);
+  if (t == last) t = (t + 1) % 3;
+  last = t;
+  for (int i = 0; i < 12 && T[t][i][1]; i++) beep(T[t][i][0], T[t][i][1]);
 }
 // Take the first line from a list of lines
 bool popLine(char lines[][46], int& n, char* out, size_t outN) {
@@ -3160,25 +3201,21 @@ String talkContext() {
 }
 // Now and then it says something, or hums, while someone is around to see it
 void talkTick(unsigned long now) {
+  if (saySticky && now < sayUntil) {               // what it said on its own gives way to a need, or to sleep
+    if ((bubbleUntil > now && now - saidAt > 8000) || petAsleep() || petInside) unsay();
+  }
   bool free = ui == UI_WORLD && !gameOn && !petAsleep() && !petInside && !hideState && waveT < 0 && now >= sayUntil;
   bool around = now - lastTouchAt < 600000UL || now - lastMotionAt < 600000UL;
   if (!free || !around) return;
   if (talkIdleN && now > nextSayAt) {
     char line[46];
-    if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 5000);
+    if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 0);
     nextSayAt = now + random(15, 41) * 60000UL;
     return;
   }
   if (soundOn && humTune[0] && now > nextHumAt && !isBedtime()) {
-    char title[24];
-    unsigned long ms = playTune(humTune, title, sizeof(title));
-    humTune[0] = 0;
-    nextHumAt = now + random(60, 151) * 60000UL;
-    if (ms) {
-      danceUntil = now + ms;
-      char line[48]; snprintf(line, sizeof(line), "Hmm hm... %s", title);
-      say(line, ms + 1500);
-    }
+    humNow(now);
+    nextHumAt = now + random(45, 121) * 60000UL;
   }
 }
 // Its speech bubble, above its head
@@ -3203,6 +3240,7 @@ void drawSay(unsigned long now) {
   Col paper = { 250, 250, 252 };
   fTri(clampf(pet.x - 5, cx - w / 2 + 8, cx + w / 2 - 14), top + h - 1, clampf(pet.x + 5, cx - w / 2 + 14, cx + w / 2 - 8), top + h - 1, pet.x, fminf(head - 2, top + h + 8), paper);
   fRR(cx - w / 2.0f, top, w, h, 8, paper);
+  sayBox[0] = ri(cx - w / 2.0f) - 6; sayBox[1] = ri(top) - 6; sayBox[2] = ri(cx + w / 2.0f) + 6; sayBox[3] = ri(top + h) + 10;
   canvas.setTextDatum(middle_center);
   canvas.setTextColor(c565(C_INK));
   canvas.drawString(l1, ri(cx), ri(top + 4 + lh / 2.0f));
@@ -3600,6 +3638,11 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_SEND) { sendTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
+  if (saySticky && now < sayUntil) {                                   // a tap puts away what it said on its own
+    bool onIt = x >= sayBox[0] && x <= sayBox[2] && y >= sayBox[1] && y <= sayBox[3];
+    unsay();
+    if (onIt) return;                                                  // (a tap right on the bubble does only that)
+  }
   if (newTricks) {                                                     // first tap after an over-the-air update
     newTricks = false;
     showLabelFor(otaNotes[0] ? otaNotes : "I learned new tricks!", 5000);
@@ -5161,10 +5204,13 @@ void handleInput(unsigned long now) {
                 Serial.println("Battery log: a line every minute for the next 3 hours (until a restart)."); break;
       case 'W': logWipe(); break;
       case 'Y': { char line[46];                              // say the next line now (to try the voice)
-                  if (popLine(talkIdle, talkIdleN, line, sizeof(line))) { say(line, 5000); Serial.printf("Saying: %s\n", line); }
+                  if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 0);
                   else Serial.println("Nothing to say yet: the voice is off on the relay, or no lines have come in.");
                   Serial.printf("Lines waiting: %d to say, %d for taps, hum %s.\n", talkIdleN, talkTapN, humTune[0] ? "ready" : "none");
                   break; }
+      case 'J': if (!humNow(now)) Serial.println("No hum waiting yet (the voice is off on the relay, or it has not come in).");
+                Serial.printf("Next hum on its own in %d min (sound %s).\n", now < nextHumAt ? (int)((nextHumAt - now) / 60000UL) : 0, soundOn ? "on" : "off");
+                break;
       case 'F': Serial.printf("Friends: relay %s, %s. %d in the roster, %d waves waiting to show, %d to send. Last answer %d %s\n",
                               relayUrl[0] ? relayUrl : "(none set)", friendsOn() ? "on" : "off", friendN, inboxN, outboxN, (int)relayStatus, relayWhy);
                 for (int i = 0; i < friendN; i++) Serial.printf("  %s  %s %s (%s)\n", friends[i].id, friends[i].name[0] ? friends[i].name : "-", PET_NAME[friends[i].pet % PK_COUNT], PALS[friends[i].pet % PK_COUNT][friends[i].pal % PAL_COUNT].name);
@@ -5315,7 +5361,7 @@ void setup() {
   nextJoyAt = now + 20000;
   nextQuirkAt = now + 30000;
   nextSayAt = now + random(2, 7) * 60000UL;   // its first line a few minutes in (if the voice is on)
-  nextHumAt = now + random(15, 41) * 60000UL;
+  nextHumAt = now + random(5, 16) * 60000UL;
   nextSaveAt = now + 15UL * 60UL * 1000UL;
   nextChargeSnackAt = now + 20000;
   lastTouchAt = now;
@@ -5325,7 +5371,7 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | Y say a line | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | Y say a line | J hum | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
