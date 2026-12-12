@@ -1,8 +1,8 @@
 {
-  "version": "0.8.2",
-  "bin": "firmware-0.8.2.bin",
-  "size": 1628896,
-  "md5": "6ffce80a398e0a3791c530bdab966bf1",
+  "version": "0.9.0",
+  "bin": "firmware-0.9.0.bin",
+  "size": 1636080,
+  "md5": "32e6f1b7de3847c9d0d727116284870b",
   "units": "774924,D0C258",
-  "notes": "Menu > Friends! + No hat"
+  "notes": "Chat + send farts to friends"
 }
