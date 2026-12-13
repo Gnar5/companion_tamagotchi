@@ -52,32 +52,39 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.10.0 | Its voice: where switched on at the relay, Claude writes short lines it says in a speech bubble now and then and sometimes when booped, what it thinks of each message from a friend, a tune for every song sent, and tunes to hum. Key Y says the next line. |
 | v0.10.1 | What it says on its own stays up (with a chime) until you tap; the dance trick has its own music; first hum 5-15 min in, then every 45-120 min; every line printed to serial; key J hums now. Relay: keeps the last 50 lines per unit, shows the model what it said recently so it doesn't repeat, owner's name at most once a batch, a more natural voice. |
 | v0.10.2 | Fix: an update's note was cut off at 31 letters; long labels now wrap to two lines on the round screen. |
+| v0.11.0 | Every touch does something: a slightly long press or a tap that slid a little is a tap, a slow swipe is a swipe, and a quick rub is petting (it used to count as a poke). The status card always shows what the next level brings, with the battery time, version and unit ID on a second page. A message that has not reached the relay shows "..." and goes out again after a restart. Away from home WiFi it tries the relay less and less often instead of every minute. A name for the creature and a "Let it talk" tick box on the setup page. Each check-in tells the relay its version, battery, level and last restart. Relay: units are added without deploying, and much stricter checks on what the voice may say (nothing needy, nothing that pries). |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.10.2)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.0, released Dec 13 to the two test boards only)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
 - Published but not yet checked on a board: message threads and the things to send beyond a wave (v0.9.0), lines that stay up until tapped and the dance-trick music (v0.10.1).
 - The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group and have the voice on: 774924 and D0C258. It keeps the last 50 lines each unit said, for review.
+- Dec 13: the relay code here is ahead of the one that is live. It adds each unit's check-in report, settings kept in the database, and the stricter checks on the voice, and keeps 300 entries per unit. The database already has the new columns (added Dec 13 with the old relay still running, which it did not notice). It goes live at the next `npx wrangler deploy`; firmware v0.11.0 works with either.
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
 
 ## Where it's going
 
 ### Before the gifts go out (Dec 22)
 
-- **Two more boards:** flash them, then add their unit IDs to the relay group and to the update list.
-- **The voice:** read the logged lines over a few days and tune the prompt until the creatures feel real, not like greeting cards. Then decide whether it is on for every gift (`TALK_UNITS = "*"`).
-- **Check on the boards:** message threads and each thing you can send, the bubble staying up, the dance music.
-- **Battery life:** a day's battery log with 60-second friend checks and the voice on.
-- **The rest of the hardware:** order about 6 more boards and 2 battery packs, and print the cases (a keychain-style shell with room for the battery).
-- **Before wrapping:** a gift-wrap reset on each unit (key G twice), and maybe a small quick-start card.
+Decided Dec 13: the keychain use comes first, every gift is in one friend group, and the voice is on for every gift (each owner can switch it off on the setup page).
+
+- **v0.11.0 (Dec 13, the two test boards):** the fixes in the table above.
+- **v0.11.1 (by Dec 16):** hints for the first few days, a silent diary of what happens to it (so a scrapbook can open in January with Christmas already in it), a nap that copes with being carried about (it ships switched off unless it is proven reliable first), and recent happenings passed to the voice so it talks about its day.
+- **Dec 16 to 19:** bench checks on the boards. **Dec 19 to 20:** freeze.
+- **The voice:** read 200 logged lines, including the ones the relay turned down, and tune the prompt and the lists.
+- **Battery:** a pocket test (carried for an hour or two with the battery log on), and a day's log with the voice on.
+- **The rest of the hardware:** about 6 more boards and 2 battery packs, and the cases (a keychain-style shell with room for the battery).
+- **Before wrapping:** add each unit's ID to the relay's group and to the update list, then a gift-wrap reset on each unit (key G twice), and maybe a small quick-start card.
 
 ### After Christmas
 
-- **Level rewards 9 to 20.** A yard toy, string lights, more hats, a bookshelf, a magic trick, a garden, a fish tank, a telescope, a golden crown. They arrive over the air as owners level up.
-- **More things to send.** New message kinds as level rewards 9 to 20.
+Three tracks: reliability (hardware, battery, networking, firmware), design (the menus and cards should feel like the world does) and delight (personality, things to discover, progression).
+
+- **Levels 9 to 20** are being redrawn around things to do and discover rather than things to wear. The pace is decided in January, and nothing is promised by a date.
+- **A living world, not an arcade.** A scrapbook of memories, a pond, the odd nighttime event, treasure found while exploring and kept on a shelf in the house.
 - **More from the sensors.** Tilt and face-down tricks, and dancing on the beat.
 
 ## What it does
@@ -91,7 +98,8 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 - A room inside its house, with furniture that comes with levels and a bowl for snacks
 - Sunglasses on sunny days; a little buddy that follows it around from level 7
 - Friend messages between companions in different homes: a thread with each friend, and things to send (wave, love, fart, flowers, a ball to chase, a snack, a song), each with its own arrival
-- A voice (where switched on): short lines in a speech bubble, written by Claude through the relay, plus tunes for songs and humming
+- A voice (where switched on): short lines in a speech bubble, written by Claude through the relay, plus tunes for songs and humming. Each owner can switch it off on the setup page; without it, or without WiFi, the creature simply does not speak
+- A name of its own, from the setup page, that can be changed later without losing anything
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
@@ -137,7 +145,7 @@ If an upload will not start, unplug the battery, hold BOOT while plugging in USB
 
 ## First run
 
-The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature. WiFi details are stored on the device, never in the code. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
+The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature, a name for the creature (optional), and leave "Let it talk" ticked or untick it. WiFi details are stored on the device, never in the code. Holding BOOT for 6 seconds brings the page back later; changing the creature's name or the tick box there changes nothing else. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
 
 ## Controls
 
@@ -146,14 +154,14 @@ The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` an
 | Tap the creature | Boop. Five fast pokes makes it grumpy for a bit. |
 | Tap, tap, hold the creature | A secret trick |
 | Tap the house | Go inside. Tap the bowl for a snack; tap the door or swipe down to come back out. |
-| Rub the creature | Petting: hearts, fills Love |
+| Rub the creature | Petting: hearts, fills Love. A quick little rub counts too. |
 | Tap the ground | It walks to that spot |
 | Tap the sky | Time and temperature; tap again for the day count |
 | Swipe left or right | Throws a ball |
-| Swipe up | Status card: Food, Fun, Love, level, battery |
+| Swipe up | Status card: Food, Fun, Love, level, and what the next level brings. Tap the card (or swipe sideways) for its second page: battery, time on battery, version and unit ID. Tap beside the card to close it. |
 | Swipe down | Closes a card, or shows the time |
-| Hold 1 second | Menu: Snack, Play, Friends / Character, Sound, Setup. A tap beside the buttons closes it. |
-| Menu > Friends | Pick a friend (arrows or swipe). **Chat** opens your thread with them (swipe down for older); **Send** opens the grid: wave, love, fart, then flowers (level 2), ball (3), snack (4), song (5). |
+| Hold 1 second | Menu: Snack, Play, Friends / Character, Sound, Setup. A tap beside the buttons closes it; left alone it closes after 20 seconds. |
+| Menu > Friends | Pick a friend (arrows or swipe). **Chat** opens your thread with them (swipe down for older); **Send** opens the grid: wave, love, fart, then flowers (level 2), ball (3), snack (4), song (5). A message still waiting to go out shows "..." in the thread (and "!" if the relay refused this unit). |
 | Tap the envelope | Opens the thread with whoever sent the unread message. |
 | Shake the toy | It gets dizzy |
 | Pick it up or move it | Wakes it from a nap |
@@ -185,14 +193,20 @@ G reset for giving the unit away (type it twice): forgets the WiFi, name, city, 
 
 ## Things to tune
 
-The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, how fast the needs drain, and how long before a nap and how much movement wakes it. The XP for each level and what each level brings are in `LEVEL_XP` and `REWARD`. Friend waves need `RELAY_URL` (the relay's address; empty = friends off); `FRIEND_CHECK_S` is how often it checks for waves while awake (60 seconds). If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
+The top of the sketch has one-line settings: mic dance level, creature and home size, bedtime hours, screen brightness, how fast the needs drain, how long before a nap and how much movement wakes it, and what counts as a tap, a swipe and a hold (`TAP_STILL_PX`, `SWIPE_MIN_PX`, `HOLD_MS`). The XP for each level and what each level brings are in `LEVEL_XP` and `REWARD`. Friend waves need `RELAY_URL` (the relay's address; empty = friends off); `FRIEND_CHECK_S` is how often it checks for waves while awake (60 seconds). If the picture is wrong on a new board, the same block has switches for inverted colors, swapped red and blue, mirrored touch, and screen speed.
 
 ## Friends (the relay)
 
-Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps). Each companion checks in every minute while it is awake, never while asleep or napping. Only unit IDs listed in `GROUP` in `relay/wrangler.toml` are let in. To add a companion: put its unit ID (printed at start-up) in `GROUP`, run `npx wrangler deploy` from the relay folder, and add the ID to `units` in `ota/release.json` so it gets updates too. Nothing free-form passes between homes: only the kind of message, the owner's first name from the setup page and the creature. **Its voice** (v0.10): for units listed in `TALK_UNITS`, the relay asks Claude (Haiku) for short lines and tunes, with the creature's kind, personality, mood, weather, time of day, scene, level and season, plus the owner's first name. The relay checks every line before sending it (plain letters, short, no words a kids' toy should never say) and allows each unit 40 model calls a day. The key is a Worker secret (`npx wrangler secret put ANTHROPIC_API_KEY`), never in the firmware or this repo.
+Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps, the settings and what each list checks). Each companion checks in every minute while it is awake and in reach of its WiFi, never while asleep or napping; out of reach it tries after 1, 2, 5 and 10 minutes, then every 20, and at once when Friends is opened or something is sent.
+
+- **Who is let in:** the unit IDs in the relay's group. To add a companion, add its unit ID (printed at start-up, and on the second page of the status card) to the `group` setting in the relay's database, which needs no deploy, and to `units` in `ota/release.json` so it gets updates too.
+- **What passes between homes:** only the kind of message, the owner's first name and the creature's name from the setup page, and the creature. Nothing free-form.
+- **What each check-in tells the relay** (v0.11): the firmware version, battery percent and whether it is charging, the level, minutes since it started, why it last restarted, and any update it gave up on. This is how a set of gifts is looked after from afar.
+- **Its voice** (v0.10): for units that have it, the relay asks Claude (Haiku) for short lines and tunes, given the creature's kind and name, personality, mood, weather, time of day, scene, level and season, plus the owner's first name. Every line is checked before it is sent: plain letters, short, no words a kids' toy should never say, nothing needy or guilt-tripping, no questions about the person or their home, no dares. Each unit is allowed 40 model calls a day. The key is a Worker secret (`npx wrangler secret put ANTHROPIC_API_KEY`), never in the firmware or this repo.
 
 ## Notes
 
 - The battery percent is an estimate from voltage. The board has no fuel-gauge chip.
 - Weather requests skip certificate checking, since only public weather data is fetched. Update requests always check GitHub's certificate.
+- What leaves the toy: its city or rough location to the weather service (Open-Meteo; with no city typed in, ip-api.com is asked where it is), a daily check of this repository for updates, and the relay check-ins described above. Sound from the microphone is only ever measured on the device, to notice music and voices; none of it is stored or sent anywhere.
 - No license has been chosen yet.
