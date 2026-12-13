@@ -120,6 +120,9 @@ npx wrangler deploy
   - `PUSHY`: no dares, and nothing that tells anyone to go somewhere or stay up.
 
   The lists are strict on purpose. A line that fails costs nothing (two spare lines are asked for each time).
+- **Names are not judged by the lists.** A creature called Monster or Whiskey, or an owner called Jesus, can
+  still be named. A line is checked with the names the relay already carries (the owner's, the creature's, and
+  their friends') blanked out as whole words, so the rest of the line has to pass like any other.
 - **It does not go round in circles.** A line it has said recently is dropped, and so is a line built on a
   word that turns up in three or more of its last 30 lines (the model is told which words those are). Three
   small things to think about are drawn at random each time, and its favorite weather, the scene and the
@@ -154,4 +157,4 @@ npx wrangler d1 execute companion-relay --remote --command "DELETE FROM units WH
 `npm test` runs the relay locally (Miniflare, with a local D1 database, and a stand-in for Claude) and checks
 it: the roster and names, keys, the group, messages out and in and delivered once, the limits, each unit's
 report, the settings table, the three ways to switch the voice off, and the lists, line by line (ordinary
-lines that must get through, and lines of each kind that must not).
+lines that must get through, lines of each kind that must not, and lines that mention names).

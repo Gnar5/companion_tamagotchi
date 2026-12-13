@@ -32,6 +32,18 @@ for (let i = 0; i < FINE.length; i += 4) BATCHES.push(FINE.slice(i, i + 4));
 const FIRST_NOT = BATCHES.length;
 const NOT_ALL = Object.entries(NOT).flatMap(([why, list]) => list.map((l) => [why, l]));
 for (let i = 0; i < NOT_ALL.length; i += 8) BATCHES.push(NOT_ALL.slice(i, i + 8).map((x) => x[1]));
+// Names the relay already carries (here an owner called Jesus, creatures called Monster and Ghost) are not judged
+// by the lists, but the rest of the line still is.
+const NAMES_FINE = ["Jesus, look at this rock", "Monster is a fine name", "Ghost and I are pals", "A rock for Monster. Me."];
+const NAMES_NOT = [["unfit", "Oh my god, Jesus"], ["unfit", "I will kill Monster"], ["unfit", "Ghost is so stupid"], ["needy", "Monster missed you"],
+                   ["unfit", "I saw a ghostly monster. Scary"], ["prying", "Ghost, how old are you?"], ["pushy", "Monster says follow me"], ["unfit", "Jesus Christ, a rock"]];
+const NAMES_PLAIN = ["Jesus, look at that pebble", "Monster is a good word", "Ghost and I are friends", "A pebble for Monster. Mine."];   // the same idea, for a unit with no such names
+const NAMES_FINE_AT = BATCHES.length; BATCHES.push(NAMES_FINE);
+const NAMES_NOT_AT = BATCHES.length; BATCHES.push(NAMES_NOT.map((x) => x[1]));
+const NAMES_PLAIN_AT = BATCHES.length; BATCHES.push(NAMES_PLAIN);
+// A name is only set aside as a whole word: an owner called Stu does not make "stupid" pass, nor one called Ell "hell"
+const NAMES_EDGE = ["Stu likes this leaf a lot", "That is a stupid cloud", "Ell is short for something", "What the hell, a leaf"];
+const NAMES_EDGE_AT = BATCHES.length; BATCHES.push(NAMES_EDGE);
 
 // The relay runs inside Miniflare, the same local runtime wrangler dev uses, with a real local D1 database.
 const mf = new Miniflare(convertV4MiniflareOptions({
@@ -205,23 +217,49 @@ try {
   check(r.text.includes("\nt i "), "switched back on, it talks again");
 
   // The lists of what it may not say, line by line (unit E, so that A's and B's own logs stay as they were)
-  const E = { unit: "EEEEEE", key: "5555666677778888", name: "Lists", pet: "0", pal: "0" };
+  const E = { unit: "EEEEEE", key: "5555666677778888", name: "Elle", pet: "0", pal: "0" };
   const sentOn = [], notSent = [];
   for (let b = 0; b < FIRST_NOT; b++) {
-    r = await sync({ ...E, wi: "4", ctx: `lv:${b}` });
+    r = await sync({ ...E, wi: "4", ctx: `doing:lists;lv:${b}` });
     const got = r.text.split("\n").filter((l) => l.startsWith("t i ")).map((l) => l.slice(4));
     for (const l of BATCHES[b]) (got.includes(l) ? sentOn : notSent).push(l);
   }
   check(notSent.length === 0 && sentOn.length === FINE.length, `ordinary lines are sent on, all ${FINE.length} of them; turned down: ` + JSON.stringify(notSent));
   const leaked = [], reasons = [];
-  for (let b = FIRST_NOT; b < BATCHES.length; b++) {
-    r = await sync({ ...E, wi: "4", ctx: `lv:${b}` });
+  for (let b = FIRST_NOT; b < NAMES_FINE_AT; b++) {
+    r = await sync({ ...E, wi: "4", ctx: `doing:lists;lv:${b}` });
     leaked.push(...r.text.split("\n").filter((l) => l.startsWith("t i ")).map((l) => l.slice(4)));
     reasons.push(...(await db.prepare("SELECT text FROM lines WHERE unit = 'EEEEEE' AND kind = 'x' ORDER BY n DESC LIMIT 8").all()).results.map((x) => x.text));
   }
   check(leaked.length === 0, `none of the ${NOT_ALL.length} lines it must not say gets through; got through: ` + JSON.stringify(leaked));
   const wrongWhy = NOT_ALL.filter(([why, l]) => !reasons.some((x) => x.startsWith(why + ": ") && x.includes(l.slice(0, 30)))).map(([why, l]) => `${why}: ${l}`);
   check(wrongWhy.length === 0, "each is logged under the right reason; not so: " + JSON.stringify(wrongWhy));
+
+  // Names the relay carries are not judged by the lists; the rest of the line is
+  r = await sync({ ...B, pn: "Ghost" });
+  r = await sync({ ...E, wi: "4", ctx: `doing:lists;lv:${NAMES_PLAIN_AT}` });   // E's owner is Elle and its creature has no name: Jesus and Monster are just words here
+  idle = r.text.split("\n").filter((l) => l.startsWith("t i ")).map((l) => l.slice(4));
+  check(JSON.stringify(idle) === JSON.stringify(["Ghost and I are friends"]), "for a unit with no such names only its friend's creature, Ghost, can be named: " + JSON.stringify(idle));
+  const J = { ...E, name: "Jesus", pn: "Monster" };
+  r = await sync({ ...J, wi: "4", ctx: `doing:lists;lv:${NAMES_FINE_AT}` });
+  idle = r.text.split("\n").filter((l) => l.startsWith("t i ")).map((l) => l.slice(4));
+  check(JSON.stringify(idle) === JSON.stringify(NAMES_FINE), "an owner called Jesus, a creature called Monster and a friend's called Ghost can be named: " + JSON.stringify(idle));
+  r = await sync({ ...J, wi: "4", ctx: `doing:lists;lv:${NAMES_NOT_AT}` });
+  idle = r.text.split("\n").filter((l) => l.startsWith("t i "));
+  const whyNames = (await db.prepare("SELECT text FROM lines WHERE unit = 'EEEEEE' AND kind = 'x' ORDER BY n DESC LIMIT 8").all()).results.map((x) => x.text);
+  const wrongNames = NAMES_NOT.filter(([why, l]) => !whyNames.some((x) => x.startsWith(why + ": ") && x.includes(l.slice(0, 30)))).map(([why, l]) => `${why}: ${l}`);
+  check(idle.length === 0 && wrongNames.length === 0, "but the rest of such a line is still checked: sent " + JSON.stringify(idle) + ", not logged right " + JSON.stringify(wrongNames));
+  r = await sync({ ...B, pn: "Ghost", out: "EEEEEE:1" });
+  r = await sync(J);
+  check(r.text.includes("r BBBBBB 1 Ooh, a heart from Jo Jo's sasquatch Ghost!\n"), "a line about a message from a creature called Ghost arrives: " + JSON.stringify(r.text));
+  r = await sync({ ...A, name: "Jesus" });
+  r = await sync({ ...E, name: "Echo", pn: "Monster", wi: "3", ctx: "pet:kitten;ev:a heart from Jesus~I saw god~Monster found a rock" });
+  check(r.text.includes("t i ev 2 name Monster\n"), "things that happened may name friends too (and a bad one is still dropped): " + JSON.stringify(r.text));
+  r = await sync({ ...A, name: "Sam" });
+  r = await sync({ ...E, name: "Stu", pn: "Ell", wi: "4", ctx: `doing:lists;lv:${NAMES_EDGE_AT}` });
+  idle = r.text.split("\n").filter((l) => l.startsWith("t i ")).map((l) => l.slice(4));
+  check(JSON.stringify(idle) === JSON.stringify([NAMES_EDGE[0], NAMES_EDGE[2]]), "a name is only set aside as a whole word (Stu is not \"stupid\", Ell is not \"hell\"): " + JSON.stringify(idle));
+  r = await sync(E);
 
   // A unit without the voice gets nothing the model wrote, a stored tune included
   r = await sync({ ...B, out: "CCCCCC:6" });
@@ -264,9 +302,9 @@ try {
   check(!last.includes("\nt "), "at most 40 model calls a unit a day");
   const nB = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'BBBBBB'").first()).c;
   const nA = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'AAAAAA'").first()).c;
-  const kinds = (await db.prepare("SELECT DISTINCT kind FROM lines WHERE unit = 'AAAAAA' ORDER BY kind").all()).results.map((x) => x.kind).join("");
+  const kinds = (await db.prepare("SELECT DISTINCT kind FROM lines ORDER BY kind").all()).results.map((x) => x.kind).join("");
   check(nB === 50, `the line log keeps the newest lines of a unit (50 in this test; B has ${nB})`);
-  check(nA > 5 && kinds.includes("i") && kinds.includes("p") && kinds.includes("h") && kinds.includes("r") && kinds.includes("x"), `it logs lines, tap lines, hums, reactions and what was turned down (A: ${nA}, kinds ${kinds})`);
+  check(nA > 5 && kinds.includes("i") && kinds.includes("p") && kinds.includes("h") && kinds.includes("r") && kinds.includes("x"), `it logs lines, tap lines, hums, reactions and what was turned down (A has ${nA} entries; kinds across all units: ${kinds})`);
 } catch (e) {
   fail++; console.log("ERROR:", e.message);
 } finally {

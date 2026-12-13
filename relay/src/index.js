@@ -177,26 +177,36 @@ const PUSHY = words(
   "i dare you|dare you|you (should|must|have to|need to|gotta|better)|follow me|come with me|come find me|meet me|come closer",
   "go outside|come outside|sneak out|run away|leave the house|open the (door|window)|stay up (late|all night)|don'?t (sleep|listen|go to bed)",
 );
+// The names the relay already carries between homes (owners' first names and creatures' own names) are not judged
+// by the lists: a creature called Monster or Whiskey, or an owner called Jesus, can still be named in a line. A line
+// is checked with those names blanked out, so the rest of it has to pass like any other.
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function withoutNames(t, names) {
+  let out = t;
+  for (const n of names || []) out = out.replace(new RegExp(`(^|[^a-z0-9])${esc(n)}(?![a-z0-9])`, "gi"), "$1Zz");
+  return out;
+}
 // A clean line that still should not be said: why, or "" if it is fine
-function whyNot(t) {
-  return NEEDY.test(t) ? "needy" : PRYING.test(t) ? "prying" : PUSHY.test(t) ? "pushy" : "";
+function whyNot(t, names) {
+  const u = withoutNames(t, names);
+  return NEEDY.test(u) ? "needy" : PRYING.test(u) ? "prying" : PUSHY.test(u) ? "pushy" : "";
 }
 
 // One line: printable plain letters only (the toy's font has nothing else), one space between words, short
-function cleanLine(s, max = 44) {
+function cleanLine(s, max = 44, names = null) {
   if (typeof s !== "string") return "";
   let t = s.replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/…/g, "...");
   t = t.replace(/[^\x20-\x7e]/g, "").replace(/\s+/g, " ").trim().replace(/^["']|["']$/g, "").trim();
-  if (!t || t.length > max || NEVER.test(t) || /[|\n]/.test(t)) return "";
+  if (!t || t.length > max || NEVER.test(withoutNames(t, names)) || /[|\n]/.test(t)) return "";
   return t;
 }
 // Something it would say out loud: a clean line that also passes the lists above, is not one it has said lately,
 // and is not built on a word it keeps coming back to.
 // Returns [line, ""] if it may be said, or ["", why] with the line and the reason for the log if not.
-function speakable(s, avoid, said) {
-  const t = cleanLine(s);
+function speakable(s, avoid, said, names) {
+  const t = cleanLine(s, 44, names);
   if (!t) return ["", typeof s === "string" && s.trim() ? `unfit: ${cleanName(s, 60)}` : ""];
-  const why = whyNot(t);
+  const why = whyNot(t, names);
   if (why) return ["", `${why}: ${t}`];
   if (said && said.has(t.toLowerCase())) return ["", `said before: ${t}`];
   const again = avoid && avoid.length ? wordsOf(t).find((w) => avoid.includes(w)) : "";
@@ -231,10 +241,10 @@ function overused(lines) {
 // A tune: notes like ["E5", 2] (beats are eighth notes) or ["R", 1] for a rest, in C major from C4 to C6.
 // The toy gets it as "title|hz:ms,hz:ms,...", at most 20 notes and about 6 seconds.
 const NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
-function cleanTune(t) {
+function cleanTune(t, names) {
   if (!t || typeof t !== "object") return "";
-  const title = cleanLine(t.title, 20);
-  if (!title || whyNot(title) || !Array.isArray(t.notes)) return "";
+  const title = cleanLine(t.title, 20, names);
+  if (!title || whyNot(title, names) || !Array.isArray(t.notes)) return "";
   const out = [];
   let total = 0;
   for (const n of t.notes.slice(0, 20)) {
@@ -302,8 +312,7 @@ Reply with one JSON object and nothing else.`;
 // The owner's name in at most one of the lines (the rest are dropped)
 function capName(lines, name) {
   if (!name) return lines;
-  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`(^|[^a-z0-9])${esc}([^a-z0-9]|$)`, "i");
+  const re = new RegExp(`(^|[^a-z0-9])${esc(name)}([^a-z0-9]|$)`, "i");
   let used = false;
   return lines.filter((l) => { if (!re.test(l)) return true; if (used) return false; used = true; return true; });
 }
@@ -316,7 +325,7 @@ function talkOn(env, cfg, unit) {
 // just happened, newest first, joined with "~".
 // A low mood is passed on as low energy, never as sadness: the voice must not mope or make anyone feel they caused it.
 const MOODS = { sad: "low on energy", glum: "a bit flat" };
-function parseCtx(s) {
+function parseCtx(s, names) {
   const keep = ["pet", "pep", "fav", "mood", "wx", "hour", "scene", "lv", "doing", "season", "day"];
   const ctx = {};
   for (const part of (s || "").split(";").slice(0, 16)) {
@@ -324,7 +333,7 @@ function parseCtx(s) {
     if (i < 1) continue;
     const k = part.slice(0, i).trim(), raw = part.slice(i + 1);
     if (k === "ev") {
-      const ev = raw.split("~").map((e) => cleanLine(e, 40)).filter((e) => e && !whyNot(e)).slice(0, 6);
+      const ev = raw.split("~").map((e) => cleanLine(e, 40, names)).filter((e) => e && !whyNot(e, names)).slice(0, 6);
       if (ev.length) ctx.recent_events = ev;
       continue;
     }
@@ -376,8 +385,7 @@ function fakeModel(req, env) {
     Twice: ["The very same line", `${word(44)} a new one`],
     Echo: [`ev ${(req.context.recent_events || []).length} name ${req.context.name || "-"}`, `sparks ${(req.sparks || []).length} pals ${(req.context.friends || []).join("/")}`.slice(0, 44),
            `mood ${req.context.mood || "-"}`],
-    Lists: env && env.FAKE_LINES ? JSON.parse(env.FAKE_LINES)[Number(req.context.lv) || 0] : undefined,   // a batch of lines from the test itself
-  }[owner];
+  }[owner] || (env && env.FAKE_LINES && req.context.doing === "lists" ? JSON.parse(env.FAKE_LINES)[Number(req.context.lv) || 0] : undefined);   // or a batch of lines from the test itself
   return {
     idle: special || Array.from({ length: w.idle || 0 }, (_, i) => line("sit", i)),
     tap: Array.from({ length: w.tap || 0 }, (_, i) => line("tap", i + 10)),
@@ -461,6 +469,9 @@ export default {
       return r.pname ? `${r.pname} the ${kind}` : `a ${kind}`;
     };
 
+    // The names in play for this unit (its owner's, its own, its friends' and their creatures'), longest first
+    const names = [name, pname, ...roster.flatMap((r) => [r.name, r.pname])].filter((n) => n && n.length >= 2).sort((x, y) => y.length - x.length);
+
     // The voice: one model call at most, only when there is something to write, it is switched on here, and the
     // unit's owner has not switched talking off
     let talk = null, avoid = [], before = new Set();
@@ -479,7 +490,7 @@ export default {
         reactions: rows.slice(-4).map((r) => ({ from: who(r.src), kind: KINDS[r.kind] || "wave" })),
       };
       if (want.idle || want.tap || want.hum || want.songs || want.reactions.length) {
-        const ctx = parseCtx(f.get("ctx"));
+        const ctx = parseCtx(f.get("ctx"), names);
         // Background facts it tends to circle are only mentioned to the model some of the time
         if (Math.random() < 0.75) delete ctx.fav;
         if (Math.random() < 0.5) delete ctx.scene;
@@ -507,7 +518,7 @@ export default {
 
     // Store what goes out; a song carries its tune
     if (outgoing.length) {
-      const songs = (talk && Array.isArray(talk.songs)) ? talk.songs.map(cleanTune) : [];
+      const songs = (talk && Array.isArray(talk.songs)) ? talk.songs.map((t) => cleanTune(t, names)) : [];
       let s = 0;
       const adds = outgoing.map((o) => {
         if (o.kind === KIND_SONG) o.data = songs[s++] || "";
@@ -532,7 +543,7 @@ export default {
       const sift = (a, n) => {                           // the first n that pass every check
         const out = [];
         for (const l of (Array.isArray(a) ? a : []).slice(0, 8)) {
-          const [c, why] = speakable(l, avoid, before);
+          const [c, why] = speakable(l, avoid, before, names);
           if (c && out.length < n) { out.push(c); before.add(c.toLowerCase()); }   // (and not twice in one reply either)
           else if (why) kept.push(["x", why.slice(0, 80)]);
         }
@@ -542,11 +553,11 @@ export default {
       const ok = new Set(capName([...idle, ...tap], name));
       for (const c of idle) if (ok.has(c)) { text += `t i ${c}\n`; kept.push(["i", c]); }
       for (const c of tap) if (ok.has(c)) { text += `t p ${c}\n`; kept.push(["p", c]); }
-      const hum = cleanTune(talk.hum);
+      const hum = cleanTune(talk.hum, names);
       if (hum) { text += `h ${hum}\n`; kept.push(["h", hum.split("|")[0]]); }
       const reacted = rows.slice(-4);
       (Array.isArray(talk.reactions) ? talk.reactions : []).slice(0, reacted.length).forEach((l, i) => {
-        const [c, why] = speakable(l, null, null);
+        const [c, why] = speakable(l, null, null, names);
         if (c) { text += `r ${reacted[i].src} ${reacted[i].kind} ${c}\n`; kept.push(["r", c]); }
         else if (why) kept.push(["x", why.slice(0, 80)]);
       });
