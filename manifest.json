@@ -1,8 +1,8 @@
 {
-  "version": "0.10.2",
-  "bin": "firmware-0.10.2.bin",
-  "size": 1642192,
-  "md5": "75b53d9059c59e5a5071421aa0dca922",
+  "version": "0.11.0",
+  "bin": "firmware-0.11.0.bin",
+  "size": 1645552,
+  "md5": "c0f9d225098175d53ad35f587f93747d",
   "units": "774924,D0C258",
-  "notes": "Now my notes fit on the scre"
+  "notes": "Better taps, and you can name me!"
 }
