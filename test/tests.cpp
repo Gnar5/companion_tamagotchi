@@ -44,7 +44,11 @@ static void setHour(float h) {                      // move the wall clock so th
 static void boot() {
   sim::nvsLoad(); sim::filesLoad();
   try { setup(); } catch (SimHalt& h) { halted = true; haltWhy = h.why; }
+  // Checks that are about other things run without its own lines, hints and nub (those have checks of their own,
+  // which switch them back on with theirOwn())
+  ownLinesOn = false; hintDone = 0xFFFF; menuHolds = 255;
 }
+static void theirOwn() { ownLinesOn = true; hintsLoad(); }
 static void makeSetUp() { sim::nvsLoad(); sim::wifiSaved = true; sim::nvs["setupDone"] = "1"; sim::nvsSave(); }
 static bool nearly(float a, float b) { return fabsf(a - b) < 0.02f; }
 static void bootLive(float hour) { makeSetUp(); setHour(hour); boot(); }
