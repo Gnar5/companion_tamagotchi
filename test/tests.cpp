@@ -1791,6 +1791,392 @@ static void t_pictures() {
   for (int i = 0; i < 6; i++) { trickBusyUntil = 0; doTrick(millis()); run(350); char name[32]; snprintf(name, sizeof(name), "trick_%d", i); dumpFrame(name); run(3200); }
 }
 
+
+// ---------- v0.11.0: touch, status card, messages that wait, back-off, the check-in report, the setup page ----------
+static void drawNow() { sim::texts.clear(); run(60); }                    // draw a fresh frame, remembering its text
+static bool drew(const char* sub) { for (auto& d : sim::texts) if (d.t.find(sub) != std::string::npos) return true; return false; }
+static bool textInside(int left, int right) { for (auto& d : sim::texts) if (d.x < left || d.x + d.w > right) return false; return true; }
+static void parkPet(float x) { pet.x = x; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; gotoUntil = 0; labelUntil = 0; ball.on = false; ui = UI_WORLD; unsay(); run(300); }
+
+static void t_v11_touch() {
+  bootLive(12); run(2000);
+  setScene(0); setPet(1); setWeather(W_CLEAR);
+  tap(200, 40); run(3500);                                               // the day's hello, out of the way
+  const float gx = 70, gy = groundY(70) + 4;
+  char m[96];
+  // A still press of any length short of the menu hold is a tap (0.6 to 0.9 s used to do nothing)
+  int lens[] = { 100, 620, 700, 800, 880 };
+  for (int ms : lens) {
+    parkPet(150); holdAt(gx, gy, ms);
+    snprintf(m, sizeof(m), "a still press of %d ms is a tap", ms); CHECK(gotoUntil != 0 && ui == UI_WORLD, m);
+  }
+  parkPet(150); holdAt(gx, gy, 1000);
+  CHECK(ui == UI_MENU && gotoUntil == 0, "a still press of a second opens the menu, and is not a tap as well");
+  // A finger that drifts a little while it holds is still holding (up to 16 px, about 2.5 mm; it used to be 12)
+  parkPet(150); touchAt(gx, gy); run(300); touchAt(gx + 13, gy); run(800);
+  CHECK(ui == UI_MENU, "a hold that drifts 13 px still opens the menu");
+  lift(); run(130);
+  // One that wanders further is not holding: no menu, and when it lifts it is a tap where it landed
+  parkPet(150); touchAt(gx, gy); run(300); touchAt(gx + 26, gy); run(900);
+  CHECK(ui == UI_WORLD && gotoUntil == 0, "a finger that wandered 26 px is not holding: no menu");
+  lift(); run(130);
+  CHECK(ui == UI_WORLD && gotoUntil != 0, "and lifting it is a tap where it landed");
+  // A tap that slides a few millimetres is still a tap (16 to 36 px used to do nothing)
+  int slides[] = { 8, 16, 24, 36 };
+  for (int px : slides) {
+    parkPet(150); touchAt(gx, gy); run(70); touchAt(gx + px, gy); run(60); lift(); run(130);
+    snprintf(m, sizeof(m), "a quick touch that slides %d px is a tap", px); CHECK(gotoUntil != 0 && !ball.on, m);
+  }
+  parkPet(150); touchAt(gx, 80); run(70); touchAt(gx + 44, 80); run(60); lift(); run(130);
+  CHECK(ball.on, "one that ends 44 px away is a swipe");
+  // Slow swipes count (0.95 s and longer used to do nothing)
+  parkPet(150); swipe(40, 80, 110, 80, 1300);
+  CHECK(ball.on, "a slow sideways swipe throws the ball");
+  parkPet(200); swipe(80, 150, 80, 80, 1300);                             // (well away from the creature: a slow drag on it is petting)
+  CHECK(ui == UI_STATUS, "a slow swipe up opens the status card");
+  swipe(80, 80, 80, 150, 1300);
+  CHECK(ui == UI_WORLD, "and a slow swipe down closes it");
+  // From the creature: a flick throws the ball, a slow drag pets it (as before)
+  parkPet(150); swipe(pet.x - 10, petMidY(), pet.x + 60, petMidY(), 150);
+  CHECK(ball.on, "a flick that starts on the creature still throws the ball");
+  parkPet(150); needLove = 50; swipe(pet.x - 10, petMidY(), pet.x + 60, petMidY(), 800);
+  CHECK(!ball.on && needLove > 51, "a slow drag across it still pets it");
+  // Quick little rubs are petting, never pokes (six of them used to make it grumpy)
+  parkPet(150); for (int i = 0; i < 5; i++) pokeAt[i] = 0;
+  run(3300); needLove = 50;
+  for (int r = 0; r < 6; r++) { touchAt(pet.x - 6, petMidY()); run(66); touchAt(pet.x + 6, petMidY()); run(66); touchAt(pet.x - 4, petMidY()); run(66); lift(); run(150); }
+  CHECK(millis() >= grumpyUntil, "six quick little rubs do not make it grumpy");
+  CHECK(needLove > 62, "they are petting: Love goes up");
+  CHECK(pokeAt[4] == 0, "and none of them counted as a poke");
+  // ...while five real pokes still do
+  parkPet(150); for (int i = 0; i < 5; i++) tap(pet.x, petMidY());
+  CHECK(millis() < grumpyUntil, "five quick pokes still make it grumpy");
+  // Buttons forgive a finger that slides
+  grumpyUntil = 0; parkPet(150); holdAt(120, 60, 1000);
+  CHECK(ui == UI_MENU, "menu open");
+  touchAt(108, 114); run(70); touchAt(132, 118); run(60); lift(); run(130);
+  CHECK(gameOn, "a menu button pressed with a sliding finger still works (Play)");
+  endGame(millis());
+  // The menu stays open 20 seconds
+  parkPet(150); holdAt(120, 60, 1000); run(18500);
+  CHECK(ui == UI_MENU, "the menu is still open after 18 seconds");
+  run(2500);
+  CHECK(ui == UI_WORLD, "and has closed by 21");
+}
+
+static void t_v11_status() {
+  bootLive(12); run(2000);
+  setScene(0); setPet(1); setWeather(W_CLEAR);
+  tap(200, 40); run(3500);
+  ownerName = "Sam"; batPresent = true; charging = true; runMin = 623; lastRunMin = 623; bestScore = 12;
+  addXp(95 - xpF);
+  parkPet(200); swipe(120, 150, 120, 80, 200);
+  CHECK(ui == UI_STATUS && statusPage == 0, "swipe up: the status card, on its first page");
+  bool always = true;                                                    // (it used to take turns with the battery time, every 4 s)
+  for (int i = 0; i < 6; i++) { uiUntil = millis() + 60000; labelUntil = 0; drawNow(); if (!drew("Lv 5: ")) always = false; run(1700); }
+  CHECK(always, "what the next level brings is always on the card");
+  uiUntil = millis() + 60000; drawNow();
+  CHECK(!drew("on battery"), "the battery time is not on the first page");
+  CHECK(textInside(42, 198), "nothing on the first page runs past the card");
+  tap(120, 120);
+  CHECK(ui == UI_STATUS && statusPage == 1, "a tap on the card turns to the second page");
+  drawNow();
+  CHECK(drew("Last time on battery") && drew("10h 23m"), "the second page has the battery time");
+  CHECK(drew("Version " FW_VERSION) && drew(unitId), "and the version and unit ID");
+  CHECK(textInside(42, 198), "nothing on the second page runs past the card (the battery line used to)");
+  swipe(160, 120, 80, 120, 150);
+  CHECK(ui == UI_STATUS && statusPage == 0, "a sideways swipe turns the page too");
+  tap(20, 120);
+  CHECK(ui == UI_WORLD, "a tap beside the card closes it");
+  swipe(120, 150, 120, 80, 200); tap(120, 120); pwrPress(150);
+  CHECK(ui == UI_WORLD, "so does the PWR button");
+  swipe(120, 150, 120, 80, 200); tap(120, 120); run(600); swipe(120, 80, 120, 150, 200);
+  CHECK(ui == UI_WORLD, "and a swipe down");
+  swipe(120, 150, 120, 80, 200);
+  CHECK(statusPage == 0, "it always opens on the first page");
+  run(13000); CHECK(ui == UI_STATUS, "still open after 13 seconds");
+  run(3000); CHECK(ui == UI_WORLD, "closed by itself by 16");
+  // At the top level there is no next reward to show
+  addXp(2000 - xpF); CHECK(level == 20, "level 20");
+  parkPet(150); swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(!drew("Lv 21") && drew("Best hop score 12"), "at level 20 the small print is the best hop score");
+  // The title never runs past the card, whatever the names are
+  auto title = [&](const char* pn, const char* owner, int kind) {
+    petName = pn; ownerName = owner; setPet(kind);
+    parkPet(150); swipe(120, 150, 120, 80, 200); uiUntil = millis() + 60000; labelUntil = 0; drawNow();
+  };
+  title("Biscuit", "Sam", 3);
+  CHECK(drew("Biscuit the kitten") && textInside(42, 198), "named: \"Biscuit the kitten\"");
+  title("Mister Fluff", "Sam", 1);
+  CHECK(!drew("the sasquatch") && drew("Mister Fluff") && textInside(42, 198), "a long name on a long creature: the name alone");
+  title("", "Sam", 1);
+  CHECK(drew("Sam's sasquatch") && textInside(42, 198), "not named: whose it is");
+  title("", "Christopher Robi", 1);
+  CHECK(!drew("Christopher") && drew("Your sasquatch") && textInside(42, 198), "not named, and an owner's name too long for the card: \"Your sasquatch\"");
+  title("", "", 0);
+  CHECK(drew("Your dinosaur") && textInside(42, 198), "no names at all: \"Your dinosaur\"");
+  title("WWWWWWWWWWWW", "Christopher Robi", 1);
+  CHECK(drew("WWWWWWWWWWWW") && textInside(42, 198), "twelve wide letters still land on the card");
+}
+
+// A message sent with no WiFi waits, shows as waiting, and still goes out after a restart
+static void t_v11_wait1() {
+  relayOn();
+  bootLive(12); run(2000);
+  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  CHECK(friendN == 2, "roster in");
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);                         // the WiFi goes away
+  ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
+  CHECK(msgLogN == 1 && (msgLog[0].flags & MSG_MINE) && (msgLog[0].flags & MSG_PENDING) && outboxN == 1, "sent with no WiFi: in the ledger, marked as waiting");
+  ui = UI_THREAD; uiUntil = millis() + 60000; drawNow();
+  CHECK(drew("..."), "the thread shows \"...\" beside it");
+  saveCare();
+}
+static void t_v11_wait2() {
+  relayOn();
+  bootLive(12);
+  CHECK(msgLogN == 1 && (outboxN == 1 || g_relay.received.size() == 1), "after a restart it is back in the queue (or already on its way)");
+  run(60000);
+  CHECK(g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:1", "and it goes out once WiFi is back, exactly once");
+  CHECK(outboxN == 0 && !(msgLog[0].flags & MSG_PENDING), "then it is no longer waiting");
+  holdAt(120, 60, 1100); tap(162, 162); run(1500); tap(81, 155); run(300); drawNow();
+  CHECK(ui == UI_THREAD && !drew("...") && !drew("!"), "and the thread shows it like any other");
+  // The relay says no: "!" beside it, and it keeps trying
+  g_relay.status = 403; g_relay.why = "not in the group";
+  sendKind(MK_WAVE); run(8000);
+  CHECK(msgLogN == 2 && (msgLog[1].flags & MSG_PENDING) && outboxN == 1, "refused by the relay: still waiting");
+  ui = UI_THREAD; uiUntil = millis() + 600000; drawNow();
+  CHECK(drew("!"), "the thread shows \"!\" beside it");
+  g_relay.status = 200;
+  for (int i = 0; i < 700 && outboxN; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000; run(100); }
+  CHECK(outboxN == 0 && !(msgLog[1].flags & MSG_PENDING) && g_relay.received.size() == 2, "it goes out when the relay lets it in again");
+  saveCare();
+}
+static void t_v11_wait3() {
+  relayOn();
+  bootLive(12); run(3000);
+  CHECK(msgLogN == 2 && outboxN == 0 && g_relay.received.empty(), "nothing is sent twice after another restart");
+}
+
+// Away from home WiFi the radio stays mostly off
+static void t_v11_backoff() {
+  relayOn();
+  bootLive(12); run(5000);
+  CHECK(friendFails == 0 && friendN == 2, "at home: the relay answers");
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  auto hour = [](unsigned long& onMs, int& tries) {                       // an hour awake (kept awake by movement, as on keys)
+    unsigned long start = millis(); bool was = false; onMs = 0; tries = 0;
+    while (millis() - start < 3600000UL && !halted) {
+      lastMotionAt = millis();
+      unsigned long t0 = millis(); run(100);
+      if (WiFi.on) onMs += millis() - t0;
+      if (WiFi.on && !was) tries++;
+      was = WiFi.on;
+    }
+  };
+  unsigned long on1 = 0, on2 = 0; int tries1 = 0, tries2 = 0;
+  hour(on1, tries1);
+  printf("      first hour away: radio on %.1f%% (%d tries)\n", on1 / 36000.0, tries1);
+  CHECK(on1 < 3600000UL / 10, "the first hour away from home: the radio is on under 10% of the time (it was 28%)");
+  CHECK(friendFails >= 4, "each failed visit waits longer");
+  hour(on2, tries2);
+  printf("      second hour away: radio on %.1f%% (%d tries)\n", on2 / 36000.0, tries2);
+  CHECK(on2 < 3600000UL / 20, "from the second hour: under 5%");
+  // Back in range: opening Friends tries at once, and the waits start over
+  sim::wifiInRange = true;
+  size_t posts = sim::relayPosts.size();
+  holdAt(120, 60, 1100); tap(162, 162); run(6000);
+  CHECK(relayPostsSince(posts) >= 1 && friendFails == 0, "back in range: opening Friends tries at once, and the waits start over");
+  ui = UI_WORLD; posts = sim::relayPosts.size();
+  for (int i = 0; i < 1900; i++) { lastMotionAt = millis(); run(100); }
+  CHECK(relayPostsSince(posts) >= 2, "and it is back to checking every minute");
+  // Sending something tries at once too, however long the wait had grown
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  for (int i = 0; i < 9000; i++) { lastMotionAt = millis(); run(100); }   // 15 minutes away
+  CHECK(friendFails >= 3, "away again");
+  sim::wifiInRange = true; posts = sim::relayPosts.size();
+  holdAt(120, 60, 1100); tap(162, 162); run(300); ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
+  CHECK(g_relay.received.size() == 1, "sending something tries at once");
+}
+
+// What each check-in tells the relay about the unit itself
+static void t_v11_report() {
+  relayOn();
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(3000);
+  CHECK(!sim::relayPosts.empty(), "it checked in");
+  const std::string b = sim::relayPosts.back();
+  CHECK(b.find(std::string("&v=") + FW_VERSION) != std::string::npos, "each check-in says which version it runs");
+  CHECK(b.find("&bt=") != std::string::npos && b.find("&ch=0") != std::string::npos && b.find("&lv=1") != std::string::npos, "its battery and level");
+  CHECK(b.find("&rs=") != std::string::npos && b.find("&up=") != std::string::npos, "why it last restarted and how long it has been up");
+  CHECK(b.find("&tk=0") == std::string::npos && b.find("&sk=") == std::string::npos, "nothing about talking or skipped updates unless there is something to say");
+  CHECK(b.find("lat") == std::string::npos && b.find("lon=") == std::string::npos && b.find("city") == std::string::npos, "and nothing about where it is");
+  for (int i = 0; i < 20; i++) { lastMotionAt = millis(); run(5000); }     // a little later, once the battery has been read
+  int bt = FakeRelay::num(sim::relayPosts.back(), "&bt=");
+  printf("      battery in the check-in: %d\n", bt);
+  CHECK(batPresent && bt >= 40 && bt <= 100, "the battery is a percent");
+  otaSkip = "9.9.9"; friendNextAt = millis(); run(4000);
+  CHECK(sim::relayPosts.back().find("&sk=9.9.9") != std::string::npos, "an update it had to give up on is reported");
+}
+
+// The setup page: a name for the creature, and the "Let it talk" tick box
+static void t_v11_setup1() {
+  relayOn(); g_relay.talk = true;
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3; sim::portalPetName = "  Bis'cuit   <3  ";
+  boot(); run(4000);
+  CHECK(petName == "Biscuit 3" && sim::nvs.count("pname"), "its name comes from the setup page, tidied and saved");
+  CHECK(voiceOn, "talking is on unless the box is unticked");
+  CHECK(cleanPetName("A name much too long for it") == "A name much" && cleanPetName("   ") == "" && cleanPetName("Zo\xc3\xab") == "Zo", "names are cut to 12 letters and plain characters");
+  parkPet(150); swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(drew("Biscuit 3 the kitten"), "the status card is titled with its name");
+  ui = UI_WORLD;
+  friendNextAt = millis(); run(4000);
+  CHECK(sim::relayPosts.back().find("&pn=Biscuit%203") != std::string::npos, "the relay is told its name");
+  for (int i = 0; i < 600 && !talkIdleN; i++) run(100);
+  CHECK(talkIdleN > 0, "and it has things to say");
+  addXp(250 - xpF);
+  saveCare();
+}
+static void t_v11_setup2() {
+  relayOn(); g_relay.talk = true;
+  bootLive(12); run(3000);
+  int lv = level; uint32_t born = bornEpoch; std::string pep = pepWord(), fav = favWord();
+  CHECK(petName == "Biscuit 3" && voiceOn && lv == 5, "the name, the setting and its progress survive a restart");
+  for (int i = 0; i < 600 && !talkIdleN; i++) run(100);
+  CHECK(talkIdleN > 0, "lines came in");
+  // A page that somehow has no tick box at all (not one that is unticked) leaves the choice alone
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3; sim::portalPetName = "Biscuit 3"; sim::portalTalkBox = false;
+  bootPress(6200); run(3000);
+  CHECK(voiceOn && !sim::nvs.count("talk"), "a setup page without the tick box does not switch talking off");
+  ui = UI_WORLD; sim::portalTalkBox = true;
+  for (int i = 0; i < 600 && !talkIdleN; i++) run(100);
+  // Later: setup again (hold BOOT 6 s), a new name, the box unticked
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3; sim::portalPetName = "Waffle"; sim::portalTalk = false;
+  float xp0 = xpF;
+  bootPress(6200); run(3000);
+  CHECK(petName == "Waffle", "a new name from the setup page");
+  CHECK(level == lv && bornEpoch == born && pep == pepWord() && fav == favWord() && xpF >= xp0 && xpF < xp0 + 10, "a new name changes nothing else: level, XP, day count and personality stay");   // (it may have eaten a charger snack meanwhile)
+  CHECK(!voiceOn && talkIdleN == 0 && talkTapN == 0 && !humTune[0], "unticked: talking is off and it forgets its lines");
+  size_t posts = sim::relayPosts.size();
+  g_relay.waiting.push_back("w BBBBBB 6 30 Hello Song|523:340,659:340,784:340,523:340");
+  g_relay.react.push_back("r BBBBBB 6 What a tune!");
+  ui = UI_LOOK; uiUntil = millis() + 60000;                              // (a screen is open, so what arrives waits to be shown)
+  friendNextAt = millis(); run(5000);
+  const std::string b = sim::relayPosts.back();
+  CHECK(relayPostsSince(posts) >= 1 && b.find("&tk=0") != std::string::npos && b.find("&wi=") == std::string::npos && b.find("&ctx=") == std::string::npos, "it tells the relay talking is off, and asks for nothing");
+  CHECK(inboxN == 1 && !inbox[0].tune[0] && !inbox[0].react[0], "a song still arrives, without the written tune or a line about it");
+  ui = UI_WORLD; lastTouchAt = millis(); nextSayAt = millis(); run(3000);
+  CHECK(millis() >= sayUntil, "and it says nothing");
+  saveCare();
+}
+static void t_v11_setup3() {
+  relayOn(); g_relay.talk = true;
+  bootLive(12); run(3000);
+  CHECK(petName == "Waffle" && !voiceOn, "name and setting kept across a restart");
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3; sim::portalPetName = ""; sim::portalTalk = true;
+  bootPress(6200); run(3000);
+  CHECK(voiceOn && petName == "", "ticked again: talking is back on; a name wiped on the page is gone");
+  for (int i = 0; i < 700 && !talkIdleN; i++) { friendNextAt = millis(); run(100); }
+  CHECK(talkIdleN > 0, "and lines come in again");
+  parkPet(150); swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(drew("Sam's kitten"), "with no name the card says whose it is, as before");
+  // The gift-wrap reset forgets the name and the setting
+  ui = UI_WORLD; sim::portalPetName = "Pickle"; bootPress(6200); run(3000);
+  CHECK(petName == "Pickle" && sim::nvs.count("pname"), "named again");
+  netJob = 0; run(9000);
+  key('G'); run(1000); key('G');
+  CHECK(halted && !sim::nvs.count("pname") && !sim::nvs.count("talk"), "the gift-wrap reset forgets the name and the talk setting (the new owner chooses)");
+}
+
+// Friends' creatures have names too
+static void t_v11_names() {
+  relayOn();
+  g_relay.roster = { "f BBBBBB 3 1 Sam", "n BBBBBB Biscuit", "f CCCCCC 2 0 ", "n CCCCCC Bubbles", "f DDDDDD 0 0 Jo", "x something a later relay might add" };
+  bootLive(12); run(3000);
+  CHECK(friendN == 3 && strcmp(friends[0].pname, "Biscuit") == 0 && strcmp(friends[1].pname, "Bubbles") == 0 && friends[2].pname[0] == 0, "the roster carries each creature's own name");
+  char who[28];
+  friendLabel("BBBBBB", who, sizeof(who)); CHECK(strcmp(who, "Sam's Biscuit") == 0, "owner and name: Sam's Biscuit");
+  friendLabel("CCCCCC", who, sizeof(who)); CHECK(strcmp(who, "Bubbles") == 0, "a name with no owner's name: Bubbles");
+  friendLabel("DDDDDD", who, sizeof(who)); CHECK(strcmp(who, "Jo's dinosaur") == 0, "no name yet: Jo's dinosaur, as before");
+  friendShort("CCCCCC", who, sizeof(who)); CHECK(strcmp(who, "Bubbles") == 0, "the ledger uses its name when the owner has none");
+  g_relay.roster = { "f BBBBBB 3 1 Sam" };
+  friendNextAt = millis(); run(5000);
+  CHECK(friendN == 1 && friends[0].pname[0] == 0, "a name the relay stops sending is forgotten");
+}
+
+// Every piece of text in the last frame lies wholly on the round screen (240 across on the canvas)
+static bool textOnRound() {
+  for (auto& d : sim::texts) {
+    int xs[2] = { d.x, d.x + d.w }, ys[2] = { d.y, d.y + d.h };
+    for (int x : xs) for (int y : ys) if (hypotf(x - 119.5f, y - 119.5f) > 119.5f) return false;
+  }
+  return true;
+}
+// The line it shows after an update: the release notes allow 40 characters, and the workflow cuts at 47
+static void t_v11_note() {
+  bootLive(12); run(2000);
+  setScene(0); setPet(1); setWeather(W_CLEAR);
+  tap(200, 40); run(3500);
+  parkPet(150);
+  const char* shortNote = "I learned new tricks!";
+  showLabelFor(shortNote, 5000); drawNow();
+  CHECK(drew(shortNote) && textOnRound(), "a short note is shown on one line, on the screen");
+  const char* note40 = "Taps land better and I can be named now!";
+  CHECK(strlen(note40) == 40, "(the 40-character note is 40 characters)");
+  parkPet(150); showLabelFor(note40, 5000); drawNow();
+  CHECK(!drew(note40) && drew("Taps land better and") && drew("I can be named now!"), "a 40-character note is split onto two lines at a space");
+  CHECK(textOnRound(), "and both lines are on the round screen");
+  const char* note47 = "A much longer note that runs right up to a cut.";
+  CHECK(strlen(note47) == 47, "(the 47-character note is 47 characters)");
+  parkPet(150); showLabelFor(note47, 5000); drawNow();
+  CHECK(drew("A much longer note that") && drew("runs right up to a cut.") && textOnRound(), "the longest note the workflow lets through is shown whole, on the screen");
+  char big[120]; snprintf(big, sizeof(big), "%s and then some more that will not fit", note47);
+  parkPet(150); showLabelFor(big, 5000); drawNow();
+  CHECK(strlen(labelBuf) == 47 && textOnRound(), "anything longer is cut at 47 and still lands on the screen");
+}
+
+// Pictures of the screens v0.11.0 changed:  ./run.sh "pictures: v0.11"
+static void t_pictures_v11() {
+  relayOn();
+  bootLive(12); run(2000);
+  setScene(0); setPet(3); setWeather(W_CLEAR);
+  tap(200, 40); run(3500);
+  ownerName = "Sam"; batPresent = true; charging = false; runMin = 135; lastRunMin = 0; bestScore = 12;
+  addXp(95 - xpF);
+  auto card = [&](int page, const char* name) {
+    parkPet(200); swipe(120, 150, 120, 80, 200);
+    if (page) tap(120, 120);
+    uiUntil = millis() + 60000; labelUntil = 0; run(100); dumpFrame(name);
+    ui = UI_WORLD;
+  };
+  petName = "";              card(0, "v11_status_1_whose");
+  petName = "Biscuit";       card(0, "v11_status_1_named");
+  setPet(1); petName = "Mister Fluff"; card(0, "v11_status_1_long_name");
+  setPet(3); petName = "Biscuit";
+  charging = true; runMin = 623; lastRunMin = 623; card(1, "v11_status_2_charging");   // (the fake board starts on USB power)
+  batPresent = false; charging = false; runMin = 0; lastRunMin = 0; bestScore = 0; card(1, "v11_status_2_no_battery");
+  // The thread: one that went out, one still waiting, and what a refusal looks like
+  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
+  ui = UI_THREAD; uiUntil = millis() + 60000; labelUntil = 0; friendNoteUntil = 0; run(100); dumpFrame("v11_thread_waiting");
+  relayRefusedLogged = true; uiUntil = millis() + 60000; run(100); dumpFrame("v11_thread_refused");
+  relayRefusedLogged = false;
+  // The line after an update, at the longest the release notes ask for
+  parkPet(150); showLabelFor("Taps land better and I can be named now!", 5000); run(100); dumpFrame("v11_note_40");
+  addXp(2000 - xpF); bestScore = 31; batPresent = true; petName = "Biscuit"; card(0, "v11_status_1_level_20");
+}
+static void t_pictures_v11_battery() {              // the second page while running on the battery (its own start: off USB)
+  sim::usbPower = false; sim::batV = 3.9f;
+  bootLive(12); run(5000);
+  setScene(0); setPet(3); setWeather(W_CLEAR);
+  tap(200, 40); run(3500);
+  petName = "Biscuit"; runMin = 135; bestScore = 12;
+  parkPet(200); swipe(120, 150, 120, 80, 200); tap(120, 120);
+  uiUntil = millis() + 60000; labelUntil = 0; run(100); dumpFrame("v11_status_2_on_battery");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -1869,8 +2255,17 @@ static std::vector<Test> tests = {
   { "v0.9.1: personalities", { t_personality } },
   { "v0.10: its voice", { t_voice } },
   { "v0.10: voice off", { t_voice_off } },
+  { "v0.11: touch", { t_v11_touch } },
+  { "v0.11: status card", { t_v11_status } },
+  { "v0.11: messages that wait", { t_v11_wait1, t_v11_wait2, t_v11_wait3 } },
+  { "v0.11: back-off away from WiFi", { t_v11_backoff } },
+  { "v0.11: check-in report", { t_v11_report } },
+  { "v0.11: setup page, name and talk box", { t_v11_setup1, t_v11_setup2, t_v11_setup3 } },
+  { "v0.11: friends' names", { t_v11_names } },
+  { "v0.11: update note", { t_v11_note } },
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
+  { "pictures: v0.11", { t_pictures_v11, t_pictures_v11_battery } },
   { "pictures v0.7", { t_pictures_v07 } },
 };
 

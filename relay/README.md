@@ -1,23 +1,31 @@
 # Companion relay
 
-A small Cloudflare Worker that passes friend waves between companions in different homes. Each companion
-talks out to it over its own WiFi, so nobody has to be on the same network.
+A small Cloudflare Worker that passes friend messages between companions in different homes, keeps an eye on
+how each unit is doing, and (where switched on) gives each creature a voice. Each companion talks out to it
+over its own WiFi, so nobody has to be on the same network.
 
-- One endpoint, `POST /sync`. The companion sends its unit ID, its key, its owner's name and creature, and
-  any waves going out. It gets back the rest of the group and any waves waiting for it.
-- Only the unit IDs in `GROUP` (in `wrangler.toml`) are let in.
+- One endpoint, `POST /sync`. The companion sends its unit ID, its key, its owner's first name, its creature
+  and the creature's own name, any messages going out, and (firmware v0.11 on) a short report on itself. It
+  gets back the rest of the group and any messages waiting for it.
+- Only the unit IDs in the group are let in.
 - Each companion makes up its own key the first time it calls. The relay remembers it and refuses that
   unit ID with any other key ("trust on first use"). The gift-wrap reset keeps the key.
-- Nothing free-form passes between homes: a wave is a number (0 = wave, 1 = heart), plus the owner's first
-  name from the setup page (at most 16 characters).
-- Limits: 5 waves per visit, 30 an hour per companion, 20 waiting per companion, kept 14 days.
-- Storage: a D1 database (two tables, made automatically on the first call). It fits easily in Cloudflare's
-  free plan.
+- Nothing free-form passes between homes: a message is a number (0 wave, 1 heart, 2 fart, 3 flowers, 4 ball,
+  5 snack, 6 song; numbers up to 31 are passed on, so new kinds need only a firmware update), plus the
+  owner's first name (at most 16 characters) and the creature's name (at most 12) from the setup page.
+- Limits: 5 messages per visit, 30 an hour per companion, 20 waiting per companion, kept 14 days.
+- Older firmware keeps working: every field added since v0.8 is optional, and firmware ignores reply lines
+  it does not know.
+- Storage: a D1 database (four small tables, made and brought up to date automatically). It fits easily in
+  Cloudflare's free plan.
 
-## Deploy (once)
+**What never reaches the relay:** anything from the microphone (sound is only ever measured on the device),
+the WiFi name or password, the city, and the birthday.
+
+## Deploy
 
 The database already exists (`companion-relay`, made Dec 12 in the account with the Arizona Painting
-workers, tables included), and `wrangler.toml` points at it and at `companion-relay.crosscutanalytics.com`.
+workers), and `wrangler.toml` points at it and at `companion-relay.crosscutanalytics.com`.
 
 **From a computer with Node.js:**
 
@@ -36,36 +44,102 @@ Domains & Routes > add custom domain `companion-relay.crosscutanalytics.com`.
 Check: https://companion-relay.crosscutanalytics.com should say `companion relay ok`. The firmware
 (v0.8.0 on) already uses that address.
 
+## Settings (changed without deploying)
+
+Three settings live in the database, in the `settings` table, and take effect on the very next call:
+
+| Setting | What it is | With no row |
+|---|---|---|
+| `group` | the unit IDs let in, comma-separated | `GROUP` in `wrangler.toml` |
+| `talk_units` | the units that get the voice (`*` = all, empty = none) | `TALK_UNITS` in `wrangler.toml` |
+| `talk` | `off` silences the voice for every unit at once | on |
+
+A row in the table wins over `wrangler.toml`; delete the row to go back to the file's value. To set one:
+
+```
+npx wrangler d1 execute companion-relay --remote --command "INSERT INTO settings (k, v) VALUES ('group', '774924,D0C258,ABC123') ON CONFLICT(k) DO UPDATE SET v = excluded.v"
+npx wrangler d1 execute companion-relay --remote --command "INSERT INTO settings (k, v) VALUES ('talk', 'off') ON CONFLICT(k) DO UPDATE SET v = excluded.v"
+npx wrangler d1 execute companion-relay --remote --command "SELECT * FROM settings"
+```
+
+(The same statements work in the dashboard: Storage & Databases > D1 > companion-relay > Console.)
+
+## How each unit is doing
+
+From firmware v0.11 every check-in carries a short report, kept in the `units` table (one row per unit, the
+latest report only):
+
+```
+npx wrangler d1 execute companion-relay --remote --command "SELECT id, name, pname, fw, datetime(fw_at, 'unixepoch') AS fw_since, bat, chg, lv, up, rs, skip, talk, datetime(seen, 'unixepoch') AS seen FROM units ORDER BY id"
+```
+
+| Column | Meaning |
+|---|---|
+| `fw`, `fw_at` | firmware version, and when the relay first saw that version (empty = older than v0.11) |
+| `bat`, `chg` | battery percent (-1 = none or not read yet) and whether it was charging (the percent reads high then) |
+| `lv`, `up` | its level, and minutes since it last started |
+| `rs` | why it last restarted: `power on`, `updated over the air`, `CRASH`, `FROZE (watchdog)`, `BROWNOUT (battery too low)`, or `v0.11.1 would not start; back on this one` |
+| `skip` | a version it gave up on, after it would not start twice (it will not try that one again) |
+| `pname`, `talk` | its creature's name, and 0 if its owner switched talking off |
+| `seen` | when it last checked in (times are UTC) |
+
+A unit that updated shows the new `fw` within a minute or two of restarting. One that could not start an
+update shows the old version again and says so in `rs`.
+
 ## Its voice (lines and tunes by Claude)
 
-For units listed in `TALK_UNITS` in `wrangler.toml` (`"*"` = every unit, `""` = off), the relay asks Claude
-(`MODEL`, Claude Haiku) for short lines, reactions to friends' messages, and little tunes. It needs an Anthropic
-API key, kept as a Worker secret, never in a file:
+For units in `talk_units`, the relay asks Claude (`MODEL`, Claude Haiku) for short lines, reactions to
+friends' messages, and little tunes. It needs an Anthropic API key, kept as a Worker secret, never in a file:
 
 ```
 npx wrangler secret put ANTHROPIC_API_KEY     # paste the key when asked
 npx wrangler deploy
 ```
 
-- A companion asks only when it is running low on lines, so a typical unit causes a handful of calls a day; the relay
-  allows at most 40 per unit per day (`TALK_PER_DAY`). Roughly 150 calls a day for 10 units comes to about
-  a dollar a month at Haiku's prices.
-- Every line is checked before it goes out: plain letters only, at most 44 characters, and nothing from a list of
-  words a kids' toy should never say. Tunes are checked too (C4 to C6, at most 20 notes, about 6 seconds).
-- Sent to Claude: the creature's kind, personality, mood, the weather, the hour, the scene, its level, the season,
-  the owner's first name, its friends' names and creatures, and the last 12 things it said (so it does not repeat
-  itself). Nothing else.
+- A companion asks only when it is running low on lines, so a typical unit causes a handful of calls a day; the
+  relay allows at most 40 per unit per day (`TALK_PER_DAY`). Roughly 150 calls a day for 10 units comes to
+  about a dollar a month at Haiku's prices.
+- **Sent to Claude:** the creature's kind and its own name, personality, mood, the weather, the hour, the
+  scene, its level, the season, the owner's first name, its friends' names and creatures, and the last 12
+  things it said. The relay also takes the last few things that happened to it in its world and how many days
+  it has been around, once the firmware sends them (planned for v0.11.1). Nothing else: no sound, no
+  location, no unit ID. A low mood is passed on as "low on energy", never as sadness.
+- **Three ways to switch it off.** An owner can untick "Let it talk" on the setup page: that unit then asks
+  for nothing, and the relay writes nothing for it and holds back anything written for it (a song from a
+  friend arrives without its written title and tune). Leaving a unit out of `talk_units` does the same from
+  here. And `talk` = `off` silences every unit at once. In every case the creature simply does not speak (all
+  of its speech-bubble lines come from here), exactly as when it has no WiFi; everything else about it carries
+  on, and a song plays one of the tunes built into the toy.
+- **Everything is checked before a unit sees it.** Plain letters only, at most 44 characters, and then four
+  lists (whole words and phrases, in `src/index.js`):
+  - `NEVER`: violence, frightening things, illness, drink and drugs, grown-up and rude words, unkind
+    words, religion (and Santa), anything about being an AI or about the internet, phones or money;
+  - `NEEDY`: nothing clingy, lonely or guilt-tripping, no remarks about being left or about how long
+    anyone was away, no demands for attention;
+  - `PRYING`: no questions about the person, their family or their home, and no secrets;
+  - `PUSHY`: no dares, and nothing that tells anyone to go somewhere or stay up.
+
+  The lists are strict on purpose. A line that fails costs nothing (two spare lines are asked for each time).
+- **It does not go round in circles.** A line it has said recently is dropped, and so is a line built on a
+  word that turns up in three or more of its last 30 lines (the model is told which words those are). Three
+  small things to think about are drawn at random each time, and its favorite weather, the scene and the
+  weather are only mentioned to the model some of the time.
 - The owner's name appears in at most one line of each batch (extra ones are dropped).
-- The last 50 things each unit said are kept in the `lines` table, to read back:
-  `npx wrangler d1 execute companion-relay --remote --command "SELECT unit, kind, text FROM lines ORDER BY n DESC LIMIT 40"`
-  (kind: i on its own, p when tapped, h a hum's title, r a reaction, s a song's title).
-- To switch the voice on for more units, edit `TALK_UNITS` and deploy again. With no key, or a unit not listed,
-  nothing changes: no lines, and songs arrive without a tune (the toy plays its own).
+- Tunes are checked too (C4 to C6, at most 20 notes, about 6 seconds, and the title against the lists).
+- **Reading it back.** The last 300 entries for each unit are kept in the `lines` table:
+
+  ```
+  npx wrangler d1 execute companion-relay --remote --command "SELECT unit, kind, text FROM lines ORDER BY n DESC LIMIT 200"
+  npx wrangler d1 execute companion-relay --remote --command "SELECT unit, text FROM lines WHERE kind = 'x' ORDER BY n DESC LIMIT 100"
+  ```
+
+  kind: `i` said on its own, `p` said when tapped, `h` a hum's title, `r` a reaction, `s` a song's title, and
+  `x` a line that was turned down, with the reason in front (`unfit`, `needy`, `prying`, `pushy`,
+  `said before`, `again (word)`). The second command is the one to read when a list seems too strict.
 
 ## Adding a companion later
 
-Add its unit ID to `GROUP` in `wrangler.toml` and run `npx wrangler deploy` again. (Or edit the `GROUP`
-variable in the Cloudflare dashboard: Workers > companion-relay > Settings > Variables.)
+Add its unit ID to the `group` setting (see Settings above). No deploy needed.
 
 ## A reflashed board is refused ("wrong key")
 
@@ -77,5 +151,7 @@ npx wrangler d1 execute companion-relay --remote --command "DELETE FROM units WH
 
 ## Test
 
-`npm test` runs the relay locally (Miniflare, with a local D1 database) and checks it: the roster, keys,
-the group, waves out and in, delivered once, names cleaned, the hourly limit and the inbox limit.
+`npm test` runs the relay locally (Miniflare, with a local D1 database, and a stand-in for Claude) and checks
+it: the roster and names, keys, the group, messages out and in and delivered once, the limits, each unit's
+report, the settings table, the three ways to switch the voice off, and the lists, line by line (ordinary
+lines that must get through, and lines of each kind that must not).

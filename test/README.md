@@ -7,6 +7,7 @@ This compiles the real sketch on a computer against fake hardware and checks how
 ./run.sh "home:"         # only checks whose name contains this
 ./run.sh soak            # 40 simulated minutes of random poking
 ./run.sh pictures        # save frames to out/ to look at
+./run.sh "pictures: v0.11"   # only the screens v0.11.0 changed (status card pages, a waiting message, a long note)
 SOAK_DEMO=1 SOAK_SEED=2 ./run.sh soak     # the soak in demo mode, with another seed
 SOAK_NAPS=1 SOAK_MIN=600 ./run.sh soak    # a long soak that leaves it alone now and then, so it naps
 SKETCH=/path/to/other.ino ./run.sh        # test a different copy of the sketch
@@ -31,7 +32,8 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 - **Losing power or going to deep sleep** throws `SimHalt`; a test sees `halted` and the reason.
 - **Light sleep (naps)** moves the clock by the timer wake-up, or wakes at once for a pressed PWR button or a finger if those wake-ups are on. `sim::holdPwr`, `sim::holdBl`, `sim::wakeTouch`, `sim::sleptMs` show what the sketch set up; `sim::accelX` tilts the board; `sim::tpIntStuck` holds the touch pin low with nothing to report. Deep sleep with a nap's wake-ups still set is reported as a halt reason, so that mistake fails checks.
 - **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
-- **Text is drawn as blocks**, not letters. That is enough to see where text lands.
+- **Text is drawn as blocks**, not letters, each a fixed width for its font. That is enough to see where text lands, but not whether real letters fit or how they look. Every piece of text a frame draws is also recorded (`sim::texts`: what it said and the box it filled), so a check can ask what was on the screen and where: `drawNow()`, then `drew("...")`, `textInside(left, right)` or `textOnRound()`.
+- **The setup page is faked**: `sim::portalOwner`, `sim::portalPetName`, `sim::portalPet` and the rest are what the person "types", `sim::portalTalk` is the "Let it talk" tick box, and `sim::portalTalkBox = false` is a page with no such box at all.
 - The sketch's `usbHostSeen()` reads `simUsbHost` when `SIM_USB_HOST` is defined, which is how tests plug a computer in.
 - **Updates are faked end to end**: the manifest and the firmware file are whatever `sim::otaManifest`, `sim::otaBinSize`, `sim::otaMd5` and `sim::otaDeliver` say, `sim::certOk` is whether GitHub's certificate checks out, and a restart throws `SimHalt`. `sim::pendingVerify` makes a start-up count as a freshly installed version on trial.
 

@@ -87,7 +87,7 @@ jobs:
             exit 0
           fi
           UNITS=$(jq -r '.units // ""' ota/release.json | tr -d ' ' | tr 'a-z' 'A-Z' | tr -cd 'A-F0-9,')
-          NOTES=$(jq -r '.notes // ""' ota/release.json | cut -c1-28)
+          NOTES=$(jq -r '.notes // ""' ota/release.json | cut -c1-47)
           BIN="build/$SKETCH_NAME.ino.bin"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

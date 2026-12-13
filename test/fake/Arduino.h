@@ -64,6 +64,8 @@ namespace sim {
   inline float wxTemp = 70, wxWind = 5, wxGust = 8; inline int wxCode = 0; inline long wxUtcOff = -25200;
   inline std::string wxRegion = "Nevada";
   inline bool portalUser = false; inline std::string portalCity = "", portalOwner = "", portalBday = ""; inline int portalScene = 0, portalPet = 2;
+  inline std::string portalPetName = ""; inline bool portalTalk = true;      // the creature's name, and the "Let it talk" tick box
+  inline bool portalTalkBox = true;                                          // false: a page that has no such box at all
   inline int portalsShown = 0, wifiErased = 0;
   inline std::vector<std::string> urls;
   // screen
@@ -84,6 +86,8 @@ namespace sim {
   // The friend relay: tests plug in a function that answers POST /sync (status, and the reply text)
   inline std::function<int(const std::string& url, const std::string& body, std::string& reply)> relay;
   inline std::vector<std::string> relayPosts;    // the bodies sent to the relay
+  struct Drawn { std::string t; int x, y, w, h; }; // a piece of text the sketch drew: what it said, and the box it filled
+  inline std::vector<Drawn> texts;               // the most recent ones (a test clears this, runs a frame, then looks)
 }
 inline bool simUsbHost = false;
 
@@ -466,10 +470,12 @@ class WiFiManager {
     if (apCb) apCb(this);
     if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
     delay(40000);                                    // someone fills in the page
-    for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; if (p->id == "bday") p->val = sim::portalBday; }
+    for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; if (p->id == "bday") p->val = sim::portalBday; if (p->id == "pname") p->val = sim::portalPetName; }
     server.reset(new WM_WebServer());
     server->args["scene"] = std::to_string(sim::portalScene);
     server->args["pet"] = std::to_string(sim::portalPet);
+    if (sim::portalTalkBox) server->args["talkbox"] = "1";                       // (the hidden field that says the box was on the page)
+    if (sim::portalTalkBox && sim::portalTalk) server->args["talk"] = "1";       // a tick box that is not ticked is left out of what the page sends
     if (saveCb) saveCb();
     server.reset();
     sim::wifiSaved = true; sim::wifiConnected = sim::wifiInRange;
@@ -695,6 +701,8 @@ class LGFX_Sprite {
     if (datum == middle_center) { x -= w / 2; y -= h / 2; }
     else if (datum == middle_left) y -= h / 2;
     else if (datum == middle_right) { x -= w; y -= h / 2; }
+    if (sim::texts.size() > 400) sim::texts.erase(sim::texts.begin(), sim::texts.begin() + 200);
+    sim::texts.push_back({ t, x, y, w, h });
     int n = (int)strlen(t);
     for (int i = 0; i < n; i++) {
       if (t[i] == ' ') continue;

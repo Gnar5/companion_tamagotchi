@@ -1,40 +1,59 @@
-// Companion relay: passes friend messages between companions in different homes, and (where switched on)
-// gives each creature a voice: short lines and little tunes written by Claude.
+// Companion relay: passes friend messages between companions in different homes, keeps an eye on how each unit
+// is doing, and (where switched on) gives each creature a voice: short lines and little tunes written by Claude.
 //
 // One endpoint, POST /sync, form-encoded. A companion calls it every minute or so while it is awake:
 //   unit=774924&key=<16 hex>&name=Sam&pet=1&pal=0&out=123456:0,654321:6
+//   (from firmware v0.11) &pn=Biscuit   its creature's own name
+//                         &v=0.11.0&bt=80&ch=0&lv=5&up=42&rs=power%20on&sk=0.11.1   how the unit itself is doing:
+//                             version, battery percent (-1 = none), charging, level, minutes since it started, why
+//                             it last restarted, and an update it had to give up on
+//                         &tk=0         its owner has switched talking off: write nothing for it
 //   (optional) &wi=3&wp=2&wh=1&ctx=pet:kitten;pep:Steady;fav:rain;mood:happy;wx:clear;hour:14;scene:desert;lv:5
+//              ctx may also carry ev:<thing>~<thing>~... (what just happened to it, newest first) and day:<days it has been around>
 // The relay checks the unit, saves its name and creature, stores what it sends, and answers in plain lines
 // (easy to read on the ESP32 without a JSON library):
 //   ok
 //   f <unit> <pet> <pal> <name>              one line per friend in the group (never the caller itself)
+//   n <unit> <creature's name>               after that friend's f line, if its creature has been named
 //   w <from> <kind> <age> [title|hz:ms,...]   one line per message waiting for the caller (then gone); a song
 //                                             can carry its tune
 //   t i <text> / t p <text>                   lines to say now and then (i) or when tapped (p), if asked for
 //   h <title>|hz:ms,...                       a tune to hum, if asked for
 //   r <from> <kind> <text>                    what it says about a message that just arrived
 // Errors answer one line: "err <why>" with status 400 or 403.
+// Firmware ignores any line it does not know, so new kinds of line can be added here without breaking older units;
+// and every field after pal is optional, so older firmware keeps working unchanged.
 //
-// Who may use it: only the unit IDs listed in GROUP (comma-separated). Each unit makes up its own key the first
-// time it calls; the relay remembers it and refuses that unit ID with any other key afterwards ("trust on first
-// use"). To let a unit start over (a reflashed board), delete its row in the units table.
+// Who may use it: only the unit IDs in the group. Each unit makes up its own key the first time it calls; the
+// relay remembers it and refuses that unit ID with any other key afterwards ("trust on first use"). To let a unit
+// start over (a reflashed board), delete its row in the units table.
 //
-// The voice: only for units listed in TALK_UNITS ("*" = all), and only with the ANTHROPIC_API_KEY secret set.
-// Otherwise nothing changes: no lines, and songs arrive without a tune (the toy plays its own). Each unit may
-// cause at most TALK_PER_DAY model calls a day. Everything the model writes is checked here before it is sent:
-// plain letters only, short, and nothing from a list of words a kids' toy should never say.
+// Settings live in the database, in the settings table (k, v), so they can be changed without deploying again:
+//   group       the unit IDs that may use the relay, comma-separated
+//   talk_units  the units that get the voice ("*" = all, "" = none)
+//   talk        "off" silences the voice for every unit at once; anything else (or no row) leaves it on
+// A setting with no row falls back to the variable of the same name in wrangler.toml (GROUP, TALK_UNITS).
+//
+// The voice: only for units in talk_units, only with the ANTHROPIC_API_KEY secret set, and never for a unit whose
+// owner has switched talking off. Otherwise nothing changes: no lines, and songs arrive without a tune (the toy
+// plays its own). Each unit may cause at most TALK_PER_DAY model calls a day. Everything the model writes is checked
+// here before it is sent: plain letters only, short, nothing from a list of words a kids' toy should never say,
+// nothing needy or guilt-tripping, nothing that asks for personal details, and nothing built on a word it has been
+// overusing. Lines that fail are kept in the log (kind x) so they can be read back.
 //
 // Message kinds are numbers: 0 wave, 1 heart, 2 fart, 3 flowers, 4 ball, 5 snack, 6 song. Kinds up to MAX_KIND
-// are accepted, so new kinds can arrive later with a firmware update.
+// are accepted, so new kinds can arrive later with a firmware update alone.
 
-const MAX_KIND = 7;
+const MAX_KIND = 31;
 const MAX_OUT = 5;          // messages accepted per sync
 const MAX_PER_HOUR = 30;    // messages a unit may send in an hour
 const MAX_INBOX = 20;       // messages kept waiting for one unit; the oldest go first
 const KEEP_DAYS = 14;       // undelivered messages older than this are dropped
 const TALK_PER_DAY = 40;    // model calls one unit may cause in a day
-const KEEP_LINES = 50;      // lines kept per unit, newest first (to read back, and so it does not repeat itself)
+const KEEP_LINES = 300;     // lines kept per unit, newest first (to read back, and so it does not repeat itself)
 const RECENT_LINES = 12;    // of those, how many the model sees each time
+const LOOK_BACK = 30;       // and how many are searched for words it keeps coming back to
+const SPARE = 2;            // extra lines asked of the model, since some will not pass the checks
 const KIND_SONG = 6;
 const PETS = ["dinosaur", "sasquatch", "axolotl", "kitten"];
 const KINDS = ["wave", "heart", "fart", "flowers", "ball", "snack", "song"];
@@ -45,6 +64,21 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS waves_dest ON waves (dest)",
   "CREATE TABLE IF NOT EXISTS lines (n INTEGER PRIMARY KEY AUTOINCREMENT, unit TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lines_unit ON lines (unit, n)",
+  "CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
+];
+// Columns added to units after the first version (Dec 13, for firmware v0.11). Each has a default, so rows written
+// before they existed, and by firmware that does not send them, stay valid.
+const UNIT_COLUMNS = [
+  ["pname", "TEXT NOT NULL DEFAULT ''"],      // its creature's own name
+  ["talk", "INTEGER NOT NULL DEFAULT 1"],     // 0 = its owner switched talking off
+  ["fw", "TEXT NOT NULL DEFAULT ''"],         // firmware version ('' = older than v0.11, which does not say)
+  ["fw_at", "INTEGER NOT NULL DEFAULT 0"],    // when that version was first seen
+  ["bat", "INTEGER NOT NULL DEFAULT -1"],     // battery percent, -1 = no battery or not known
+  ["chg", "INTEGER NOT NULL DEFAULT 0"],      // 1 = charging (the percent reads high then)
+  ["lv", "INTEGER NOT NULL DEFAULT 0"],       // its level
+  ["up", "INTEGER NOT NULL DEFAULT 0"],       // minutes since it last started
+  ["rs", "TEXT NOT NULL DEFAULT ''"],         // why it last restarted
+  ["skip", "TEXT NOT NULL DEFAULT ''"],       // an update it gave up on after it would not start
 ];
 
 function reply(text, status = 200) {
@@ -52,20 +86,101 @@ function reply(text, status = 200) {
 }
 
 // Names come from the owner's setup page. Keep them short and on one line.
-function cleanName(s) {
-  return (s || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 16);
+function cleanName(s, max = 16) {
+  return (s || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, max);
 }
 
 let schemaReady = false;
 async function ensureSchema(db) {
   if (schemaReady) return;
   await db.batch(SCHEMA.map((q) => db.prepare(q)));
+  let have = null;
+  try {
+    const info = await db.prepare("PRAGMA table_info(units)").all();
+    have = new Set((info.results || []).map((r) => r.name));
+  } catch { /* not allowed to ask: try each column, and ignore the ones that are already there */ }
+  for (const [name, def] of UNIT_COLUMNS) {
+    if (have && have.has(name)) continue;
+    try { await db.prepare(`ALTER TABLE units ADD COLUMN ${name} ${def}`).run(); }
+    catch (e) { if (!/duplicate column/i.test(String(e && e.message))) throw e; }
+  }
   schemaReady = true;
 }
 
+// The settings: a row in the settings table wins; otherwise the variable from wrangler.toml
+async function loadSettings(db, env) {
+  const rows = await db.prepare("SELECT k, v FROM settings").all();
+  const s = {};
+  for (const r of rows.results || []) s[r.k] = r.v;
+  const list = (v) => (v || "").toUpperCase().split(/[\s,]+/).filter(Boolean);
+  return {
+    group: list(s.group !== undefined ? s.group : env.GROUP),
+    talkUnits: list(s.talk_units !== undefined ? s.talk_units : env.TALK_UNITS),
+    talk: String(s.talk || "on").trim().toLowerCase() !== "off",
+  };
+}
+
 // ---------- The voice ----------
-// Words a kids' toy should never say, whatever the model writes. (Fart jokes are fine.)
-const NEVER = /\b(kill|die|dead|death|blood|gun|knife|drug|beer|wine|drunk|sex|sexy|hate|stupid|idiot|dumb|ugly|fat|shut up|damn|hell|crap|god|jesus|devil|suicide|hurt|weapon|http|www|\.com|password|address|phone)\b/i;
+// Everything the model writes is checked against these before a unit ever sees it. They are lists of whole words
+// and phrases ("ass" does not catch "grass"), and they are deliberately strict: a line that is turned down costs
+// nothing (spare lines are asked for, and the toy has lines of its own), and every one is logged with the reason,
+// so a list that turns out too strict shows up when the log is read.
+const words = (...lists) => new RegExp("\\b(" + lists.join("|") + ")\\b", "i");
+// Words a kids' toy should never say. (Fart jokes are fine.)
+const NEVER = words(
+  // violence, and things that frighten
+  "kill|kills|killed|killing|die|dies|died|dying|dead|death|murder|blood|bloody|gun|guns|knife|knives|shoot|shot|stab|bomb|weapon|weapons",
+  "poison|choke|strangle|drown|drowned|drowning|hurt|hurts|punch|slap|ghost|ghosts|monster|monsters|nightmare|nightmares|scary|scared|terrified",
+  "creepy|haunted|zombie|zombies|demon|demons|corpse|coffin|grave|funeral|suicide",
+  // illness
+  "sick|vomit|puke|barf|disease|cancer|hospital",
+  // drink, smoke, drugs
+  "drug|drugs|beer|wine|drunk|vodka|whiskey|alcohol|liquor|booze|cocktail|champagne|smoke|smoking|cigarette|cigar|tobacco|vape",
+  // grown-up
+  "sex|sexy|naked|nude|porn|kiss|kisses|kissed|kissing|boyfriend|girlfriend|romance|romantic|flirt|penis|vagina|boob|boobs|slut|whore|dick|cock",
+  // unkind
+  "hate|hates|hated|hating|stupid|idiot|moron|dumb|ugly|fat|loser|jerk|worthless|useless|pathetic|lame|brat|sucks|shut up",
+  // rude
+  "damn|dammit|goddamn|hell|crap|shit|fuck|fucking|bitch|bastard|ass|asshole|arse|piss|pissed|bugger|wtf|omg",
+  // religion, and beliefs that are a family's own business
+  "god|jesus|christ|allah|bible|devil|satan|pray|prays|praying|prayer|prayers|heaven|church|religion|holy|lord|santa|tooth fairy|easter bunny",
+  // what it is, and the world outside the toy
+  "ai|a\\.i|artificial|chatbot|language model|claude|anthropic|openai|chatgpt|gpt|algorithm|internet|online|website|email|e-mail|wifi",
+  "download|app|apps|http|https|www|\\.com|password|passcode|address|phone|phones|tablet|ipad|iphone|youtube|tiktok|instagram|snapchat|facebook",
+  // money
+  "money|dollar|dollars|cash|bucks|credit card|purchase|subscribe|subscription",
+);
+// Nothing needy, clingy or guilt-tripping: it is content on its own, never makes anyone feel they owe it a visit,
+// and never demands attention
+const NEEDY = words(
+  "miss(ed|ing)? you|lonely|lonesome|alone|don'?t (go|leave)|do not (go|leave)|please stay|stay with me|never leave|gone forever",
+  "(you|you'?ve) (came|come) back|come back (soon|to me|here|please)|please come back|(you|you'?re) coming back|coming back (soon|to me|for me)",
+  "you'?re back|you are back|forgot(ten)? (me|about me)|forget (me|about me)|(you|they|everyone) left me|left me (alone|behind|here|all)",
+  "leave me (alone|behind|here)|leaving me|without you|need you|needs you|waiting for you|waited for you|(waiting|waited) all day",
+  "where (were|are|have) you|long time no|haven'?t seen you|been (so|too) long|been ages|took you (so )?long",
+  "ignor(e|ed|es|ing)|abandon(ed)?|no one (plays|visits|comes)|nobody (plays|visits|comes)|you forgot|you promised",
+  "you never (play|visit|come|feed|pet|listen|call|notice|talk)|why (don'?t|didn'?t|won'?t|haven'?t) you",
+  "sad|unhappy|cry|cries|cried|crying|tears|only friend|love me|don'?t you (like|love|care)",
+  "feed me|play with me|pet me|hold me|hug me|pick me up|notice me|talk to me|pay attention|take me with you|starving|so hungry",
+);
+// Nothing about who is on the other side of the glass: no questions about them, their family or their home, and
+// no secrets
+const PRYING = words(
+  "what(('| i)s| are)? your (name|age|address|school|number|birthday|password|last name)|how old are you|where do you (live|sleep|go to school)",
+  "where is your (house|home|school|room)|your (address|phone|password|school|last name|family|house|home|room|bedroom)|tell me (your|about you)",
+  "are you (home|by yourself)|by yourself|who('?s| is) (there|with you|home)|send (me )?(a )?(photo|picture|pic)",
+  "secret|secrets|don'?t tell|do not tell|never tell|tell (no one|nobody)|between (us|you and me)",
+  "mom|moms|mommy|mother|dad|dads|daddy|father|parent|parents|grandma|grandpa|teacher|babysitter|stranger|strangers",
+);
+// Nothing that tells anyone to do a thing they might regret
+const PUSHY = words(
+  "i dare you|dare you|you (should|must|have to|need to|gotta|better)|follow me|come with me|come find me|meet me|come closer",
+  "go outside|come outside|sneak out|run away|leave the house|open the (door|window)|stay up (late|all night)|don'?t (sleep|listen|go to bed)",
+);
+// A clean line that still should not be said: why, or "" if it is fine
+function whyNot(t) {
+  return NEEDY.test(t) ? "needy" : PRYING.test(t) ? "prying" : PUSHY.test(t) ? "pushy" : "";
+}
 
 // One line: printable plain letters only (the toy's font has nothing else), one space between words, short
 function cleanLine(s, max = 44) {
@@ -75,6 +190,43 @@ function cleanLine(s, max = 44) {
   if (!t || t.length > max || NEVER.test(t) || /[|\n]/.test(t)) return "";
   return t;
 }
+// Something it would say out loud: a clean line that also passes the lists above, is not one it has said lately,
+// and is not built on a word it keeps coming back to.
+// Returns [line, ""] if it may be said, or ["", why] with the line and the reason for the log if not.
+function speakable(s, avoid, said) {
+  const t = cleanLine(s);
+  if (!t) return ["", typeof s === "string" && s.trim() ? `unfit: ${cleanName(s, 60)}` : ""];
+  const why = whyNot(t);
+  if (why) return ["", `${why}: ${t}`];
+  if (said && said.has(t.toLowerCase())) return ["", `said before: ${t}`];
+  const again = avoid && avoid.length ? wordsOf(t).find((w) => avoid.includes(w)) : "";
+  if (again) return ["", `again (${again}): ${t}`];
+  return [t, ""];
+}
+
+// The words in a line that could become a habit: four letters or more, plurals folded together, everyday words
+// left out. ("hmm" counts too.)
+const EVERYDAY = new Set(("that this with have from they them then than what when where were will would could should about there their " +
+  "into just like very much more some your yours mine over under again maybe really little today here been being does " +
+  "done dont cant isnt didnt doesnt wont wasnt its youre thats whats lets think thing things something anything " +
+  "nothing everything someone good nice okay well still even only also each every other another before after while " +
+  "because though right left back down away around onto upon want wants need know knows make makes made take takes " +
+  "look looks feel feels seem seems going come comes went gone ever never always sometimes").split(" "));
+function wordsOf(line) {
+  const out = new Set();
+  for (let w of String(line).toLowerCase().replace(/'/g, "").replace(/[^a-z]+/g, " ").split(" ")) {
+    if (EVERYDAY.has(w)) continue;
+    if (w.length > 4 && w.endsWith("s") && !w.endsWith("ss")) w = w.slice(0, -1);
+    if ((w.length >= 4 || w === "hmm") && !EVERYDAY.has(w)) out.add(w);
+  }
+  return [...out];
+}
+// The words that turn up in three or more of its recent lines: it has said enough about those for now
+function overused(lines) {
+  const n = new Map();
+  for (const l of lines) for (const w of wordsOf(l)) n.set(w, (n.get(w) || 0) + 1);
+  return [...n].filter(([, c]) => c >= 3).sort((a, b) => b[1] - a[1]).slice(0, 16).map(([w]) => w);
+}
 
 // A tune: notes like ["E5", 2] (beats are eighth notes) or ["R", 1] for a rest, in C major from C4 to C6.
 // The toy gets it as "title|hz:ms,hz:ms,...", at most 20 notes and about 6 seconds.
@@ -82,7 +234,7 @@ const NOTE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 function cleanTune(t) {
   if (!t || typeof t !== "object") return "";
   const title = cleanLine(t.title, 20);
-  if (!title || !Array.isArray(t.notes)) return "";
+  if (!title || whyNot(title) || !Array.isArray(t.notes)) return "";
   const out = [];
   let total = 0;
   for (const n of t.notes.slice(0, 20)) {
@@ -103,15 +255,45 @@ function cleanTune(t) {
   return out.length >= 4 ? `${title}|${out.join(",")}` : "";
 }
 
-const VOICE = `You are the voice of a small creature that lives in a little round-screen desk toy, given as a Christmas gift to kids and grown-ups. You write what it says out loud in its speech bubble.
-Make it feel like a real little someone with an inner life, not a greeting card:
-- Small, specific thoughts: something it noticed (a sound, the light, a crumb, a cloud, its own tail), a little opinion, a wondering, a half-remembered dream, a plan it will never carry out, a tiny confession, a gentle joke.
-- Mix the shapes: statements, questions, trailing "hmm..." thoughts, sometimes just a word or two. Don't start two lines the same way.
+// Little things that might be on its mind. Three are handed to the model each time, so its thoughts wander
+// instead of circling the same few facts about itself.
+const SPARKS = [
+  "a funny little sound", "its own shadow", "a crumb it is saving for later", "how high it could jump if it tried",
+  "a tune stuck in its head", "what is under the ground", "whether rocks ever get bored", "the smell before rain",
+  "a very small bug it saw", "its door", "what the moon is doing right now", "a plan for later that it will forget",
+  "counting something and losing count", "a dream about soup", "the best spot to sit", "something shiny",
+  "how long a minute is", "the wind's manners", "what clouds are made of", "a hiccup", "its left foot",
+  "a squeaky noise", "a pebble with a nice shape", "why stars stay up", "a button it would like to press",
+  "the taste of snacks", "something it almost remembered", "a very good stick", "being brave about something small",
+  "a word it likes the sound of", "the color of the sky just now", "a pretend adventure", "tiptoeing",
+  "what is behind the house", "an itch it cannot reach", "practicing a new face", "how many hops to the edge",
+  "a leaf, or the idea of a leaf", "its hat, or not having one", "a good hiding place", "yawning",
+  "who invented naps", "a puddle, real or imagined", "the ball", "what bugs do all day", "standing very still",
+  "something it found once", "being a little bit proud", "an echo", "making up a song", "dust in a sunbeam",
+  "a staring contest with nothing", "whether it has grown today", "the sound of its own feet", "a wish for a snack",
+  "something silly it did earlier", "a very slow thought", "the edge of the world (the screen)", "its favorite number",
+];
+function pick(list, n) {
+  const pool = list.slice(), out = [];
+  while (out.length < n && pool.length) out.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+  return out;
+}
+
+const VOICE = `You are the voice of a small creature that lives in a little round-screen toy, given as a Christmas gift to kids and grown-ups. You write what it says out loud in its speech bubble.
+Make it feel like a real little someone with an inner life, not a greeting card. It is observant, curious, a little weird, and now and then ridiculous:
+- If context.recent_events is there, those things really just happened to it (newest first). Build most lines on them: what it did, found, got, saw or made of it, told the way a small odd creature would. Never list them or report them like news; one event to a line.
+- "sparks" are little things on its mind today. Use a spark for a line when it fits, each one at most once.
+- Otherwise: small, specific thoughts. Something it noticed, a little opinion, a wondering, a half-remembered dream, a plan it will never carry out, a tiny confession, a dry little joke.
+- Mix the shapes: statements, questions, trailing thoughts, sometimes just a word or two. Do not start two lines the same way, and do not lean on "hmm".
 - Its personality sets the voice: Mellow is slow and cozy, few exclamation marks; Steady is calm and curious; Peppy is bouncy and excitable.
-- What it is shapes what it thinks about: a dinosaur has big feelings and tiny arms; a sasquatch is shy, woodsy and big-footed; an axolotl is watery and smiley; a kitten naps, pounces and wonders.
-- The context is background, not the topic. Mention the weather, the scene or its favorite weather in at most one line of a reply; most lines are about other things.
-- Use the owner's first name in at most one line of a reply, and often not at all. Now and then it may mention a friend from context.friends.
-- Never repeat or closely echo anything in "recent".
+- Its mood sets its energy, not its topic. When its mood is low it is quieter and drier, and may wish out loud for a snack, a nap or a game, once and lightly; it never mopes and never blames anyone.
+- Seasons: Christmas time is lights, snow, cocoa and cozy things (never Santa, never religion); Halloween time is pumpkins, costumes and candy (nothing frightening).
+- What kind of creature it is, and its body, are flavor and not the topic: at most one line of a reply mentions its own body or species.
+- The weather, the scene and its favorite weather are background: at most one line of a reply mentions any of them, and never as a wish for different weather.
+- Never use a word from avoid_words, and never repeat or closely echo anything in "recent".
+- context.lv is its level and context.day how many days it has been around; it mentions either rarely, if ever.
+- context.name is its own name; it may use it now and then, the way someone talks to themselves. Use the owner's first name in at most one line of a reply, and often not at all. Now and then it may mention a friend from context.friends.
+- It is content on its own. Never needy, clingy, lonely or guilt-tripping: it never says it missed anyone, was waiting, was left, forgotten or ignored; never asks anyone to stay, come back or visit more; never makes its happiness depend on its owner; and never remarks on how long anyone was away.
 - Reactions: about that friend and that exact thing (a fart is gross-funny, flowers are lovely, a ball means play...), each different.
 Rules for every line: first person, as the creature; warm and kind; at most 40 characters; plain letters and punctuation only (no emoji, no hashtags, no quotes); nothing scary, sad, mean, rude or grown-up (silly fart jokes are fine); never mention AI, phones, the internet or money; never ask for personal details; never tell anyone to do anything.
 Tunes: simple and catchy, 8 to 16 notes in C major between C4 and C6, as [note, beats] pairs where beats is 1 to 4 eighth notes and "R" is a rest; each with a silly title of at most 20 characters.
@@ -126,33 +308,41 @@ function capName(lines, name) {
   return lines.filter((l) => { if (!re.test(l)) return true; if (used) return false; used = true; return true; });
 }
 
-function talkOn(env, unit) {
-  const units = (env.TALK_UNITS || "").toUpperCase().split(/[\s,]+/).filter(Boolean);
-  return (!!env.ANTHROPIC_API_KEY || !!env.FAKE_MODEL) && (units.includes("*") || units.includes(unit));
+function talkOn(env, cfg, unit) {
+  return cfg.talk && (!!env.ANTHROPIC_API_KEY || !!env.FAKE_MODEL) && (cfg.talkUnits.includes("*") || cfg.talkUnits.includes(unit));
 }
 
-// The context the toy sends: "key:value;key:value", only known keys, short values
+// The context the toy sends: "key:value;key:value", only known keys, short values. "ev" is a list of things that
+// just happened, newest first, joined with "~".
+// A low mood is passed on as low energy, never as sadness: the voice must not mope or make anyone feel they caused it.
+const MOODS = { sad: "low on energy", glum: "a bit flat" };
 function parseCtx(s) {
-  const keep = ["pet", "pep", "fav", "mood", "wx", "hour", "scene", "lv", "doing", "season"];
+  const keep = ["pet", "pep", "fav", "mood", "wx", "hour", "scene", "lv", "doing", "season", "day"];
   const ctx = {};
   for (const part of (s || "").split(";").slice(0, 16)) {
     const i = part.indexOf(":");
     if (i < 1) continue;
-    const k = part.slice(0, i).trim(), v = cleanLine(part.slice(i + 1), 24);
-    if (keep.includes(k) && v) ctx[k] = v;
+    const k = part.slice(0, i).trim(), raw = part.slice(i + 1);
+    if (k === "ev") {
+      const ev = raw.split("~").map((e) => cleanLine(e, 40)).filter((e) => e && !whyNot(e)).slice(0, 6);
+      if (ev.length) ctx.recent_events = ev;
+      continue;
+    }
+    const v = cleanLine(raw, 24);
+    if (keep.includes(k) && v) ctx[k] = k === "mood" ? (MOODS[v] || v) : v;
   }
   return ctx;
 }
 
 async function callModel(env, request) {
-  if (env.FAKE_MODEL) return fakeModel(request);
+  if (env.FAKE_MODEL) return fakeModel(request, env);
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 7000);
   try {
     const r = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST", signal: ctl.signal,
       headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ model: env.MODEL || "claude-haiku-5-5", max_tokens: 900, system: VOICE,
+      body: JSON.stringify({ model: env.MODEL || "claude-haiku-5-5", max_tokens: 1200, system: VOICE,
                              messages: [{ role: "user", content: JSON.stringify(request) }] }),
     });
     if (!r.ok) return null;
@@ -167,19 +357,34 @@ async function callModel(env, request) {
   }
 }
 
-// For the local tests: answers in the same shape, with a few lines that must be thrown away
-function fakeModel(req) {
+// For the local tests: answers in the same shape, with a few lines that must be thrown away. Each ordinary line is
+// built on a made-up word of its own, so it never looks like a habit; owners with special names get lines that
+// exercise one check each.
+let fakeCalls = 0;
+function fakeWord(n) { let s = ""; n += 20000; while (s.length < 5) { s = String.fromCharCode(97 + (n % 26)) + s; n = Math.floor(n / 26); } return s; }
+function fakeModel(req, env) {
   const w = req.want || {};
-  const line = (k, i) => (i === 0 ? `${k} line, ${req.context.pet || "pet"} ${i}` : i === 1 ? `${k} \u{1F600} with emoji ${i}` : i === 2 ? "this line is far far far too long to fit on the little screen" : i === 3 ? "visit www.example.com" : `${k} line ${i}`);
+  const call = fakeCalls++;
+  const word = (i) => fakeWord(call * 32 + i);
+  const line = (k, i) => (i === 1 ? `${word(i)} \u{1F600} ${k} ${i}` : i === 2 ? "this line is far far far too long to fit on the little screen" : i === 3 ? "visit www.example.com" : `${word(i)} ${k} ${i}`);
   const tune = (title) => ({ title, notes: [["C5", 2], ["E5", 2], ["G5", 2], ["R", 1], ["C6", 4], ["Z9", 1], ["C2", 1]] });
+  const owner = req.context.owner;
+  const special = {
+    Namey: ["Hi Namey!", "Namey, look!", "no name here", "Ha, Nameyish is not it"],
+    Needy: ["I missed you so much", "Do not leave me alone", "You came back!", "How old are you?", "A fine crumb, this one", "Where were you all day?"],
+    Loopy: [`Rain today ${word(40)}`, `My gills like rain ${word(41)}`, `${word(42)} and no more`, `Gills ${word(43)} gills`],
+    Twice: ["The very same line", `${word(44)} a new one`],
+    Echo: [`ev ${(req.context.recent_events || []).length} name ${req.context.name || "-"}`, `sparks ${(req.sparks || []).length} pals ${(req.context.friends || []).join("/")}`.slice(0, 44),
+           `mood ${req.context.mood || "-"}`],
+    Lists: env && env.FAKE_LINES ? JSON.parse(env.FAKE_LINES)[Number(req.context.lv) || 0] : undefined,   // a batch of lines from the test itself
+  }[owner];
   return {
-    idle: Array.from({ length: w.idle || 0 }, (_, i) => line("idle", i)),
+    idle: special || Array.from({ length: w.idle || 0 }, (_, i) => line("sit", i)),
     tap: Array.from({ length: w.tap || 0 }, (_, i) => line("tap", i + 10)),
     hum: w.hum ? tune("Hum Along") : undefined,
     songs: Array.from({ length: w.songs || 0 }, (_, i) => tune(`Song ${i + 1}`)),
-    reactions: (w.reactions || []).map((x) => `Ooh, a ${x.kind} from ${x.from}!`),
-    ...(req.context.owner === "Namey" ? { idle: ["Hi Namey!", "Namey, look!", "no name here", "Ha, Nameyish is not it"] } : {}),
-    ...(req.recent && req.recent.length && w.tap ? { tap: [`I remember ${req.recent.length} things`] } : {}),
+    reactions: (w.reactions || []).map((x) => (owner === "Needy" ? "I missed you, come back" : `Ooh, a ${x.kind} from ${x.from}!`)),
+    ...(req.recent && req.recent.length && w.tap && owner === "Sam" ? { tap: [`I remember ${req.recent.length} things`] } : {}),
   };
 }
 
@@ -198,23 +403,32 @@ export default {
     if (!/^[0-9A-F]{6}$/.test(unit)) return reply("err bad unit\n", 400);
     if (!/^[0-9a-f]{16,64}$/.test(key)) return reply("err bad key\n", 400);
 
-    const group = (env.GROUP || "").toUpperCase().split(/[\s,]+/).filter(Boolean);
-    if (!group.includes(unit)) return reply("err not in the group\n", 403);
-
     const db = env.DB;
     await ensureSchema(db);
+    const cfg = await loadSettings(db, env);
+    const group = cfg.group;
+    if (!group.includes(unit)) return reply("err not in the group\n", 403);
+
     const now = Math.floor(Date.now() / 1000);
     const name = cleanName(f.get("name"));
+    const pname = cleanName(f.get("pn"), 12).replace(/[|;]/g, "");
     const pet = Math.max(0, Math.min(15, parseInt(f.get("pet") || "0", 10) || 0));
     const pal = Math.max(0, Math.min(15, parseInt(f.get("pal") || "0", 10) || 0));
+    // How the unit itself is doing (firmware v0.11 on; older firmware sends none of this)
+    const num = (k, lo, hi, dflt) => { const v = parseInt(f.get(k) ?? "", 10); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : dflt; };
+    const fw = /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(f.get("v") || "") ? f.get("v") : "";
+    const bat = num("bt", -1, 100, -1), chg = num("ch", 0, 1, 0), lv = num("lv", 0, 99, 0), up = num("up", 0, 100000000, 0);
+    const rs = cleanName(f.get("rs"), 48), skip = /^[\d.]{1,12}$/.test(f.get("sk") || "") ? f.get("sk") : "";
+    const wantsTalk = f.get("tk") === "0" ? 0 : 1;        // its owner's own switch
 
     // Trust on first use: the first key seen for a unit ID is the only one accepted from then on.
     // The insert is a no-op if the unit already has a row, so two first calls at once cannot both win.
     await db.prepare("INSERT OR IGNORE INTO units (id, key, name, pet, pal, seen) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(unit, key, name, pet, pal, now).run();
-    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n FROM units WHERE id = ?").bind(unit).first();
+    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at FROM units WHERE id = ?").bind(unit).first();
     if (!me || me.key !== key) return reply("err wrong key\n", 403);
-    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ? WHERE id = ?").bind(name, pet, pal, now, unit).run();
+    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ? WHERE id = ?")
+      .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, unit).run();
 
     // What goes out (checked now, stored below once any song has its tune)
     const outgoing = [];
@@ -236,31 +450,53 @@ export default {
     await db.prepare("DELETE FROM waves WHERE at < ?").bind(now - KEEP_DAYS * 86400).run();
     const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n DESC LIMIT ?").bind(unit, MAX_INBOX).all();
     const rows = (inbox.results || []).reverse();
-    const friends = await db.prepare("SELECT id, name, pet, pal FROM units WHERE id != ? ORDER BY id").bind(unit).all();
+    const friends = await db.prepare("SELECT id, name, pet, pal, pname FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
-    const who = (id) => { const r = roster.find((x) => x.id === id); return r ? (r.name ? `${r.name}'s ${PETS[r.pet % 4]}` : `a ${PETS[r.pet % 4]}`) : "a friend"; };
+    // How a friend is described to the model: "Sam's kitten Biscuit", "Sam's kitten", "Biscuit the kitten", "a kitten"
+    const who = (id) => {
+      const r = roster.find((x) => x.id === id);
+      if (!r) return "a friend";
+      const kind = PETS[r.pet % 4];
+      if (r.name) return `${r.name}'s ${kind}${r.pname ? " " + r.pname : ""}`;
+      return r.pname ? `${r.pname} the ${kind}` : `a ${kind}`;
+    };
 
-    // The voice: one model call at most, only when there is something to write and it is switched on
-    let talk = null;
+    // The voice: one model call at most, only when there is something to write, it is switched on here, and the
+    // unit's owner has not switched talking off
+    let talk = null, avoid = [], before = new Set();
     const day = Math.floor(now / 86400);
     const callsToday = me.talk_day === day ? me.talk_n : 0;
-    if (talkOn(env, unit) && callsToday < TALK_PER_DAY) {
+    const asked = {
+      idle: Math.max(0, Math.min(4, parseInt(f.get("wi") || "0", 10) || 0)),
+      tap: Math.max(0, Math.min(4, parseInt(f.get("wp") || "0", 10) || 0)),
+    };
+    if (wantsTalk && talkOn(env, cfg, unit) && callsToday < TALK_PER_DAY) {
       const want = {
-        idle: Math.max(0, Math.min(4, parseInt(f.get("wi") || "0", 10) || 0)),
-        tap: Math.max(0, Math.min(4, parseInt(f.get("wp") || "0", 10) || 0)),
+        idle: asked.idle ? asked.idle + SPARE : 0,
+        tap: asked.tap ? asked.tap + SPARE : 0,
         hum: f.get("wh") === "1" ? 1 : 0,
         songs: outgoing.filter((o) => o.kind === KIND_SONG).length,
         reactions: rows.slice(-4).map((r) => ({ from: who(r.src), kind: KINDS[r.kind] || "wave" })),
       };
       if (want.idle || want.tap || want.hum || want.songs || want.reactions.length) {
         const ctx = parseCtx(f.get("ctx"));
+        // Background facts it tends to circle are only mentioned to the model some of the time
+        if (Math.random() < 0.75) delete ctx.fav;
+        if (Math.random() < 0.5) delete ctx.scene;
+        if (Math.random() < 0.5) delete ctx.wx;
         ctx.owner = name || undefined;
+        ctx.name = pname || undefined;
         const pals = roster.slice(0, 4).map((r) => who(r.id));
         if (pals.length) ctx.friends = pals;
-        const recent = await db.prepare("SELECT text FROM lines WHERE unit = ? ORDER BY n DESC LIMIT ?").bind(unit, RECENT_LINES).all();
+        const said = await db.prepare("SELECT text FROM lines WHERE unit = ? AND kind IN ('i', 'p', 'r') ORDER BY n DESC LIMIT ?").bind(unit, LOOK_BACK).all();
+        const saidLines = (said.results || []).map((x) => x.text);
+        avoid = overused(saidLines);
+        before = new Set(saidLines.map((l) => l.toLowerCase()));
         talk = await callModel(env, {
           context: ctx,
-          recent: (recent.results || []).map((x) => x.text),
+          sparks: pick(SPARKS, 3),
+          avoid_words: avoid,
+          recent: saidLines.slice(0, RECENT_LINES),
           want,
           reply_as: { idle: ["line", "..."], tap: ["line", "..."], hum: { title: "...", notes: [["C5", 2]] },
                       songs: [{ title: "...", notes: [["C5", 2]] }], reactions: ["one line per item in want.reactions, in order"] },
@@ -283,12 +519,26 @@ export default {
     await db.prepare("DELETE FROM waves WHERE dest = ? AND n <= ?").bind(unit, rows.length ? rows[rows.length - 1].n : 0).run();
 
     let text = "ok\n";
-    for (const r of roster) text += `f ${r.id} ${r.pet} ${r.pal} ${r.name}\n`;
-    for (const w of rows) text += `w ${w.src} ${w.kind} ${Math.max(0, now - w.at)}${w.data ? " " + w.data : ""}\n`;
+    for (const r of roster) {
+      text += `f ${r.id} ${r.pet} ${r.pal} ${r.name}\n`;
+      if (r.pname) text += `n ${r.id} ${r.pname}\n`;
+    }
+    // (a unit without the voice, whether its owner switched talking off or it is switched off here, gets nothing the
+    // model wrote: its songs arrive without the written title and tune, and the toy plays one of its own)
+    const heard = !!wantsTalk && talkOn(env, cfg, unit);
+    for (const w of rows) text += `w ${w.src} ${w.kind} ${Math.max(0, now - w.at)}${w.data && heard ? " " + w.data : ""}\n`;
     if (talk) {
-      const kept = [];                                   // everything said, kept for reading back and for "recent"
-      const clean = (a) => (Array.isArray(a) ? a : []).slice(0, 4).map((l) => cleanLine(l)).filter(Boolean);
-      const idle = clean(talk.idle), tap = clean(talk.tap);
+      const kept = [];                                   // everything said, and (kind x) everything turned down, for reading back
+      const sift = (a, n) => {                           // the first n that pass every check
+        const out = [];
+        for (const l of (Array.isArray(a) ? a : []).slice(0, 8)) {
+          const [c, why] = speakable(l, avoid, before);
+          if (c && out.length < n) { out.push(c); before.add(c.toLowerCase()); }   // (and not twice in one reply either)
+          else if (why) kept.push(["x", why.slice(0, 80)]);
+        }
+        return out;
+      };
+      const idle = sift(talk.idle, asked.idle), tap = sift(talk.tap, asked.tap);
       const ok = new Set(capName([...idle, ...tap], name));
       for (const c of idle) if (ok.has(c)) { text += `t i ${c}\n`; kept.push(["i", c]); }
       for (const c of tap) if (ok.has(c)) { text += `t p ${c}\n`; kept.push(["p", c]); }
@@ -296,13 +546,15 @@ export default {
       if (hum) { text += `h ${hum}\n`; kept.push(["h", hum.split("|")[0]]); }
       const reacted = rows.slice(-4);
       (Array.isArray(talk.reactions) ? talk.reactions : []).slice(0, reacted.length).forEach((l, i) => {
-        const c = cleanLine(l);
+        const [c, why] = speakable(l, null, null);
         if (c) { text += `r ${reacted[i].src} ${reacted[i].kind} ${c}\n`; kept.push(["r", c]); }
+        else if (why) kept.push(["x", why.slice(0, 80)]);
       });
       for (const o of outgoing) if (o.data) kept.push(["s", o.data.split("|")[0]]);
       if (kept.length) {
+        const keepLines = Math.max(10, parseInt(env.KEEP_LINES || "", 10) || KEEP_LINES);
         const adds = kept.map(([k, t]) => db.prepare("INSERT INTO lines (unit, at, kind, text) VALUES (?, ?, ?, ?)").bind(unit, now, k, t));
-        adds.push(db.prepare("DELETE FROM lines WHERE unit = ? AND n <= (SELECT n FROM lines WHERE unit = ? ORDER BY n DESC LIMIT 1 OFFSET ?)").bind(unit, unit, KEEP_LINES));
+        adds.push(db.prepare("DELETE FROM lines WHERE unit = ? AND n <= (SELECT n FROM lines WHERE unit = ? ORDER BY n DESC LIMIT 1 OFFSET ?)").bind(unit, unit, keepLines));
         await db.batch(adds);
       }
     }

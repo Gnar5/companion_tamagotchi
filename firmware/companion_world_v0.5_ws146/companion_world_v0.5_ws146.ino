@@ -1,5 +1,13 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.10.2)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.0)
+// (v0.11.0: touch: every touch now does something. A press of 0.6 to 0.9 s and a tap that slid a few millimetres
+//           are taps, a slow swipe is a swipe, and a quick rub on the creature is petting (it used to count as a
+//           poke, and five pokes made it grumpy). Status card: what the next level brings is always shown; tap the
+//           card (or swipe sideways) for a second page with the battery time, version and unit ID. Messages: one
+//           that has not reached the relay yet shows "..." and is sent again after a restart. The menu stays open
+//           20 s. Away from home WiFi it tries the relay after 1, 2, 5, 10, then every 20 minutes (not every minute).
+//           Each check-in tells the relay its version, battery, level and why it last restarted. Setup page: a name
+//           for the creature, and a "Let it talk" tick box.)
 // (v0.10.2: fix: an update's note was cut off at 31 letters (now up to 47), and a long label now goes on two lines
 //           instead of running off the round screen.)
 // (v0.10.1: what it says on its own stays up (with a little chime) until you tap the screen, or a need comes up, or
@@ -161,7 +169,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.10.2"
+#define FW_VERSION      "0.11.0"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -175,6 +183,14 @@
 #define RELAY_URL       "https://companion-relay.crosscutanalytics.com"
 #endif
 #define FRIEND_CHECK_S  60        // while awake, it checks for waves this often (WiFi on for a few seconds each time)
+
+// Touch: what counts as a tap, a swipe and a hold (world pixels; one is about 0.15 mm on the glass)
+#define TAP_STILL_PX    16        // a finger that drifted less than this stayed put (about 2.5 mm)
+#define SWIPE_MIN_PX    38        // a finger that ended at least this far from where it landed swiped (about 6 mm)
+#define RUB_PATH_PX     18        // a finger that travelled this far on the creature rubbed it
+#define HOLD_MS         900       // a still finger held this long opens the menu
+#define MENU_OPEN_MS    20000     // the menu closes by itself after this long untouched
+#define STATUS_OPEN_MS  15000     // and the status card after this long
 
 // ---------- Things you might tune ----------
 #define SPI_HZ          40000000  // screen speed
@@ -405,8 +421,9 @@ WiFiManager wm;
 WiFiManagerParameter pCity("city", "City (leave blank to find it automatically)", "", 40);
 WiFiManagerParameter pOwner("owner", "Your name (optional)", "", 16);
 WiFiManagerParameter pBday("bday", "Your birthday, month/day like 4/17 (optional)", "", 6);
-WiFiManagerParameter pScene, pPet;                // dropdowns, built at runtime
-char sceneHtml[520], petHtml[420];
+WiFiManagerParameter pPetName("pname", "Name your creature (optional, up to 12 letters)", "", 12);
+WiFiManagerParameter pScene, pPet, pTalk;         // dropdowns and the tick box, built at runtime
+char sceneHtml[520], petHtml[420], talkHtml[420];
 bool demoMode = true;              // true = fast clock + cycling weather
 bool userDemo = false;             // demo was switched on by hand (key 'x'), so don't leave it automatically
 bool haveWifi = false;             // WiFi credentials are saved
@@ -417,8 +434,11 @@ bool fetchNow = false, wantPortal = false, paramsChanged = false;
 volatile uint8_t netJob = 0;       // 0 idle, 1 running, 2 finished ok, 3 finished without weather
 volatile bool wantResolveScene = false, wantTimeAway = false, wantHttpsTest = false;
 int netFails = 0;                  // failures in a row; each one waits longer before the next try
+int friendFails = 0;               // the same for visits to the relay (see friendRetryDelay)
 bool secureFirst = false;          // remember which kind of request worked last time
 String city = "", region = "", placeName = "", ownerName = "";
+String petName = "";               // the name its owner gave it on the setup page ("" = not named yet)
+bool voiceOn = true;               // "Let it talk" on the setup page: lines and tunes written for it through the relay
 bool locatedThisBoot = false;      // with no city typed in, look up where we are once per power-up
 float lat = 0, lon = 0;
 bool haveLoc = false, haveWx = false, timeOK = false;
@@ -532,7 +552,7 @@ void enterHouse(unsigned long now);
 
 // ---------- State: friend waves (through the relay) ----------
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
-struct Friend { char id[8]; uint8_t pet, pal; char name[17]; };
+struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13]; };   // name: its owner's; pname: its own
 struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; };   // kind: see MsgKind; age: seconds since sent;
                                                                                               // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
@@ -2900,7 +2920,7 @@ void menuTap(float x, float y, unsigned long now) {
     const Btn& b = MENU_BTN[i];
     if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) hit = i;
   }
-  uiUntil = now + 12000;
+  uiUntil = now + MENU_OPEN_MS;
   if (hit < 0) { ui = UI_WORLD; return; }                              // a tap beside the buttons closes the menu
   if (menuPage == 0) {
     switch (hit) {
@@ -3008,10 +3028,11 @@ const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!"
 const uint8_t MSG_LEVEL[MK_COUNT] = { 1, 1, 1, 2, 3, 4, 5 };      // the level that unlocks sending each one
 
 // The ledger: the last MSG_LOG things sent or received, with every friend, oldest first. Kept across restarts.
-struct MsgLog { char who[7]; uint8_t kind; uint8_t flags; uint32_t when; };   // flags: 1 = sent by us, 2 = not read yet
-#define MSG_LOG 96
+struct MsgLog { char who[7]; uint8_t kind; uint8_t flags; uint32_t when; };   // flags: 1 = sent by us, 2 = not read yet,
+#define MSG_LOG 96                                                             //        4 = ours, and not handed to the relay yet
 #define MSG_MINE 1
 #define MSG_UNREAD 2
+#define MSG_PENDING 4
 MsgLog msgLog[MSG_LOG];
 int msgLogN = 0;
 int threadScroll = 0;              // lines scrolled up from the newest
@@ -3043,12 +3064,31 @@ void markRead(const char* who) {
   if (changed) msgSave();
 }
 uint32_t epochNow() { return timeOK ? (uint32_t)time(nullptr) : 0; }
+// The relay took the first n things that were waiting to go: they are no longer pending
+void msgSent(int n) {
+  bool changed = false;
+  for (int i = 0; i < msgLogN && n > 0; i++) if (msgLog[i].flags & MSG_PENDING) { msgLog[i].flags &= ~MSG_PENDING; n--; changed = true; }
+  if (changed) msgSave();
+}
+// After a restart: whatever never went out is still owed, so it goes back in the queue (the queue itself is not saved)
+void outboxFromLedger() {
+  outboxN = 0;
+  for (int i = 0; i < msgLogN && outboxN < MAX_OUTBOX; i++) {
+    if ((msgLog[i].flags & (MSG_MINE | MSG_PENDING)) != (MSG_MINE | MSG_PENDING)) continue;
+    memset(&outbox[outboxN], 0, sizeof(outbox[0]));
+    strlcpy(outbox[outboxN].who, msgLog[i].who, sizeof(outbox[0].who));
+    outbox[outboxN].kind = msgLog[i].kind;
+    outboxN++;
+  }
+}
 
 void friendLabel(const char* id, char* out, size_t n) {
   for (int i = 0; i < friendN; i++) {
     if (strcmp(friends[i].id, id) != 0) continue;
     const char* kind = PET_NAME[friends[i].pet % PK_COUNT];
-    if (friends[i].name[0]) snprintf(out, n, "%s's %s", friends[i].name, kind);
+    const char* own = friends[i].pname;                  // its own name, if it has been given one: "Sam's Biscuit"
+    if (friends[i].name[0]) snprintf(out, n, "%s's %s", friends[i].name, own[0] ? own : kind);
+    else if (own[0]) snprintf(out, n, "%s", own);
     else snprintf(out, n, "%s %s", kind[0] == 'a' ? "An" : "A", kind);
     return;
   }
@@ -3059,6 +3099,7 @@ void friendShort(const char* id, char* out, size_t n) {
   for (int i = 0; i < friendN; i++) {
     if (strcmp(friends[i].id, id) != 0) continue;
     if (friends[i].name[0]) strlcpy(out, friends[i].name, n);
+    else if (friends[i].pname[0]) strlcpy(out, friends[i].pname, n);
     else strlcpy(out, PET_LABEL[friends[i].pet % PK_COUNT], n);
     return;
   }
@@ -3078,12 +3119,20 @@ void queueWave(int kind, unsigned long now) {
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
   outbox[outboxN].kind = (uint8_t)kind;
   outboxN++;
-  msgAdd(friends[friendSel].id, (uint8_t)kind, MSG_MINE, epochNow());
+  msgAdd(friends[friendSel].id, (uint8_t)kind, MSG_MINE | MSG_PENDING, epochNow());   // pending until the relay has it
   threadScroll = 0;
   friendNextAt = now;                                    // go now
   friendNoteSet("Sending...", 20000);
   sfxPoint();
   playXp(PLAY_OTHER, 0.5f);
+}
+
+// How long to wait after a visit for waves failed (no WiFi here, or the relay did not answer): 1, 2, 5, 10, then
+// every 20 minutes. Away from home this keeps the radio off: before v0.11 it tried for 20 seconds every minute.
+// Opening Friends or sending something still tries at once.
+unsigned long friendRetryDelay() {
+  const unsigned long steps[5] = { 60000UL, 120000UL, 300000UL, 600000UL, 1200000UL };
+  return steps[friendFails < 1 ? 0 : (friendFails > 5 ? 4 : friendFails - 1)];
 }
 
 // The answer from the relay, handed over by the internet task
@@ -3119,6 +3168,7 @@ void friendResults(unsigned long now) {
     if (sent > 0) {
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
       outboxN -= sent;
+      msgSent(sent);
       char n[16]; snprintf(n, sizeof(n), "%d", sent); logLine("waves out", n);
       if (!outboxN) friendNoteSet("Sent!", 2500);
     }
@@ -3127,9 +3177,10 @@ void friendResults(unsigned long now) {
     if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet; trying again", 4000);
     if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
   }
-  // More waiting (tapped while that request was running): go again now. After a failure, wait a minute.
-  if (outboxN) friendNextAt = netFriendN >= 0 ? now : now + 60000UL;
-  else friendNextAt = now + FRIEND_CHECK_S * 1000UL;
+  // It worked: back to every minute (or at once, if more was tapped while that request was running).
+  // It failed: wait longer each time.
+  if (netFriendN >= 0) { friendFails = 0; friendNextAt = outboxN ? now : now + FRIEND_CHECK_S * 1000UL; }
+  else { friendFails++; friendNextAt = now + friendRetryDelay(); }
 }
 
 void sfxFart() { beep(110, 140); beep(82, 200); beep(98, 120); }
@@ -3511,7 +3562,7 @@ void drawThread(unsigned long now) {
     const MsgLog& m = msgLog[i];
     bool mine = m.flags & MSG_MINE;
     int y = 64 + (row + (total < THREAD_ROWS ? THREAD_ROWS - total : 0)) * 19;   // a short thread sits at the bottom
-    fRR(30, y - 8, 180, 17, 7, mine ? Col{ 64, 86, 140 } : Col{ 250, 246, 236 });
+    fRR(30, y - 8, 180, 17, 7, mine ? ((m.flags & MSG_PENDING) ? Col{ 48, 60, 100 } : Col{ 64, 86, 140 }) : Col{ 250, 246, 236 });   // darker while it waits to go
     drawMsgIcon(m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE, 42, y);
     char line[32];
     snprintf(line, sizeof(line), "%s: %s", mine ? "You" : name, MSG_NAME[m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE]);
@@ -3521,9 +3572,11 @@ void drawThread(unsigned long now) {
     canvas.setTextColor(c565(mine ? C_WHITE : C_INK));
     canvas.drawString(line, 54, y);
     char age[8]; ageText(m.when, age, sizeof(age));
+    bool waiting = mine && (m.flags & MSG_PENDING);                 // not with the relay yet: "...", or "!" if the relay said no
+    if (waiting) strlcpy(age, relayRefusedLogged ? "!" : "...", sizeof(age));
     canvas.setFont(&fonts::Font0);
     canvas.setTextDatum(middle_right);
-    canvas.setTextColor(c565(mine ? Col{ 190, 200, 230 } : Col{ 120, 116, 130 }));
+    canvas.setTextColor(c565(waiting && relayRefusedLogged ? Col{ 255, 150, 150 } : (mine ? Col{ 190, 200, 230 } : Col{ 120, 116, 130 })));
     canvas.drawString(age, 204, y);
     row++;
   }
@@ -3605,48 +3658,88 @@ void cardLine(const char* text, int y, Col c) {
   textAt(text, 120, y, c);
 }
 
+// The status card has two pages. Page 1 is the creature: its needs, level, what the next level brings, its
+// personality and the day count. Page 2 (tap the card, or swipe sideways) is the toy: battery, version, unit ID.
+int statusPage = 0;
+void openStatus(unsigned long now) { ui = UI_STATUS; statusPage = 0; uiUntil = now + STATUS_OPEN_MS; }
+bool onStatusCard(float x, float y) { return x >= 42 && x <= 198 && y >= 40 && y <= 200; }
+void statusTurnPage(unsigned long now) { statusPage = 1 - statusPage; uiUntil = now + STATUS_OPEN_MS; }
+
 void drawStatus() {
   dimWorld(175);
   fRR(42, 40, 156, 160, 18, { 250, 246, 236 });
   char line[40];
-  if (ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
-  else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
-  if (canvas.textWidth(line) > 142) canvas.setFont(&fonts::Font2);
+  // The title is the first of these that fits the card, each tried in big letters and then in small ones:
+  // "Biscuit the kitten", then "Biscuit"; or, for one with no name yet, "Sam's kitten", then "Your kitten".
+  bool fits = false;
+  for (int form = 0; form < 2 && !fits; form++) {
+    if (petName.length()) {
+      if (form == 0) snprintf(line, sizeof(line), "%s the %s", petName.c_str(), PET_NAME[petKind]);
+      else snprintf(line, sizeof(line), "%s", petName.c_str());
+    } else {
+      if (form == 0 && ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
+      else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
+    }
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    if (canvas.textWidth(line) > 142) canvas.setFont(&fonts::Font2);
+    fits = canvas.textWidth(line) <= 146;
+  }
+  if (!fits) canvas.setFont(&fonts::Font0);                 // (twelve very wide letters: the smallest print always fits)
   textAt(line, 120, 56, C_INK);
-  drawBar(78, IC_FOOD, needFood);
-  drawBar(96, IC_FUN, needFun);
-  drawBar(114, IC_LOVE, needLove);
-  int next = level < LEVEL_N ? LEVEL_XP[level] : 0;
-  if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
-  else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
-  cardLine(line, 135, C_INK);
-  snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWord());
-  cardLine(line, 152, C_INK);
   char batt[20];
   batteryText(batt, sizeof(batt));
-  int days = daysTogether();
-  if (days) snprintf(line, sizeof(line), "Day %d   %s", days, batt);
-  else snprintf(line, sizeof(line), "%s", batt);
-  cardLine(line, 169, C_INK);
-  // Small print: how long it has been running on the battery, or how long the last stretch lasted
-  line[0] = 0;
-  if (level < LEVEL_N && (millis() / 4000) % 2 == 0) {                 // every other few seconds: what the next level brings
-    int nl = level + 1;
-    if (REWARD_SHORT[nl][0]) snprintf(line, sizeof(line), "Lv %d: %s", nl, REWARD_SHORT[nl]);
-    else snprintf(line, sizeof(line), "Lv %d: a surprise", nl);
+  if (statusPage == 0) {
+    drawBar(78, IC_FOOD, needFood);
+    drawBar(96, IC_FUN, needFun);
+    drawBar(114, IC_LOVE, needLove);
+    int next = level < LEVEL_N ? LEVEL_XP[level] : 0;
+    if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
+    else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
+    cardLine(line, 135, C_INK);
+    snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWord());
+    cardLine(line, 152, C_INK);
+    int days = daysTogether();
+    if (days) snprintf(line, sizeof(line), "Day %d   %s", days, batt);
+    else snprintf(line, sizeof(line), "%s", batt);
+    cardLine(line, 169, C_INK);
+    // Small print: what the next level brings, always (it used to take turns with the battery time)
+    line[0] = 0;
+    if (level < LEVEL_N) {
+      int nl = level + 1;
+      if (REWARD_SHORT[nl][0]) snprintf(line, sizeof(line), "Lv %d: %s", nl, REWARD_SHORT[nl]);
+      else snprintf(line, sizeof(line), "Lv %d: a surprise", nl);
+    }
+    else if (bestScore) snprintf(line, sizeof(line), "Best hop score %d", bestScore);
+    if (line[0]) { canvas.setFont(&fonts::Font0); textAt(line, 120, 184, { 120, 116, 130 }); }
+  } else {
+    cardLine(batt, 80, C_INK);
+    // How long it has been running on the battery, or how long the last stretch lasted (two short lines: one
+    // long one ran off the card)
+    int mins = -1;
+    const char* what = "";
+    if (batPresent && !charging && runMin >= 1) { what = "On battery"; mins = (int)runMin; }
+    else if (charging && runMin >= 5) { what = "Last time on battery"; mins = (int)runMin; }
+    else if (lastRunMin) { what = "Last time on battery"; mins = lastRunMin; }
+    if (mins >= 0) {
+      cardLine(what, 99, { 120, 116, 130 });
+      snprintf(line, sizeof(line), "%dh %02dm", mins / 60, mins % 60);
+      cardLine(line, 115, C_INK);
+    }
+    if (bestScore) { snprintf(line, sizeof(line), "Best hop score %d", bestScore); cardLine(line, 135, C_INK); }
+    cardLine("Version " FW_VERSION, 154, C_INK);
+    snprintf(line, sizeof(line), "Unit %s", unitId);
+    cardLine(line, 171, C_INK);
   }
-  else if (batPresent && !charging && runMin >= 1) snprintf(line, sizeof(line), "On battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
-  else if (charging && runMin >= 5) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", (int)runMin / 60, (int)runMin % 60);
-  else if (lastRunMin) snprintf(line, sizeof(line), "Last time on battery %dh %02dm", lastRunMin / 60, lastRunMin % 60);
-  else if (bestScore) snprintf(line, sizeof(line), "Best hop score %d", bestScore);
-  if (line[0]) { canvas.setFont(&fonts::Font0); textAt(line, 120, 186, { 120, 116, 130 }); }
+  for (int i = 0; i < 2; i++) fCirc(114 + i * 12, 194, 2, i == statusPage ? Col{ 120, 116, 130 } : Col{ 214, 208, 196 });   // page dots
 }
 
 // ---------- Touch gestures ----------
 void onTap(float x, float y, unsigned long now) {
   if (ui == UI_MENU) { menuTap(x, y, now); return; }
-  if (ui == UI_STATUS) { ui = UI_WORLD; return; }
+  if (ui == UI_STATUS) {                                               // on the card: the other page; beside it: close
+    if (onStatusCard(x, y)) statusTurnPage(now); else ui = UI_WORLD;
+    return;
+  }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
   if (ui == UI_FRIENDS) { friendsTap(x, y, now); return; }
   if (ui == UI_THREAD) { threadTap(x, y, now); return; }
@@ -3686,7 +3779,7 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
   if (ui == UI_HOUSE) {                                                // indoors: no ball; up = card; down = back out
     uiUntil = now + 60000;
     if (fabsf(dx) > fabsf(dy)) showLabel("The ball is outside!");
-    else if (dy < 0) { ui = UI_STATUS; uiUntil = now + 9000; }
+    else if (dy < 0) openStatus(now);
     else leaveHouse(now);
     return;
   }
@@ -3700,13 +3793,14 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
     if (friendN > 1) friendSel = (friendSel + (dx < 0 ? 1 : -1) + friendN) % friendN;
     return;
   }
+  if (ui == UI_STATUS && fabsf(dx) > fabsf(dy)) { statusTurnPage(now); return; }   // the status card: turn the page
   if (fabsf(dx) > fabsf(dy)) {                                         // sideways: throw the ball
-    if (ui == UI_MENU) { menuPage = 1 - menuPage; uiUntil = now + 12000; return; }   // in the menu: turn the page
+    if (ui == UI_MENU) { menuPage = 1 - menuPage; uiUntil = now + MENU_OPEN_MS; return; }   // in the menu: turn the page
     if (ui != UI_WORLD || petAsleep()) return;
     float secs = fmaxf(held / 1000.0f, 0.08f);
     throwBall(tp.x0, tp.y0, clampf(dx / secs * 0.55f, -190, 190), clampf(dy / secs * 0.55f, -170, 60), now);
   } else if (dy < 0) {                                                 // up: status card
-    if (ui == UI_WORLD) { ui = UI_STATUS; uiUntil = now + 9000; }
+    if (ui == UI_WORLD) openStatus(now);
   } else {                                                             // down: close, or show the time
     if (ui != UI_WORLD) ui = UI_WORLD; else showInfo();
   }
@@ -3716,7 +3810,7 @@ void onLongPress(unsigned long now) {
   if (gameOn) { endGame(now); return; }
   ui = (ui == UI_MENU) ? UI_WORLD : UI_MENU;
   menuPage = 0;
-  uiUntil = now + 12000;
+  uiUntil = now + MENU_OPEN_MS;
 }
 
 // ---------- Board plumbing: I2C, I/O expander, touch chip, motion sensor ----------
@@ -3834,15 +3928,16 @@ void updateTouch(unsigned long now) {
     }
     tp.x = wx; tp.y = wy;
     // Rubbing back and forth on the creature = petting
-    if ((ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > 18 && onCreature(wx, wy, 60) && now - tp.lastStroke > 320) {
+    if ((ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX && onCreature(wx, wy, 60) && now - tp.lastStroke > 320) {
       tp.lastStroke = now; tp.stroked = true; tp.path = 6;
       if (ui == UI_HOUSE) roomPet(now); else doPet(now);
     }
-    if (tp.secret && !tp.longFired && !tp.stroked && now - tp.t0 > 550 && hypotf(wx - tp.x0, wy - tp.y0) < 12) {
+    bool still = hypotf(wx - tp.x0, wy - tp.y0) < TAP_STILL_PX;
+    if (tp.secret && !tp.longFired && !tp.stroked && now - tp.t0 > 550 && still) {
       tp.longFired = true;                            // (so it does not open the menu as well)
       doSecret(now);
     }
-    if (!tp.longFired && !tp.stroked && now - tp.t0 > 900 && hypotf(wx - tp.x0, wy - tp.y0) < 12) {
+    if (!tp.longFired && !tp.stroked && now - tp.t0 > HOLD_MS && still) {
       tp.longFired = true;
       onLongPress(now);
     }
@@ -3855,10 +3950,16 @@ void updateTouch(unsigned long now) {
   if (tp.down && (r == -1 || now - tp.lastSeen > 150)) {   // finger is up: decide what it was
     tp.down = false;
     if (tp.longFired || tp.stroked) return;
+    // Every touch that gets this far does something (before v0.11 a press of 0.6 to 0.9 s, a tap that slid a few
+    // millimetres, and a slow swipe all did nothing):
     float dx = tp.x - tp.x0, dy = tp.y - tp.y0, dist = hypotf(dx, dy);
     unsigned long held = tp.lastSeen - tp.t0;
-    if (dist < 14 && held < 600) onTap(tp.x0, tp.y0, now);
-    else if (dist >= 38 && held < 900) onSwipe(dx, dy, held, now);
+    bool rubbed = (ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX;
+    if (dist >= SWIPE_MIN_PX) onSwipe(dx, dy, held, now);          // it ended somewhere else: a swipe, fast or slow
+    else if (rubbed) {                                             // a quick little rub on the creature: petting, never a poke
+      if (ui == UI_HOUSE) roomPet(now); else doPet(now);
+    }
+    else onTap(tp.x0, tp.y0, now);                                 // it stayed put, or nearly: a tap where it landed
   }
 }
 
@@ -4846,7 +4947,14 @@ void friendSync() {
   if (!friendsOn() || !friendKey[0]) return;
   int sending = outboxN;
   String body = String("unit=") + unitId + "&key=" + friendKey + "&name=" + urlEncode(ownerName) +
-                "&pet=" + String(petKind) + "&pal=" + String((int)petPal);
+                "&pet=" + String(petKind) + "&pal=" + String((int)petPal) + "&pn=" + urlEncode(petName);
+  // How this unit is doing, so a whole set of gifts can be looked after from afar: which version it runs, its
+  // battery, its level, why it last restarted, and any update it had to give up on. Nothing about its owner.
+  body += String("&v=") + FW_VERSION + "&bt=" + String(batPresent ? batPct : -1) + "&ch=" + String(charging ? 1 : 0) +
+          "&lv=" + String(level) + "&up=" + String((unsigned long)(millis() / 60000UL)) +
+          "&rs=" + urlEncode(String(startNote[0] ? startNote : resetWhy()));
+  if (otaSkip.length()) body += "&sk=" + urlEncode(otaSkip);
+  if (!voiceOn) body += "&tk=0";                         // talking is switched off on this unit: the relay writes nothing for it
   bool songOut = false;
   if (sending) {
     body += "&out=";
@@ -4858,8 +4966,9 @@ void friendSync() {
   }
   // Its voice: ask for more lines when running low (the relay only answers if the voice is switched on there)
   int wi = talkIdleN < 2 ? TALK_LINES - talkIdleN : 0, wp = talkTapN < 2 ? TALK_LINES - talkTapN : 0, wh = humTune[0] ? 0 : 1;
+  if (!voiceOn) wi = wp = wh = 0;
   if (wi || wp || wh) body += "&wi=" + String(wi) + "&wp=" + String(wp) + "&wh=" + String(wh);
-  if (wi || wp || wh || songOut) body += "&ctx=" + urlEncode(talkContext());
+  if (voiceOn && (wi || wp || wh || songOut)) body += "&ctx=" + urlEncode(talkContext());
   WiFiClientSecure tls;
   HTTPClient http;
   tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
@@ -4900,13 +5009,17 @@ void friendSync() {
       strlcpy(f.id, id, sizeof(f.id));
       f.pet = (uint8_t)(a & 15); f.pal = (uint8_t)(b & 15);
       strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
+      f.pname[0] = 0;
+    } else if (l[0] == 'n' && l[1] == ' ' && sscanf(l, "n %7s %n", id, &used) >= 1 && used > 0) {   // a friend's creature's own name
+      for (int i = 0; i < fN; i++) if (strcmp(netFriends[i].id, id) == 0) strlcpy(netFriends[i].pname, l + used, sizeof(netFriends[i].pname));
     } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld %n", id, &a, &age, &used) >= 2) {
       WaveMsg& w = netInbox[wN++];
       strlcpy(w.who, id, sizeof(w.who));
       w.kind = (uint8_t)a;
       w.age = age > 0 ? (uint32_t)age : 0;
-      strlcpy(w.tune, used > 0 ? l + used : "", sizeof(w.tune));   // a song's tune, if it came with one
+      strlcpy(w.tune, used > 0 && voiceOn ? l + used : "", sizeof(w.tune));   // a song's tune, if it came with one (and talking is on)
       w.react[0] = 0;
+    } else if (!voiceOn && (l[0] == 't' || l[0] == 'h' || l[0] == 'r')) {            // talking is off here: nothing written for it is kept
     } else if (l[0] == 't' && strlen(l) > 4 && (l[2] == 'i' || l[2] == 'p')) {   // a line to say: "t i ..." now and then, "t p ..." when tapped
       if (l[2] == 'i' && tiN < TALK_LINES) strlcpy(netIdle[tiN++], l + 4, sizeof(netIdle[0]));
       if (l[2] == 'p' && tpN < TALK_LINES) strlcpy(netTap[tpN++], l + 4, sizeof(netTap[0]));
@@ -4983,8 +5096,7 @@ void netTick(unsigned long now) {
     wifiOff();
     applyNetResults();
     if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
-      netFriendsOnly = false;
-      if (!ok) friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
+      netFriendsOnly = false;                    // (friendResults has already set when the next one is)
       return;
     }
     if (ok) netFails = 0; else netFails++;
@@ -5023,7 +5135,8 @@ void netTick(unsigned long now) {
     if (netFriendsOnly) {
       netFriendsOnly = false;
       if (outboxN) friendNoteSet("No WiFi; trying again", 4000);
-      friendNextAt = now + (outboxN ? 60000UL : FRIEND_CHECK_S * 1000UL);
+      friendFails++;                             // not in range: wait longer each time (1, 2, 5, 10, 20 minutes)
+      friendNextAt = now + friendRetryDelay();
       return;
     }
     netFails++;
@@ -5032,6 +5145,29 @@ void netTick(unsigned long now) {
 }
 
 // ---------- Setup screen (captive portal) ----------
+// Its name, as typed on the setup page: plain letters only (the toy's fonts have nothing else), one space between
+// words, at most 12 characters
+String cleanPetName(const char* in) {
+  String out;
+  bool space = false;
+  for (const char* p = in ? in : ""; *p; p++) {
+    char ch = *p;
+    if (ch == ' ') { space = out.length() > 0; continue; }
+    if (ch < 0x21 || ch > 0x7e || strchr("&<>\"'\\|;:%", ch)) continue;      // (nothing that could upset the setup page or the relay)
+    if (out.length() + (space ? 2 : 1) > 12) break;                             // full (no room for a space and a letter either)
+    if (space) out += ' ';
+    space = false;
+    out += ch;
+  }
+  return out;
+}
+// Talking switched off: it forgets what it was going to say, and stops mid-sentence
+void voiceQuiet() {
+  talkIdleN = talkTapN = 0;
+  humTune[0] = 0;
+  unsay();
+}
+
 void buildDropdowns() {
   const char* sceneOpts[] = { "Match my location", "Desert", "Northwest forest", "Beach", "City" };
   String h = "<br/><label for='scene'>Scene</label><br/><select name='scene' id='scene' style='width:100%;padding:8px;font-size:1.1em'>";
@@ -5044,6 +5180,14 @@ void buildDropdowns() {
   for (int i = 0; i < 4; i++) { h += "<option value='"; h += i; h += "'"; if (i == petKind) h += " selected"; h += ">"; h += petOpts[i]; h += "</option>"; }
   h += "</select>";
   strlcpy(petHtml, h.c_str(), sizeof(petHtml));
+
+  // "Let it talk": ticked = it may ask the relay for things to say (written by an AI service). A box that is not
+  // ticked is simply left out of what the page sends, so a hidden field goes with it to say the box was on the page:
+  // only then does "no tick" mean "off" (see onParamsSaved).
+  h = "<br/><br/><input type='hidden' name='talkbox' value='1'><label for='talk'><input type='checkbox' name='talk' id='talk' value='1' style='width:auto;margin-right:8px'";
+  if (voiceOn) h += " checked";
+  h += ">Let it talk: short lines written for it by an AI service, over the internet. Untick for a quiet one.</label><br/>";
+  strlcpy(talkHtml, h.c_str(), sizeof(talkHtml));
 }
 
 void drawSetupScreen(const char* line1, const char* line2, const char* line3) {
@@ -5081,12 +5225,19 @@ void onParamsSaved() {
   o.trim();
   if (o != ownerName) { ownerName = o; prefs.putString("owner", ownerName); }
   parseBirthday(pBday.getValue());
+  String pn = cleanPetName(pPetName.getValue());
+  if (pn != petName) { petName = pn; prefs.putString("pname", petName); }      // a new name changes nothing else
+  if (wm.server && wm.server->hasArg("talkbox")) {                              // the tick box (see buildDropdowns)
+    bool v = wm.server->hasArg("talk");
+    if (v != voiceOn) { voiceOn = v; prefs.putBool("talk", voiceOn); if (!voiceOn) voiceQuiet(); }
+  }
   if (wm.server && wm.server->hasArg("scene")) { sceneSel = wm.server->arg("scene").toInt(); prefs.putUChar("sceneSel", (uint8_t)sceneSel); }
   if (wm.server && wm.server->hasArg("pet"))   { petKind = wm.server->arg("pet").toInt() % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
   paramsChanged = true;
   prefs.putBool("setupDone", true);
   everSetUp = true;
-  Serial.printf("Saved: city \"%s\", scene choice %d, creature %s\n", city.length() ? city.c_str() : "(find automatically)", sceneSel, PET_NAME[petKind]);
+  Serial.printf("Saved: city \"%s\", scene choice %d, creature %s%s%s, talking %s\n", city.length() ? city.c_str() : "(find automatically)", sceneSel, PET_NAME[petKind],
+                petName.length() ? " named " : "", petName.c_str(), voiceOn ? "on" : "off");
 }
 
 // Opens the setup screen and waits (up to 3 minutes). Returns true if WiFi connected.
@@ -5097,6 +5248,7 @@ bool runPortal(bool force) {
   char bd[8] = "";
   if (bdayMonth) snprintf(bd, sizeof(bd), "%d/%d", bdayMonth, bdayDay);
   pBday.setValue(bd, 6);
+  pPetName.setValue(petName.c_str(), 12);
   wm.setConfigPortalTimeout(180);
   wm.setConnectTimeout(20);
   // If a network is already saved, don't sit on the setup screen when it's just out of range
@@ -5189,7 +5341,7 @@ void handleInput(unsigned long now) {
       case 'o': petPal = (uint8_t)((petPal + 1) % PAL_COUNT); prefs.putUChar("pal", petPal); Serial.printf("Colors -> %s\n", PALS[petKind][petPal].name); break;
       case 'e': ui = (ui == UI_LOOK) ? UI_WORLD : UI_LOOK; uiUntil = now + 60000; break;
       case 'u': soundOn = !soundOn; prefs.putBool("sound", soundOn); if (soundOn) sfxJingle(); Serial.printf("Sound %s\n", soundOn ? "on" : "off"); break;
-      case 'i': ui = (ui == UI_STATUS) ? UI_WORLD : UI_STATUS; uiUntil = now + 9000; break;
+      case 'i': if (ui == UI_STATUS) ui = UI_WORLD; else openStatus(now); break;
       case 'k': doShake(now); break;
       case 'l': addXp(10); Serial.printf("XP %d, level %d\n", (int)xpF, level); break;
       case 'q': doTrick(now); break;
@@ -5228,7 +5380,7 @@ void handleInput(unsigned long now) {
                 break;
       case 'F': Serial.printf("Friends: relay %s, %s. %d in the roster, %d waves waiting to show, %d to send. Last answer %d %s\n",
                               relayUrl[0] ? relayUrl : "(none set)", friendsOn() ? "on" : "off", friendN, inboxN, outboxN, (int)relayStatus, relayWhy);
-                for (int i = 0; i < friendN; i++) Serial.printf("  %s  %s %s (%s)\n", friends[i].id, friends[i].name[0] ? friends[i].name : "-", PET_NAME[friends[i].pet % PK_COUNT], PALS[friends[i].pet % PK_COUNT][friends[i].pal % PAL_COUNT].name);
+                for (int i = 0; i < friendN; i++) Serial.printf("  %s  %s %s (%s)%s%s\n", friends[i].id, friends[i].name[0] ? friends[i].name : "-", PET_NAME[friends[i].pet % PK_COUNT], PALS[friends[i].pet % PK_COUNT][friends[i].pal % PAL_COUNT].name, friends[i].pname[0] ? " named " : "", friends[i].pname);
                 if (friendsOn()) friendNextAt = now;
                 break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
@@ -5296,6 +5448,8 @@ void setup() {
   sceneSel = prefs.getUChar("sceneSel", 0);
   city = prefs.getString("city", "");
   ownerName = prefs.getString("owner", "");
+  petName = prefs.getString("pname", "");
+  voiceOn = prefs.getBool("talk", true);
   region = prefs.getString("region", "");
   lat = prefs.getFloat("lat", 0); lon = prefs.getFloat("lon", 0);
   haveLoc = prefs.getBool("haveLoc", false);
@@ -5306,6 +5460,7 @@ void setup() {
   hatSel = prefs.getUChar("hat", HAT_NONE) % HAT_COUNT;
   noHat = prefs.getBool("nohat", false);
   msgLoad();
+  outboxFromLedger();
   soundOn = prefs.getBool("sound", false);
   bestScore = prefs.getUShort("best", 0);
   runMin = prefs.getFloat("runMin", 0);
@@ -5352,11 +5507,14 @@ void setup() {
   // WiFi: connect with the saved network, or put up the setup screen
   new (&pScene) WiFiManagerParameter(sceneHtml);
   new (&pPet) WiFiManagerParameter(petHtml);
+  new (&pTalk) WiFiManagerParameter(talkHtml);
   wm.addParameter(&pCity);
   wm.addParameter(&pOwner);
   wm.addParameter(&pBday);
   wm.addParameter(&pScene);
   wm.addParameter(&pPet);
+  wm.addParameter(&pPetName);
+  wm.addParameter(&pTalk);
   wm.setTitle("Companion Setup");
   wm.setAPCallback(onPortalStarted);
   wm.setSaveParamsCallback(onParamsSaved);

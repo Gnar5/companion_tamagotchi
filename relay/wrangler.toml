@@ -7,6 +7,9 @@ compatibility_date = "2026-12-01"
 routes = [{ pattern = "companion-relay.crosscutanalytics.com", custom_domain = true }]
 workers_dev = true
 
+# The two lists below are the fallback. A row in the database's settings table (group, talk_units) wins over
+# them and takes effect at once, with no deploy: see "Settings" in README.md. That is where units get added.
+#
 # The companions in the group: their unit IDs (printed at start-up as "Unit ID ..."), comma-separated.
 [vars]
 GROUP = "774924,D0C258"
@@ -15,7 +18,8 @@ GROUP = "774924,D0C258"
 TALK_UNITS = "774924,D0C258"
 MODEL = "claude-haiku-5-5"
 
-# The database (created Dec 12 in the account with the Arizona Painting workers; the tables are already made).
+# The database (created Dec 12 in the account with the Arizona Painting workers; the tables are already made,
+# and the relay adds any column or table a newer version of itself needs).
 [[d1_databases]]
 binding = "DB"
 database_name = "companion-relay"
