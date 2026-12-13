@@ -3072,14 +3072,15 @@ void msgSent(int n) {
 }
 // After a restart: whatever never went out is still owed, so it goes back in the queue (the queue itself is not saved)
 void outboxFromLedger() {
-  outboxN = 0;
-  for (int i = 0; i < msgLogN && outboxN < MAX_OUTBOX; i++) {
+  int n = 0;
+  for (int i = 0; i < msgLogN && n < MAX_OUTBOX; i++) {
     if ((msgLog[i].flags & (MSG_MINE | MSG_PENDING)) != (MSG_MINE | MSG_PENDING)) continue;
-    memset(&outbox[outboxN], 0, sizeof(outbox[0]));
-    strlcpy(outbox[outboxN].who, msgLog[i].who, sizeof(outbox[0].who));
-    outbox[outboxN].kind = msgLog[i].kind;
-    outboxN++;
+    memset(&outbox[n], 0, sizeof(outbox[0]));
+    strlcpy(outbox[n].who, msgLog[i].who, sizeof(outbox[0].who));
+    outbox[n].kind = msgLog[i].kind;
+    n++;
   }
+  outboxN = n;
 }
 
 void friendLabel(const char* id, char* out, size_t n) {
@@ -3118,7 +3119,7 @@ void queueWave(int kind, unsigned long now) {
   // and this one goes on the next visit, straight after.
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
   outbox[outboxN].kind = (uint8_t)kind;
-  outboxN++;
+  outboxN = outboxN + 1;
   msgAdd(friends[friendSel].id, (uint8_t)kind, MSG_MINE | MSG_PENDING, epochNow());   // pending until the relay has it
   threadScroll = 0;
   friendNextAt = now;                                    // go now
@@ -3163,7 +3164,7 @@ void friendResults(unsigned long now) {
     for (int i = 0; i < netIdleN && talkIdleN < TALK_LINES; i++) strlcpy(talkIdle[talkIdleN++], netIdle[i], sizeof(talkIdle[0]));
     for (int i = 0; i < netTapN && talkTapN < TALK_LINES; i++) strlcpy(talkTap[talkTapN++], netTap[i], sizeof(talkTap[0]));
     if (netHum[0] && !humTune[0]) strlcpy(humTune, netHum, sizeof(humTune));
-    netIdleN = netTapN = netReactN = 0;
+    netIdleN = 0; netTapN = 0; netReactN = 0;
     if (got) { char n[16]; snprintf(n, sizeof(n), "%d", got); logLine("waves in", n); }
     if (sent > 0) {
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
