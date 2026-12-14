@@ -4,8 +4,9 @@
 //           yet; key D prints it). What just happened goes to the relay with a request for lines, so its voice talks
 //           about its day. Lines of its own, picked to fit the moment, for when the relay has given it nothing to say;
 //           a unit with "Let it talk" unticked stays silent. Hints for a new owner, one at a time, and a nub that
-//           opens the menu until the hold is learned. Away from its WiFi it tries again at once when it wakes, is
-//           plugged in, is touched after five minutes, or is set down. Travel naps, switched off: key V.)
+//           opens the menu until the hold is learned. Away from its WiFi (waits of up to twenty minutes) it looks
+//           again within five minutes while someone is using it, and within ten of being moved. Travel naps,
+//           switched off: key V.)
 // (v0.11.0: touch: every touch now does something. A press of 0.6 to 0.9 s and a tap that slid a few millimetres
 //           are taps, a slow swipe is a swipe, and a quick rub on the creature is petting (it used to count as a
 //           poke, and five pokes made it grumpy). Status card: what the next level brings is always shown; tap the
@@ -295,7 +296,8 @@ enum { EV_NONE, EV_MET, EV_BOOP, EV_PET, EV_SNACK, EV_GAME, EV_BEST, EV_BALL, EV
 #define DIARY_DAYS    60
 #define DIARY_KEEP    7          // the first days are kept for good
 #define DIARY_NOTES   96
-#define DIARY_ROOM    70         // free entries the settings store must have left before the diary may write
+#define DIARY_ROOM    70         // entries the settings store must still have to spare before the diary may write
+#define NVS_SPARE     126        // (the store always keeps one page of 126 entries back, and counts it as free)
 #define RECENT_N      6
 enum { DF_GAME = 1, DF_HOUSE = 2, DF_DANCE = 4, DF_DIZZY = 8, DF_SPECIAL = 16, DF_LEVEL = 32, DF_HIDE = 64, DF_GUESS = 128 };
 struct DiaryCore { uint8_t ver, kinds; uint16_t wxSeen; uint32_t guessed[2]; uint32_t first[DIARY_KINDS]; uint16_t count[DIARY_KINDS]; uint32_t levelAt[21]; };
@@ -307,6 +309,7 @@ struct Recent    { uint8_t kind; bool told; int a; unsigned long at; char who[18
 static_assert(sizeof(DiaryCore) == 336 && sizeof(DiaryDay) == 8 && sizeof(DiaryNote) == 8, "the diary's saved layout must not change by accident");
 // Its own lines: when each one fits
 enum { OW_ANY, OW_TAP, OW_TIME, OW_WX, OW_PET, OW_PEP, OW_AFTER, OW_MOOD, OW_DAY };
+enum { OWN_IDLE, OWN_TAP, OWN_REMARK };    // what a line is wanted for: said on its own, said back to a boop, or about what just happened
 enum { OD_NONE, OD_FIRST, OD_DECEMBER, OD_XMAS_EVE, OD_XMAS, OD_AFTER_XMAS, OD_NEWYEAR, OD_HALLOWEEN, OD_BIRTHDAY, OD_GOTCHA,
        OD_WINTER, OD_SPRING, OD_SUMMER, OD_FALL, OD_HEARTS, OD_THANKS, OD_JULY4 };
 struct OwnLine { uint8_t when, arg; const char* text; };
@@ -474,7 +477,7 @@ int friendFails = 0;               // the same for visits to the relay (see frie
 bool secureFirst = false;          // remember which kind of request worked last time
 String city = "", region = "", placeName = "", ownerName = "";
 String petName = "";               // the name its owner gave it on the setup page ("" = not named yet)
-bool voiceOn = true;               // "Let it talk" on the setup page: lines and tunes written for it through the relay
+bool voiceOn = true;               // "Let it talk" on the setup page: its own lines, and lines and tunes written for it through the relay
 bool locatedThisBoot = false;      // with no city typed in, look up where we are once per power-up
 float lat = 0, lon = 0;
 bool haveLoc = false, haveWx = false, timeOK = false;
@@ -651,14 +654,14 @@ void msgLoad();
 int unreadCount(const char* who);
 // (v0.11.1) the diary, "what just happened", its own lines, and hints: defined with its voice, further down
 void happened(uint8_t kind, int a = 0, const char* who = nullptr);
-bool ownLine(bool tap, char* out, size_t outN);
+bool ownLine(uint8_t mode, char* out, size_t outN);   // mode: OWN_IDLE, OWN_TAP or OWN_REMARK
 uint32_t ownRand(uint32_t n);
 void diarySave(bool force);
 void diaryClockSet();
 void hintDid(uint8_t h);
-void friendTrySoon(unsigned long now);
+void friendTrySoon(unsigned long now, bool someoneIsHere);
 extern bool travelNap;
-extern unsigned long friendAskAt;
+extern unsigned long friendAskAt, friendTriedAt;
 extern unsigned long flowersUntil;
 
 // ---------- State: reactions and toys ----------
@@ -2131,7 +2134,7 @@ void doBoop(unsigned long now) {
   // now and then a boop gets a line back: one from the relay, or with none waiting, one of its own
   if ((talkTapN ? random(3) == 0 : (voiceOn && ownRand(3) == 0)) && now >= sayUntil) {
     char line[46];
-    if (talkTapN ? popLine(talkTap, talkTapN, line, sizeof(line)) : ownLine(true, line, sizeof(line))) say(line, 3500);
+    if (talkTapN ? popLine(talkTap, talkTapN, line, sizeof(line)) : ownLine(OWN_TAP, line, sizeof(line))) say(line, 3500);
   }
   gainNeed(needFun, 1.5f);
   gainNeed(needLove, 1.0f);
@@ -2182,7 +2185,7 @@ void gameJump();                              // defined further down, with the 
 // A short press of the PWR button, the one button you can reach once it is in its case
 void pwrTap(unsigned long now) {
   bool wasAsleep = petAsleep();
-  if (now - lastTouchAt > 300000UL) friendTrySoon(now);
+  friendTrySoon(now, true);
   lastTouchAt = now;
   logTouches++;
   stayUp(now);
@@ -2887,7 +2890,6 @@ void drawRoom(unsigned long now) {
 
 // ---------- Info lines ----------
 void showInfo() {
-  hintDid(H_SKY);
   if (demoMode || !timeOK) { showLabel("demo mode"); return; }
   time_t local = time(nullptr) + utcOffset;
   int h = (local % 86400L) / 3600, m = (local % 3600L) / 60;
@@ -2934,9 +2936,8 @@ bool greet() {
     case HAT_SANTA:    if (theDay) hello = "Merry Christmas"; break;
     default: break;
   }
-  if (theDay) happened(EV_HOLIDAY, holidayHat(nullptr));
-  if (gotchaToday(nullptr)) { hello = "Happy gotcha day"; happened(EV_GOTCHA); }
-  if (birthdayToday()) { hello = "Happy birthday"; happened(EV_BIRTHDAY); }
+  if (gotchaToday(nullptr)) hello = "Happy gotcha day";
+  if (birthdayToday()) hello = "Happy birthday";
   if (birthdayToday() || gotchaToday(nullptr)) confetti(pet.x, petTopY());
   if (ownerName.length()) snprintf(infoText, sizeof(infoText), "%s, %s!", hello, ownerName.c_str());
   else snprintf(infoText, sizeof(infoText), "%s!", hello);
@@ -2998,7 +2999,7 @@ void menuTap(float x, float y, unsigned long now) {
       case 2: menuPage = 1; break;
       default:                                                         // Friends
         ui = UI_FRIENDS; uiUntil = now + 60000;
-        if (friendsOn() && now - friendNextAt > 60000UL) friendNextAt = now;   // fetch the latest roster
+        if (friendsOn() && now - friendNextAt > 60000UL) { friendNextAt = now; friendAskAt = now ? now : 1; }   // fetch the latest roster
         break;
     }
   } else {
@@ -3286,7 +3287,7 @@ uint32_t diaryBootBase = 0;                // the last real time it knew when it
 uint64_t dRunFirst = 0;                    // this run's guessed times, to put right when the clock is set
 int dRunNotes = 0, dRunDays = 0;
 Recent recent[RECENT_N]; int recentN = 0;
-unsigned long ownRemarkAt = 0, ownTryAt = 0;
+unsigned long ownRemarkAt = 0, ownTryAt = 0, ownSoonAt = 0;
 bool travelNap = TRAVEL_NAP_DEFAULT;       // see "Naps"; key V
 const char* const EV_NAME[EV_KINDS] = { "", "met", "boop", "petting", "snack", "hop game", "best score", "ball", "hide and seek", "house visit",
   "dance", "dizzy", "grumpy", "trick", "message in", "message out", "woke from a nap", "morning", "bedtime", "plugged in", "level", "weather",
@@ -3307,28 +3308,49 @@ void diaryMark(int bit, bool guess) {
   if (guess) dCore.guessed[bit / 32] |= m; else dCore.guessed[bit / 32] &= ~m;
 }
 uint8_t sat8(int v) { return v > 255 ? 255 : (uint8_t)v; }
-// The day list in order of day, with two lines for one day made into one
+// The day list in order of day, with two lines for one day made into one. (A day whose date is a guess keeps a
+// line of its own beside a day whose date is known: what happened on it may belong to a later day.)
+static inline long diaryDayKey(const DiaryDay& d) { return (long)d.day * 2 + ((d.flags & DF_GUESS) ? 1 : 0); }
 void diaryDaysTidy() {
   for (int i = 1; i < dDays.n; i++) {
     DiaryDay d = dDays.d[i]; int j = i - 1;
-    while (j >= 0 && dDays.d[j].day > d.day) { dDays.d[j + 1] = dDays.d[j]; j--; }
+    while (j >= 0 && diaryDayKey(dDays.d[j]) > diaryDayKey(d)) { dDays.d[j + 1] = dDays.d[j]; j--; }
     dDays.d[j + 1] = d;
   }
   int w = 0;
   for (int i = 0; i < dDays.n; i++) {
-    if (w && dDays.d[w - 1].day == dDays.d[i].day) {
+    if (w && diaryDayKey(dDays.d[w - 1]) == diaryDayKey(dDays.d[i])) {
       DiaryDay& x = dDays.d[w - 1]; const DiaryDay y = dDays.d[i];
       x.pets = sat8(x.pets + y.pets); x.boops = sat8(x.boops + y.boops); x.snacks = sat8(x.snacks + y.snacks);
       x.plays = sat8(x.plays + y.plays); x.msgs = sat8(x.msgs + y.msgs);
-      x.flags = (uint8_t)((x.flags | y.flags) & ~(((x.flags & y.flags) & DF_GUESS) ? 0 : DF_GUESS));
+      x.flags |= y.flags;
     } else dDays.d[w++] = dDays.d[i];
   }
   dDays.n = (uint8_t)w;
 }
+void diaryNote(uint8_t kind, uint8_t a, uint16_t b, uint32_t t, bool guess);
+// A day's line has just been made, today, with the clock known: is it a special day?
+void diarySpecialDay(DiaryDay* d, uint32_t t) {
+  if (!timeOK || diaryDayOf(t) != diaryDayOf((uint32_t)time(nullptr))) return;      // (a line for a day gone by: no telling)
+  bool theDay = false;
+  int hat = holidayHat(&theDay);
+  uint8_t kinds[3], args[3]; int n = 0;
+  if (theDay && hat != HAT_NONE) { kinds[n] = EV_HOLIDAY; args[n++] = (uint8_t)hat; }
+  if (birthdayToday()) { kinds[n] = EV_BIRTHDAY; args[n++] = 0; }
+  if (gotchaToday(nullptr)) { kinds[n] = EV_GOTCHA; args[n++] = 0; }
+  for (int i = 0; i < n; i++) {
+    if (!dCore.first[kinds[i]]) { dCore.first[kinds[i]] = t; diaryMark(kinds[i], false); }
+    if (dCore.count[kinds[i]] < 65535) dCore.count[kinds[i]]++;
+    d->flags |= DF_SPECIAL;
+    diaryNote(kinds[i], args[i], 0, t, false);
+    dCoreDirty = true;
+  }
+}
 // Today's line in the day list (made if this is the day's first moment)
 DiaryDay* diaryToday(uint32_t t, bool guess) {
   uint16_t day = diaryDayOf(t);
-  for (int i = dDays.n - 1; i >= 0 && i >= dDays.n - 3; i--) if (dDays.d[i].day == day) return &dDays.d[i];
+  for (int i = dDays.n - 1; i >= 0 && i >= dDays.n - 3; i--)
+    if (dDays.d[i].day == day && ((dDays.d[i].flags & DF_GUESS) != 0) == guess) return &dDays.d[i];
   if (dDays.n >= DIARY_DAYS) {                           // full: the oldest goes, but the first week stays for good
     memmove(&dDays.d[DIARY_KEEP], &dDays.d[DIARY_KEEP + 1], sizeof(DiaryDay) * (DIARY_DAYS - DIARY_KEEP - 1));
     dDays.n = DIARY_DAYS - 1;
@@ -3337,6 +3359,7 @@ DiaryDay* diaryToday(uint32_t t, bool guess) {
   memset(d, 0, sizeof(*d));
   d->day = day;
   if (guess) { d->flags |= DF_GUESS; dRunDays++; }
+  else diarySpecialDay(d, t);
   dDaysDirty = true;
   return d;
 }
@@ -3395,7 +3418,7 @@ void diaryClockSet() {
 // One block from the settings store. False: a newer version wrote it, and it must be left alone.
 bool diaryRead(const char* key, void* into, size_t n) {
   static uint8_t buf[sizeof(DiaryLog)];                  // (the largest block)
-  size_t have = prefs.getBytesLength(key);
+  size_t have = prefs.isKey(key) ? prefs.getBytesLength(key) : 0;
   if (!have) return true;                                // nothing saved yet
   if (have > sizeof(buf)) return false;                  // bigger than anything this version writes: newer
   prefs.getBytes(key, buf, have);
@@ -3416,7 +3439,7 @@ void diaryLoad() {
   diaryBootBase = lastSeenEpoch;
   if (!diaryOn) Serial.println("The diary in the settings store is from a newer version: leaving it alone.");
   memset(ownSaid, 0, sizeof(ownSaid)); ownSaidDirty = false;
-  if (prefs.getBytesLength("dsaid") == sizeof(ownSaid)) prefs.getBytes("dsaid", ownSaid, sizeof(ownSaid));
+  if (prefs.isKey("dsaid") && prefs.getBytesLength("dsaid") == sizeof(ownSaid)) prefs.getBytes("dsaid", ownSaid, sizeof(ownSaid));
 }
 // Forget it all (the gift-wrap reset has just emptied the settings store): nothing may be written back
 void diaryWipe() {
@@ -3430,7 +3453,7 @@ void diarySave(bool force) {
   if (noSaves) return;
   if (ownSaidDirty && prefs.putBytes("dsaid", ownSaid, sizeof(ownSaid)) == sizeof(ownSaid)) ownSaidDirty = false;
   if (!diaryOn || !(dCoreDirty || dDaysDirty || dLogDirty)) return;
-  if (prefs.freeEntries() < DIARY_ROOM) {                // never squeeze the settings that matter more (WiFi, progress, messages)
+  if (prefs.freeEntries() < NVS_SPARE + DIARY_ROOM) {    // never squeeze the settings that matter more (WiFi, progress, messages)
     if (!diaryFullSaid) { diaryFullSaid = true; Serial.println("The settings store is nearly full: the diary is keeping to memory for now."); }
     return;
   }
@@ -3443,7 +3466,7 @@ void diarySave(bool force) {
 }
 void diaryTick(unsigned long now) {
   if (diaryOn && everSetUp && !dCore.first[EV_MET]) diaryMet();
-  if (diarySoonAt && (long)(now - diarySoonAt) >= 0) diarySave(false);
+  if (diarySoonAt && (long)(now - diarySoonAt) >= 0 && !gameOn) diarySave(false);   // (not in the middle of the hop game: a save can hold a frame up)
 }
 // When, as "2026-12-25 08:14" local time ("~" in front of a guess)
 void diaryWhen(uint32_t t, bool guess, char* out, size_t n) {
@@ -3457,8 +3480,10 @@ void diaryPrint() {
   if (!diaryOn) { Serial.println("Diary: written by a newer version, left alone."); return; }
   int kinds = 0;
   for (int k = 1; k < EV_KINDS; k++) if (dCore.first[k]) kinds++;
-  Serial.printf("Diary: %d kinds of moment, %d days, %d dated moments. %u bytes in the settings store, which has %u entries free.\n",
-                kinds, (int)dDays.n, (int)dLog.n, (unsigned)(sizeof(dCore) + sizeof(dDays) + sizeof(dLog)), (unsigned)prefs.freeEntries());
+  size_t freeNow = prefs.freeEntries();
+  Serial.printf("Diary: %d kinds of moment, %d days, %d dated moments. %u bytes in the settings store, which has %u entries to spare (it pauses under %d).\n",
+                kinds, (int)dDays.n, (int)dLog.n, (unsigned)(sizeof(dCore) + sizeof(dDays) + sizeof(dLog)),
+                (unsigned)(freeNow > NVS_SPARE ? freeNow - NVS_SPARE : 0), DIARY_ROOM);
   for (int k = 1; k < EV_KINDS; k++) {
     if (!dCore.first[k]) continue;
     diaryWhen(dCore.first[k], (dCore.guessed[k / 32] >> (k % 32)) & 1, w, sizeof(w));
@@ -3504,6 +3529,8 @@ void recentAdd(uint8_t kind, int a, const char* who, unsigned long now) {
   recent[0] = r;
 }
 // One of them in a few plain words, for the relay to build a line on. False: not a thing to tell.
+const char* const WX_TOLD[W_COUNT] = { "the sky cleared up", "it clouded over", "it started to rain", "a storm rolled in", "it started to snow",
+                                       "it got foggy", "it got windy", "it got dusty", "it got hot out", "it got cold out" };
 bool recentText(const Recent& r, char* out, size_t n) {
   char who[28];
   int mk = r.a >= 0 && r.a < MK_COUNT ? r.a : (int)MK_WAVE;
@@ -3517,16 +3544,16 @@ bool recentText(const Recent& r, char* out, size_t n) {
     case EV_HIDE:    strlcpy(out, "was found at hide and seek", n); break;
     case EV_HOUSE:   strlcpy(out, "had a visitor in its house", n); break;
     case EV_DANCE:   strlcpy(out, "danced to some music", n); break;
-    case EV_DIZZY:   strlcpy(out, "got shaken until dizzy", n); break;
-    case EV_GRUMPY:  strlcpy(out, "got poked too much and sulked", n); break;
+    case EV_DIZZY:   strlcpy(out, "got shaken and went dizzy", n); break;
+    case EV_GRUMPY:  strlcpy(out, "got poked a whole lot", n); break;
     case EV_TRICK:   strlcpy(out, "did a trick", n); break;
-    case EV_MSG_IN:  friendShort(r.who, who, sizeof(who)); snprintf(out, n, "got a %s from %s", MSG_NAME[mk], who); break;
-    case EV_MSG_OUT: friendShort(r.who, who, sizeof(who)); snprintf(out, n, "sent %s a %s", who, MSG_NAME[mk]); break;
+    case EV_MSG_IN:  friendShort(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "got %s from %s" : "got a %s from %s", MSG_NAME[mk], who); break;
+    case EV_MSG_OUT: friendShort(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "sent %s %s" : "sent %s a %s", who, MSG_NAME[mk]); break;
     case EV_WOKE:    strlcpy(out, "woke up from a nap", n); break;
     case EV_MORNING: strlcpy(out, "woke up for the day", n); break;
     case EV_CHARGE:  strlcpy(out, "got plugged in to charge", n); break;
     case EV_LEVEL:   snprintf(out, n, "reached level %d", r.a); break;
-    case EV_WX:      snprintf(out, n, "the weather turned to %s", WX_NAME[r.a >= 0 && r.a < W_COUNT ? r.a : 0]); break;
+    case EV_WX:      strlcpy(out, WX_TOLD[r.a >= 0 && r.a < W_COUNT ? r.a : 0], n); break;
     case EV_NAMED:   snprintf(out, n, "was given the name %s", r.who); break;
     default:         out[0] = 0; return false;
   }
@@ -3551,14 +3578,13 @@ void happened(uint8_t kind, int a, const char* who) {
   char text[48];
   Recent probe; memset(&probe, 0, sizeof(probe)); probe.kind = kind;
   if (recentText(probe, text, sizeof(text))) recentAdd(kind, a, who, now);
-  // A line of its own about it, soon, if the relay has given it nothing to say (at most one every 20 minutes)
+  // A remark of its own about it, in a few seconds, if the relay has given it nothing to say (at most one every 20 minutes)
   if (voiceOn && !talkIdleN && ownRemarks(kind) && (!ownRemarkAt || now - ownRemarkAt > 20UL * 60000UL)) {
-    ownRemarkAt = now ? now : 1;
-    unsigned long soon = now + 6000UL + ownRand(9000);
-    if ((long)(nextSayAt - soon) > 0) nextSayAt = soon;
-    ownTryAt = 0;
+    ownSoonAt = now + 6000UL + ownRand(9000);
+    if (!ownSoonAt) ownSoonAt = 1;
   }
   if (!diaryOn || !everSetUp) return;
+  if (!dCore.first[EV_MET]) diaryMet();                  // (the day they met comes before everything else)
   bool guess = false;
   uint32_t t = diaryTime(guess);
   if (!dCore.first[kind]) {
@@ -3582,18 +3608,23 @@ void happened(uint8_t kind, int a, const char* who) {
     case EV_DANCE: flag = DF_DANCE; break;
     case EV_DIZZY: flag = DF_DIZZY; break;
     case EV_LEVEL: flag = DF_LEVEL; break;
-    case EV_BIRTHDAY: case EV_GOTCHA: case EV_HOLIDAY: flag = DF_SPECIAL; break;
     default: break;
   }
   if (tally && *tally < 255) { (*tally)++; dDaysDirty = true; }
   if (flag && !(d->flags & flag)) { d->flags |= flag; dDaysDirty = true; }
   switch (kind) {                                        // the moments that carry a detail go in the dated list as well
-    case EV_NAMED: case EV_BIRTHDAY: case EV_GOTCHA: diaryNote(kind, 0, 0, t, guess); break;
-    case EV_HOLIDAY: diaryNote(kind, (uint8_t)a, 0, t, guess); break;
+    case EV_NAMED:   diaryNote(kind, 0, 0, t, guess); break;
     case EV_UPDATE:  diaryNote(kind, (uint8_t)(a >> 16), (uint16_t)a, t, guess); break;         // the version, packed
-    case EV_BEST:    diaryNote(kind, 0, (uint16_t)a, t, guess); break;
-    case EV_LEVEL:
-      if (a >= 0 && a <= 20 && !dCore.levelAt[a]) { dCore.levelAt[a] = t; diaryMark(40 + a, guess); if (guess) dRunFirst |= 1ULL << (40 + a); }
+    case EV_BEST: {                                      // one a day: a run of better and better scores is that day's best
+      int at = -1;
+      for (int i = dLog.n - 1; i >= 0 && at < 0; i--)
+        if ((dLog.e[i].kind & 0x7F) == EV_BEST && ((dLog.e[i].kind & 0x80) != 0) == guess && diaryDayOf(dLog.e[i].when) == diaryDayOf(t)) at = i;
+      if (at >= 0) { dLog.e[at].b = (uint16_t)a; dLog.e[at].when = t; dLogDirty = true; diarySoonAt = now + 20000UL; }
+      else diaryNote(kind, 0, (uint16_t)a, t, guess);
+      break;
+    }
+    case EV_LEVEL:                                       // (a level jumped over gets the same date)
+      for (int l = 2; l <= a && l <= 20; l++) if (!dCore.levelAt[l]) { dCore.levelAt[l] = t; diaryMark(40 + l, guess); if (guess) dRunFirst |= 1ULL << (40 + l); }
       diaryNote(kind, (uint8_t)a, 0, t, guess);
       break;
     case EV_WX:                                          // the first time it sees each kind of weather
@@ -3614,14 +3645,15 @@ void happened(uint8_t kind, int a, const char* who) {
 // and one is only said when it fits: what just happened, what is special about today, the weather, the time of
 // day, its mood, the kind of creature it is, its personality, or (OW_ANY) nothing in particular. A line is not
 // said again for a week, and there is a small daily allowance, so that a week away from WiFi does not wear the
-// lines out. When nothing fresh fits, it says nothing. The Christmas lines make no claims about anyone.
+// lines out. When nothing fresh fits, it says nothing. It only speaks to someone who has touched it in the last
+// ten minutes: lines said on a keyring to nobody would be lines wasted. The Christmas lines make no claims about anyone.
 #define OWN_REST_DAYS   7
 #define OWN_IDLE_A_DAY  12
 #define OWN_TAP_A_DAY   10
 bool ownLinesOn = true;                    // (the desktop rig switches this off for checks that are about other things)
 const OwnLine OWN[] = {
   // nothing in particular
-  { OW_ANY, 0, "I counted my feet. Still two. I think." }, { OW_ANY, 0, "Do rocks ever get bored?" }, { OW_ANY, 0, "I had a plan. It got away." },
+  { OW_ANY, 0, "I counted my toes. I lost count." }, { OW_ANY, 0, "Do rocks ever get bored?" }, { OW_ANY, 0, "I had a plan. It got away." },
   { OW_ANY, 0, "What is under the ground? More ground?" }, { OW_ANY, 0, "I am saving a crumb for later." }, { OW_ANY, 0, "Somebody should invent naps. Oh wait." },
   { OW_ANY, 0, "I made up a song. It has one note." }, { OW_ANY, 0, "My shadow keeps copying me." }, { OW_ANY, 0, "I almost remembered something." },
   { OW_ANY, 0, "How long is a minute, really?" }, { OW_ANY, 0, "I practiced a new face. This is it." }, { OW_ANY, 0, "I tried standing very still. Nailed it." },
@@ -3636,6 +3668,9 @@ const OwnLine OWN[] = {
   { OW_TAP, 0, "Again! Maybe." }, { OW_TAP, 0, "I felt that in my toes." }, { OW_TAP, 0, "You found my boop button." }, { OW_TAP, 0, "Hello up there." },
   { OW_TAP, 0, "Oh! It's you. Good." }, { OW_TAP, 0, "Boing." }, { OW_TAP, 0, "I was just thinking about that." }, { OW_TAP, 0, "Careful, I am ticklish all over." },
   { OW_TAP, 0, "One boop, received with thanks." }, { OW_TAP, 0, "Noted. Booped. Filed." },
+  { OW_TAP, 0, "Beep. Wait, I don't beep." }, { OW_TAP, 0, "You have very good aim." }, { OW_TAP, 0, "Boop back! In spirit." }, { OW_TAP, 0, "Hee hee." },
+  { OW_TAP, 0, "That one felt like a high five." }, { OW_TAP, 0, "I am officially booped." }, { OW_TAP, 0, "Right on the nose. Do I have one?" },
+  { OW_TAP, 0, "Oh, hello finger." }, { OW_TAP, 0, "Did you feel that too?" }, { OW_TAP, 0, "Boops make me bouncy." },
   // the time of day: 0 morning, 1 afternoon, 2 evening, 3 late
   { OW_TIME, 0, "Good morning. I did a stretch." }, { OW_TIME, 0, "Morning smells like possibilities." }, { OW_TIME, 0, "I woke up before my feet did." },
   { OW_TIME, 0, "First hop of the day. Felt good." },
@@ -3676,7 +3711,7 @@ const OwnLine OWN[] = {
   { OW_AFTER, EV_GAME, "Good hopping. My legs say hi." }, { OW_AFTER, EV_GAME, "I jumped over so many things." }, { OW_AFTER, EV_GAME, "Phew. Hop champion needs a sit." },
   { OW_AFTER, EV_BEST, "A new best! I am unstoppable-ish." },
   { OW_AFTER, EV_BALL, "The ball and I have an understanding." }, { OW_AFTER, EV_BALL, "I almost caught it. Almost counts." },
-  { OW_AFTER, EV_PET, "That was nice. My fur is happy." }, { OW_AFTER, EV_PET, "Pets make my ears warm." }, { OW_AFTER, EV_PET, "Mmm. Right behind the ear." },
+  { OW_AFTER, EV_PET, "That was nice. I feel all warm." }, { OW_AFTER, EV_PET, "Pets are the best invention." }, { OW_AFTER, EV_PET, "Mmm. That is the spot." },
   { OW_AFTER, EV_HIDE, "Found! I will hide better next time." }, { OW_AFTER, EV_HIDE, "My hiding spot was pretty good." },
   { OW_AFTER, EV_HOUSE, "Thanks for visiting my house." }, { OW_AFTER, EV_HOUSE, "I tidied up. It does not show." },
   { OW_AFTER, EV_DANCE, "Good song. My feet agree." }, { OW_AFTER, EV_DANCE, "I have moves. Three of them." },
@@ -3736,9 +3771,11 @@ void ownToday(uint8_t days[3], uint8_t& season) {
   else season = mon <= 2 ? OD_WINTER : (mon <= 5 ? OD_SPRING : (mon <= 8 ? OD_SUMMER : OD_FALL));
 }
 // A line of its own that fits this moment and has not been said for a week. False: nothing fresh fits, say nothing.
-bool ownLine(bool tap, char* out, size_t outN) {
-  if (!voiceOn || !ownLinesOn) return false;
+bool ownLine(uint8_t mode, char* out, size_t outN) {
+  if (!voiceOn || !ownLinesOn || !everSetUp) return false;     // (not before its owner has been asked, on the setup page)
+  bool tap = mode == OWN_TAP;
   unsigned long now = millis();
+  if (now - lastTouchAt > 600000UL) return false;        // nobody has touched it for ten minutes: nobody to say it to
   bool guess = false;
   uint8_t today = (uint8_t)(diaryDayOf(diaryTime(guess)) % 250 + 1);
   if (today != ownDayNo) { ownDayNo = today; ownIdleToday = ownTapToday = 0; }
@@ -3747,14 +3784,17 @@ bool ownLine(bool tap, char* out, size_t outN) {
   ownToday(days, season);
   int slot = dayHour >= 5 && dayHour < 12 ? 0 : (dayHour >= 12 && dayHour < 17 ? 1 : (dayHour >= 17 && dayHour < 21 ? 2 : 3));
   int pick[3] = { -1, -1, -1 }, seen[3] = { 0, 0, 0 }, pickRecent[3] = { -1, -1, -1 };
+  int newest = -1;                                        // a remark is about the newest thing that happened, not one before it
+  if (mode == OWN_REMARK) for (int r = 0; r < recentN && newest < 0; r++) if (!recent[r].told && now - recent[r].at < 240000UL && ownRemarks(recent[r].kind)) newest = r;
   for (int i = 0; i < OWN_N; i++) {
     const OwnLine& L = OWN[i];
     if ((L.when == OW_TAP) != tap) continue;
+    if (mode == OWN_REMARK && L.when != OW_AFTER) continue;
     if (ownSaid[i] && (uint8_t)((today + 250 - ownSaid[i]) % 250) < OWN_REST_DAYS) continue;      // said within the week
     int tier = 0, fromRecent = -1;
     switch (L.when) {
       case OW_TIME:  if (L.arg != slot) continue; tier = 1; break;
-      case OW_WX:    if (demoMode || L.arg != (uint8_t)weather) continue; tier = 1; break;
+      case OW_WX:    if (L.arg != (uint8_t)weather) continue; tier = 1; break;      // (the weather on its screen, real or not)
       case OW_PET:   if (L.arg != (uint8_t)petKind) continue; break;
       case OW_PEP:   if (L.arg != pepClass()) continue; break;
       case OW_MOOD:  if (L.arg == 0 ? mood > M_GLUM : mood != M_HAPPY) continue; tier = 1; break;
@@ -3765,7 +3805,7 @@ bool ownLine(bool tap, char* out, size_t outN) {
         break;
       case OW_AFTER:
         for (int r = 0; r < recentN; r++) if (recent[r].kind == L.arg && !recent[r].told && now - recent[r].at < 240000UL) { fromRecent = r; break; }
-        if (fromRecent < 0) continue;
+        if (fromRecent < 0 || (mode == OWN_REMARK && fromRecent != newest)) continue;
         tier = 2;
         break;
       default: break;
@@ -3790,8 +3830,8 @@ bool ownLine(bool tap, char* out, size_t outN) {
 // bottom of the screen opens the menu with a tap. Key A starts the hints over.
 #define HINT_TIMES       3
 #define NUB_UNTIL_HOLDS  3
-const char* const HINT_TEXT[H_COUNT] = { "Tap me!", "Rub me. I like that.", "Swipe up to see how I am", "Hold a finger down for more",
-                                         "Tap my house to come in", "Flick me sideways for the ball", "Tap the sky for the time", "Hold, then Friends, to say hi" };
+const char* const HINT_TEXT[H_COUNT] = { "Tap me to say hi", "A gentle rub is a pet", "Swipe up to see how I am", "Hold a finger down for more",
+                                         "Tap my house to look in", "Flick sideways for the ball", "Tap the sky for the time", "Hold, then Friends, to say hi" };
 uint16_t hintDone = 0; uint32_t hintSeen = 0; uint8_t menuHolds = 0;
 unsigned long hintNextAt = 0, hintLastAt[H_COUNT];
 void hintsLoad() {
@@ -3799,7 +3839,7 @@ void hintsLoad() {
   hintNextAt = 0; memset(hintLastAt, 0, sizeof(hintLastAt));
 }
 void hintDid(uint8_t h) {
-  if (h >= H_COUNT || (hintDone & (1 << h))) return;
+  if (!everSetUp || h >= H_COUNT || (hintDone & (1 << h))) return;    // (poking at it before it is set up teaches its owner nothing)
   hintDone |= (uint16_t)(1 << h);
   if (!noSaves) prefs.putUShort("hdone", hintDone);
 }
@@ -3817,7 +3857,7 @@ void hintTick(unsigned long now) {
     if (h == H_SEND && !(friendsOn() && friendN > 0)) continue;
     showLabelFor(HINT_TEXT[h], 3200);
     hintSeen += (uint32_t)1 << (h * 3);
-    prefs.putULong("hseen", hintSeen);
+    if (!noSaves) prefs.putULong("hseen", hintSeen);
     hintLastAt[h] = now;
     hintNextAt = now + 75000UL;
     return;
@@ -3827,17 +3867,27 @@ void hintTick(unsigned long now) {
 bool nubShown() { return everSetUp && menuHolds < NUB_UNTIL_HOLDS && ui == UI_WORLD && !gameOn && !hideState; }
 void drawNub() {
   if (!nubShown()) return;
-  fRR(104, 220, 32, 12, 6, { 30, 34, 60 });
-  for (int i = 0; i < 3; i++) fCirc(112 + i * 8, 226, 2, { 250, 246, 236 });
+  fRR(104, 214, 32, 12, 6, { 30, 34, 60 });                // (clear of the label above it, and of the rim of the case below)
+  for (int i = 0; i < 3; i++) fCirc(112 + i * 8, 220, 2, { 250, 246, 236 });
 }
 
-// While it is waiting longer and longer between tries (out of reach of its WiFi), some things suggest it may be
-// back in reach, and each is worth one try at once: waking from a nap, being plugged in, the first touch in five
-// minutes, and being set down after being carried. Sending something or opening Friends always tries at once.
+// While it is waiting longer and longer between tries (out of reach of its WiFi, up to twenty minutes), some
+// things suggest it may be back in reach, and bring the next try forward:
+//   someone is using it (a touch, the charger going in, a nap ended by a touch or the button):
+//     it looks for its WiFi at once if it has not looked for five minutes, and otherwise five minutes after it last looked;
+//   it has been moved but nobody is using it (a nap ended by movement, being set down after being carried):
+//     the same, with ten minutes. On a keyring those happen all day, and every look costs twenty seconds of radio.
+// Sending something or opening Friends always tries at once.
+#define FRIEND_SOON_HERE_MS   300000UL
+#define FRIEND_SOON_MOVED_MS  600000UL
 unsigned long friendAskAt = 0;             // when something was last sent (so a try already under way does not count as its try)
+unsigned long friendTriedAt = 0;           // when it last started looking for its WiFi
 bool napTravel = false, napEndMoved = false; unsigned long napMovedAt = 0;   // see "Naps"
-void friendTrySoon(unsigned long now) {
-  if (friendFails > 0 && friendsOn()) friendNextAt = now;
+void friendTrySoon(unsigned long now, bool someoneIsHere) {
+  if (friendFails <= 0 || !friendsOn()) return;
+  unsigned long gap = someoneIsHere ? FRIEND_SOON_HERE_MS : FRIEND_SOON_MOVED_MS;
+  unsigned long at = (friendTriedAt && now - friendTriedAt < gap) ? friendTriedAt + gap : now;
+  if ((long)(friendNextAt - at) > 0) friendNextAt = at;
 }
 
 // ---------- Its voice ----------
@@ -3947,13 +3997,19 @@ void talkTick(unsigned long now) {
     nextSayAt = now + random(15, 41) * 60000UL;
     return;
   }
-  if (!talkIdleN && now > nextSayAt && now > ownTryAt) {   // nothing from the relay: one of its own, if a fresh one fits
+  if (!talkIdleN) {                                        // nothing from the relay: one of its own, if a fresh one fits
     char line[46];
-    ownTryAt = now + 60000UL;                              // (it looks at most once a minute)
-    if (ownLine(false, line, sizeof(line))) {
-      say(line, 0);
-      nextSayAt = now + (20UL + ownRand(31)) * 60000UL;
-      return;
+    if (ownSoonAt && (long)(now - ownSoonAt) >= 0) {       // a remark about what just happened: shown for a few seconds
+      ownSoonAt = 0;
+      if (ownLine(OWN_REMARK, line, sizeof(line))) { say(line, 4500); ownRemarkAt = now ? now : 1; return; }
+    }
+    if (now > nextSayAt && now > ownTryAt) {
+      ownTryAt = now + 60000UL;                            // (it looks at most once a minute)
+      if (ownLine(OWN_IDLE, line, sizeof(line))) {
+        say(line, 0);
+        nextSayAt = now + (20UL + ownRand(31)) * 60000UL;
+        return;
+      }
     }
   }
   if (soundOn && humTune[0] && now > nextHumAt && !isBedtime()) {
@@ -4424,7 +4480,7 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_SEND) { sendTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
-  if (nubShown() && y > 206 && fabsf(x - 120) < 30) {                  // the nub: the menu, without the hold
+  if (nubShown() && y > 204 && fabsf(x - 120) < 30) {                  // the nub: the menu, without the hold
     ui = UI_MENU; menuPage = 0; uiUntil = now + MENU_OPEN_MS;
     return;
   }
@@ -4452,6 +4508,7 @@ void onTap(float x, float y, unsigned long now) {
     spawnFx(FX_PUFF, gotoX, groundY(gotoX) - 2, 0, -6, 0.5f, C_WHITE);
     return;
   }
+  hintDid(H_SKY);
   if (now - lastInfoTapAt < 3500) showExtra(); else showInfo();        // tapped the sky
   lastInfoTapAt = now;
 }
@@ -4496,7 +4553,7 @@ void onLongPress(unsigned long now) {
   uiUntil = now + MENU_OPEN_MS;
   if (ui == UI_MENU) {                                   // the hold has been found: after three times the nub goes
     hintDid(H_MENU);
-    if (menuHolds < NUB_UNTIL_HOLDS) { menuHolds++; prefs.putUChar("mholds", menuHolds); }
+    if (everSetUp && menuHolds < NUB_UNTIL_HOLDS) { menuHolds++; if (!noSaves) prefs.putUChar("mholds", menuHolds); }
   }
 }
 
@@ -4595,7 +4652,7 @@ void updateTouch(unsigned long now) {
     wx = mapXY[sx]; wy = mapXY[sy];                   // screen pixel -> world position
   }
   if (r == 1) {
-    if (now - lastTouchAt > 300000UL) friendTrySoon(now);
+    friendTrySoon(now, true);
     tp.lastSeen = now; lastTouchAt = now;
     if (!tp.down) {
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
@@ -4630,7 +4687,7 @@ void updateTouch(unsigned long now) {
       onLongPress(now);
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
-    if (now - lastTouchAt > 300000UL) friendTrySoon(now);
+    friendTrySoon(now, true);
     lastTouchAt = now;
     if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
     if (gameOn) gameJump(); else onTap(wx, wy, now);
@@ -4682,7 +4739,7 @@ void updateMotion(unsigned long now) {
   bool seen = accPrev[0] != 0 || accPrev[1] != 0 || accPrev[2] != 0;
   static bool carried = false;                                          // set down after being carried: worth a try for its WiFi
   if (seen && gDist(a, accPrev) > NAP_JOLT_G) { lastMotionAt = now; carried = true; }
-  else if (carried && now - lastMotionAt > 60000UL) { carried = false; friendTrySoon(now); }
+  else if (carried && now - lastMotionAt > 60000UL) { carried = false; friendTrySoon(now, false); }
   accPrev[0] = a[0]; accPrev[1] = a[1]; accPrev[2] = a[2];
   float g = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);             // 1.0 when sitting still
   if (fabsf(g - 1.0f) > 0.85f && now - joltAt[2] > 60) {
@@ -4858,7 +4915,7 @@ void setCharging(bool on, unsigned long now) {
   if (on == charging) return;
   charging = on;
   prefs.putBool("plugged", on);
-  if (on) { happened(EV_CHARGE); friendTrySoon(now); }      // (a charger is often at home: worth a try for its WiFi)
+  if (on) { happened(EV_CHARGE); friendTrySoon(now, true); }   // (a charger is often at home: worth a try for its WiFi)
   if (!logBootPending) logLine(on ? "plugged in" : "unplugged", "");   // the start-up line already says which
   stateSince = now;
   for (int i = 0; i < 4; i++) vbatHist[i] = vbat;      // judge the trend from this moment, not from before the change
@@ -5055,7 +5112,7 @@ void napEnd(unsigned long now, const char* why) {
   napEndMoved = strcmp(why, "moved") == 0;
   napTravel = false;
   if (mins >= 10) happened(EV_WOKE);
-  friendTrySoon(now);                                    // it may have been carried home while it napped
+  friendTrySoon(now, !napEndMoved);                      // it may have been carried home while it napped
   if (!petAsleep()) {                                    // a stretch and a blink, as if it had dozed off too
     startHop(5);
     blinkUntil = now + 450;
@@ -5825,13 +5882,13 @@ void netTick(unsigned long now) {
       lastFetchTry = now;
       WiFi.mode(WIFI_STA);
       WiFi.begin();                              // uses the network saved by the setup screen
-      wifiBusy = true; wifiStartedAt = now;
+      wifiBusy = true; wifiStartedAt = now; friendTriedAt = now ? now : 1;
     } else if (friendsOn() && !petAsleep() && (long)(now - friendNextAt) >= 0) {   // a quick visit for waves
       netFriendsOnly = true;
       friendNextAt = now + FRIEND_CHECK_S * 1000UL;
       WiFi.mode(WIFI_STA);
       WiFi.begin();
-      wifiBusy = true; wifiStartedAt = now;
+      wifiBusy = true; wifiStartedAt = now; friendTriedAt = now ? now : 1;
     }
     return;
   }
@@ -5851,6 +5908,9 @@ void netTick(unsigned long now) {
     }
     netFails++;
     fetchInterval = retryDelay();
+    // No WiFi just now, and the friends visits already know it: a look for them in the next few minutes would find
+    // the same (unless it was asked for; and a touch still brings it forward, see friendTrySoon)
+    if (friendFails > 0 && !friendAskAt && (long)(friendNextAt - (wifiStartedAt + FRIEND_SOON_MOVED_MS)) < 0) friendNextAt = wifiStartedAt + FRIEND_SOON_MOVED_MS;
   }
 }
 
@@ -6106,7 +6166,7 @@ void handleInput(unsigned long now) {
                 Serial.println("Hints start over.");
                 break;
       case 'K': { char line[46];                              // one of its own lines now
-                  if (ownLine(false, line, sizeof(line))) say(line, 0);
+                  if (ownLine(OWN_IDLE, line, sizeof(line))) say(line, 0);
                   else Serial.println("No line of its own fits just now (or talking is off, or today's allowance is used up)."); }
                 break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
@@ -6274,7 +6334,7 @@ void setup() {
 #ifdef ESP_ARDUINO_VERSION_STR
   Serial.printf("Built with ESP32 core %s.\n", ESP_ARDUINO_VERSION_STR);
 #endif
-  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | F friends | Y say a line | J hum | T secure test | U update now | G G gift-wrap reset");
+  Serial.println("Keys: s c m x p r (demo: w d n) | b t f g j h H o e u i k l q v z | L battery log, W wipe it, M log every minute for 3 h | N no naps | V travel naps | F friends | Y say a line | K say one of its own | J hum | D diary | A hints again | T secure test | U update now | G G gift-wrap reset");
 }
 
 void loop() {
