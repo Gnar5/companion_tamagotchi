@@ -1,6 +1,10 @@
 // Runs the relay locally (Miniflare, with a real local D1 database) and checks how it behaves.
 // Usage: npm test   (from the relay folder)
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { readFileSync, writeFileSync, existsSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 // Lines for the stand-in model to "write", to check what the relay lets a unit say and what it turns down.
 // Everything in FINE must be sent on; everything under a reason in NOT must be turned down for that reason.
@@ -305,6 +309,41 @@ try {
   const kinds = (await db.prepare("SELECT DISTINCT kind FROM lines ORDER BY kind").all()).results.map((x) => x.kind).join("");
   check(nB === 50, `the line log keeps the newest lines of a unit (50 in this test; B has ${nB})`);
   check(nA > 5 && kinds.includes("i") && kinds.includes("p") && kinds.includes("h") && kinds.includes("r") && kinds.includes("x"), `it logs lines, tap lines, hums, reactions and what was turned down (A has ${nA} entries; kinds across all units: ${kinds})`);
+
+  // The toy has lines of its own (firmware v0.11.1), for when the relay gives it nothing to say, and it tells the
+  // relay what just happened to it in a few plain words. Neither passes through the relay's checks on its way to
+  // the screen, so they are held to the same lists here: the handwritten lines must be lines the relay would have
+  // let through, and what the toy tells must not be thrown out as unfit on arrival.
+  const sketch = fileURLToPath(new URL("../../firmware/companion_world_v0.5_ws146/companion_world_v0.5_ws146.ino", import.meta.url));
+  if (!existsSync(sketch)) console.log("(the firmware sketch is not beside the relay here: its own lines were not checked)");
+  else {
+    const copy = join(tmpdir(), `relay-lists-${process.pid}.mjs`);
+    writeFileSync(copy, readFileSync(new URL("../src/index.js", import.meta.url), "utf8") + "\nexport { whyNot, cleanLine };\n");
+    const { whyNot, cleanLine } = await import(pathToFileURL(copy).href);
+    rmSync(copy, { force: true });
+    const src = readFileSync(sketch, "utf8");
+    const between = (from, to) => { const a = src.indexOf(from); const b = a < 0 ? -1 : src.indexOf(to, a); return a < 0 || b < 0 ? "" : src.slice(a, b); };
+    const strings = (text) => [...text.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+    const own = [...between("const OwnLine OWN[] = {", "\n};").matchAll(/\{\s*OW_[A-Z_]+\s*,\s*[A-Za-z_0-9]+\s*,\s*"((?:[^"\\]|\\.)*)"\s*\}/g)].map((m) => m[1].replace(/\\(.)/g, "$1"));
+    const hints = strings(between("HINT_TEXT[H_COUNT] = {", "};"));
+    const kinds = ["wave", "heart", "fart", "flowers", "ball", "snack", "song"];
+    const told = [];
+    for (const f of [...strings(between("WX_TOLD[W_COUNT] = {", "};")), ...strings(between("bool recentText(", "\n}\n"))]) {
+      const n = (f.match(/%s/g) || []).length, withNumbers = f.replace(/%d/g, "65535");
+      if (n === 0) told.push(withNumbers);
+      else if (n === 1) told.push(withNumbers.replace("%s", "Bartholomew Jame"));          // (a name as long as a name can be)
+      else for (const k of kinds) told.push(withNumbers.includes("from %s") ? withNumbers.replace("%s", k).replace("%s", "Bartholomew Jame")
+                                                                               : withNumbers.replace("%s", "Bartholomew Jame").replace("%s", k));
+    }
+    const badOwn = own.filter((l) => cleanLine(l) !== l || whyNot(l, []));
+    const badHints = hints.filter((l) => cleanLine(l) !== l || whyNot(l, []));
+    const badTold = told.filter((l) => cleanLine(l, 40, ["Bartholomew Jame"]) !== l || whyNot(l, ["Bartholomew Jame"]));
+    console.log(`(the firmware's own lines: ${own.length}; its hints: ${hints.length}; what it can tell of a moment: ${told.length} wordings)`);
+    check(own.length >= 150 && badOwn.length === 0, "every handwritten line would have passed the relay's own checks: " + JSON.stringify(badOwn.map((l) => [l, whyNot(l, []) || "unfit"])));
+    check(hints.length === 8 && badHints.length === 0, "and so would every hint: " + JSON.stringify(badHints));
+    check(told.length >= 25 && badTold.length === 0, "what the toy tells of a moment arrives whole (40 letters, nothing the lists turn down): " + JSON.stringify(badTold));
+    check(!own.some((l) => /santa|reindeer|north pole|\belf\b|\belves\b/i.test(l)), "no handwritten line makes a claim about Santa");
+  }
 } catch (e) {
   fail++; console.log("ERROR:", e.message);
 } finally {

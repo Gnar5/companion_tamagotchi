@@ -66,6 +66,8 @@ namespace sim {
   inline bool portalUser = false; inline std::string portalCity = "", portalOwner = "", portalBday = ""; inline int portalScene = 0, portalPet = 2;
   inline std::string portalPetName = ""; inline bool portalTalk = true;      // the creature's name, and the "Let it talk" tick box
   inline bool portalTalkBox = true;                                          // false: a page that has no such box at all
+  inline size_t nvsFree = 400;                                               // what the settings store says it has free (entries)
+  inline bool nvsFailBytes = false;                                          // true: writing a block of bytes fails
   inline int portalsShown = 0, wifiErased = 0;
   inline std::vector<std::string> urls;
   // screen
@@ -352,7 +354,9 @@ class Preferences {
   size_t putString(const char* k, const String& v) { put(k, v.s); return v.s.size(); }
   String getString(const char* k, const String& d = String()) { return has(k) ? String(sim::nvs[k]) : d; }
   // Bytes are kept as hex so the settings file stays text
+  size_t freeEntries() { return sim::nvsFree; }
   size_t putBytes(const char* k, const void* v, size_t n) {
+    if (sim::nvsFailBytes) return 0;
     static const char* hx = "0123456789abcdef"; std::string h; const uint8_t* b = (const uint8_t*)v;
     for (size_t i = 0; i < n; i++) { h += hx[b[i] >> 4]; h += hx[b[i] & 15]; }
     put(k, h); return n;

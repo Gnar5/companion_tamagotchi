@@ -53,16 +53,17 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.10.1 | What it says on its own stays up (with a chime) until you tap; the dance trick has its own music; first hum 5-15 min in, then every 45-120 min; every line printed to serial; key J hums now. Relay: keeps the last 50 lines per unit, shows the model what it said recently so it doesn't repeat, owner's name at most once a batch, a more natural voice. |
 | v0.10.2 | Fix: an update's note was cut off at 31 letters; long labels now wrap to two lines on the round screen. |
 | v0.11.0 | Every touch does something: a slightly long press or a tap that slid a little is a tap, a slow swipe is a swipe, and a quick rub is petting (it used to count as a poke). The status card always shows what the next level brings, with the battery time, version and unit ID on a second page. A message that has not reached the relay shows "..." and goes out again after a restart. Away from home WiFi it tries the relay less and less often instead of every minute. A name for the creature and a "Let it talk" tick box on the setup page. Each check-in tells the relay its version, battery, level and last restart. Relay: units are added without deploying, and much stricter checks on what the voice may say (nothing needy, nothing that pries). |
+| v0.11.1 | A diary: from the day it is set up it writes down what happens to it (the first time for everything, how often, a line for each day, and dated moments such as levels, best scores and a friend's first message), ready for a scrapbook to open in January with Christmas already in it. Nothing shows it yet; serial key D prints it. Its voice is told what just happened to it and how many days it has been around. Lines of its own: 181 handwritten ones, each said only when it fits (what just happened, a special day, the weather, the time of day, its mood, its kind, its personality), never twice in a week, for when the relay has nothing for it to say (its lines for a special day, and for the weeks around Christmas, take turns with the relay's, which is kept off Santa on purpose); with "Let it talk" unticked it stays silent. Hints for a new owner, one at a time, and a small nub at the bottom of the screen that opens the menu until the hold has been used three times. Away from home it looks for its WiFi within 5 minutes while in use and within 10 of being moved (the waits had reached 20). A nap that copes with being carried is in, switched off until it is proven on a keyring (serial key V). |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.0, released Dec 13 to the two test boards only)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.1, released Dec 13 to the two test boards only, a few hours after v0.11.0)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
-- Published but not yet checked on a board: message threads and the things to send beyond a wave (v0.9.0), lines that stay up until tapped and the dance-trick music (v0.10.1).
+- Published but not yet checked on a board: message threads and the things to send beyond a wave (v0.9.0), lines that stay up until tapped and the dance-trick music (v0.10.1), and everything in v0.11.0 and v0.11.1.
 - The relay is live at `companion-relay.crosscutanalytics.com` (Cloudflare Worker + D1). Two units are in its group and have the voice on: 774924 and D0C258. It keeps the last 50 lines each unit said, for review.
-- Dec 13: the relay code here is ahead of the one that is live. It adds each unit's check-in report, settings kept in the database, and the stricter checks on the voice, and keeps 300 entries per unit. The database already has the new columns (added Dec 13 with the old relay still running, which it did not notice). It goes live at the next `npx wrangler deploy`; firmware v0.11.0 works with either.
+- Dec 13: the relay code here is ahead of the one that is live. It adds each unit's check-in report, settings kept in the database, and the stricter checks on the voice, and keeps 300 entries per unit. The database already has the new columns (added Dec 13 with the old relay still running, which it did not notice). It goes live at the next `npx wrangler deploy`; firmware v0.11.0 and v0.11.1 work with either (the relay that is live ignores the parts of a check-in it does not know).
 - Each new version is tested on a desktop stand-in before it is flashed, so the newest changes may not be proven on hardware yet. The header of each sketch says what changed. The stand-in is in [`test/`](test/): the real sketch compiled against fake hardware, with behavior checks and a random soak.
 
 ## Where it's going
@@ -72,8 +73,8 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 Decided Dec 13: the keychain use comes first, every gift is in one friend group, and the voice is on for every gift (each owner can switch it off on the setup page).
 
 - **v0.11.0 (Dec 13, the two test boards):** the fixes in the table above.
-- **v0.11.1 (by Dec 16):** hints for the first few days, a silent diary of what happens to it (so a scrapbook can open in January with Christmas already in it), a nap that copes with being carried about (it ships switched off unless it is proven reliable first), and recent happenings passed to the voice so it talks about its day.
-- **Dec 16 to 19:** bench checks on the boards. **Dec 19 to 20:** freeze.
+- **v0.11.1 (Dec 13, the two test boards):** the hints, the diary, its own lines, recent happenings passed to the voice, and the travel nap (switched off), as in the table above.
+- **Dec 14 to 19:** bench checks on the boards, and fixes only. The travel nap is switched on for the gifts only if it proves itself in a pocket; otherwise it ships off and is switched on later. **Dec 19 to 20:** freeze.
 - **The voice:** read 200 logged lines, including the ones the relay turned down, and tune the prompt and the lists.
 - **Battery:** a pocket test (carried for an hour or two with the battery log on), and a day's log with the voice on.
 - **The rest of the hardware:** about 6 more boards and 2 battery packs, and the cases (a keychain-style shell with room for the battery).
@@ -98,7 +99,8 @@ Three tracks: reliability (hardware, battery, networking, firmware), design (the
 - A room inside its house, with furniture that comes with levels and a bowl for snacks
 - Sunglasses on sunny days; a little buddy that follows it around from level 7
 - Friend messages between companions in different homes: a thread with each friend, and things to send (wave, love, fart, flowers, a ball to chase, a snack, a song), each with its own arrival
-- A voice (where switched on): short lines in a speech bubble, written by Claude through the relay, plus tunes for songs and humming. Each owner can switch it off on the setup page; without it, or without WiFi, the creature simply does not speak
+- A voice: short lines in a speech bubble. Where the relay has the voice switched on they are written by Claude, about its day, with tunes for songs and humming. With no WiFi, or nothing from the relay, it has handwritten lines of its own that fit the moment, and on special days a few of those are said either way. Each owner can untick "Let it talk" on the setup page, and then it does not speak at all
+- A diary it keeps from its first day (nothing shows it yet), and hints that teach a new owner the touches one at a time
 - A name of its own, from the setup page, that can be changed later without losing anything
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
@@ -161,6 +163,7 @@ The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` an
 | Swipe up | Status card: Food, Fun, Love, level, and what the next level brings. Tap the card (or swipe sideways) for its second page: battery, time on battery, version and unit ID. Tap beside the card to close it. |
 | Swipe down | Closes a card, or shows the time |
 | Hold 1 second | Menu: Snack, Play, Friends / Character, Sound, Setup. A tap beside the buttons closes it; left alone it closes after 20 seconds. |
+| Tap the nub (three dots at the bottom) | Opens the menu too. The nub is there until the hold has been used three times. |
 | Menu > Friends | Pick a friend (arrows or swipe). **Chat** opens your thread with them (swipe down for older); **Send** opens the grid: wave, love, fart, then flowers (level 2), ball (3), snack (4), song (5). A message still waiting to go out shows "..." in the thread (and "!" if the relay refused this unit). |
 | Tap the envelope | Opens the thread with whoever sent the unread message. |
 | Shake the toy | It gets dizzy |
@@ -186,7 +189,11 @@ M battery log every minute for the next 3 hours
 N no naps until the next restart (a nap drops the Serial Monitor; wake it before typing)
 F friends: the relay, the roster, messages waiting; and check the relay now
 Y say the next line now (its voice; only if the relay sends lines)
+K say one of its own lines now (if one fits and it has not used up the day's allowance)
 J hum now (if a hum has come in)
+D print the diary
+A start the hints over (and bring the menu nub back)
+V travel naps on/off: when on, it naps 10 minutes after the last touch even while it is being carried
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
@@ -197,16 +204,16 @@ The top of the sketch has one-line settings: mic dance level, creature and home 
 
 ## Friends (the relay)
 
-Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps, the settings and what each list checks). Each companion checks in every minute while it is awake and in reach of its WiFi, never while asleep or napping; out of reach it tries after 1, 2, 5 and 10 minutes, then every 20, and at once when Friends is opened or something is sent.
+Companions in different homes reach each other through a small Cloudflare Worker in [`relay/`](relay/) (its README has the deploy steps, the settings and what each list checks). Each companion checks in every minute while it is awake and in reach of its WiFi, never while asleep or napping; out of reach it tries after 1, 2, 5 and 10 minutes, then every 20, and at once when Friends is opened or something is sent. Once the waits are that long it also looks again within 5 minutes while someone is using it (a touch, the charger going in), and within 10 of being set down or picked up, so that coming home does not mean waiting out the 20 (v0.11.1).
 
 - **Who is let in:** the unit IDs in the relay's group. To add a companion, add its unit ID (printed at start-up, and on the second page of the status card) to the `group` setting in the relay's database, which needs no deploy, and to `units` in `ota/release.json` so it gets updates too.
 - **What passes between homes:** only the kind of message, the owner's first name and the creature's name from the setup page, and the creature. Nothing free-form.
 - **What each check-in tells the relay** (v0.11): the firmware version, battery percent and whether it is charging, the level, minutes since it started, why it last restarted, and any update it gave up on. This is how a set of gifts is looked after from afar.
-- **Its voice** (v0.10): for units that have it, the relay asks Claude (Haiku) for short lines and tunes, given the creature's kind and name, personality, mood, weather, time of day, scene, level and season, plus the owner's first name. Every line is checked before it is sent: plain letters, short, no words a kids' toy should never say, nothing needy or guilt-tripping, no questions about the person or their home, no dares. Each unit is allowed 40 model calls a day. The key is a Worker secret (`npx wrangler secret put ANTHROPIC_API_KEY`), never in the firmware or this repo.
+- **Its voice** (v0.10): for units that have it, the relay asks Claude (Haiku) for short lines and tunes, given the creature's kind and name, personality, mood, weather, time of day, scene, level and season, plus the owner's first name, and (v0.11.1) how many days it has been around and the last few things that happened to it, in fixed wordings such as "had a snack" or "got a heart from Sam" (up to five, from the last three hours). Every line is checked before it is sent: plain letters, short, no words a kids' toy should never say, nothing needy or guilt-tripping, no questions about the person or their home, no dares. Each unit is allowed 40 model calls a day. The key is a Worker secret (`npx wrangler secret put ANTHROPIC_API_KEY`), never in the firmware or this repo.
 
 ## Notes
 
 - The battery percent is an estimate from voltage. The board has no fuel-gauge chip.
 - Weather requests skip certificate checking, since only public weather data is fetched. Update requests always check GitHub's certificate.
-- What leaves the toy: its city or rough location to the weather service (Open-Meteo; with no city typed in, ip-api.com is asked where it is), a daily check of this repository for updates, and the relay check-ins described above. Sound from the microphone is only ever measured on the device, to notice music and voices; none of it is stored or sent anywhere.
+- What leaves the toy: its city or rough location to the weather service (Open-Meteo; with no city typed in, ip-api.com is asked where it is), a daily check of this repository for updates, and the relay check-ins described above. With "Let it talk" ticked, a check-in that asks for lines also says what the creature was just doing, in the fixed wordings described under Friends (whether or not the relay has the voice switched on for that unit); unticked, none of that is sent. The diary stays on the device. Sound from the microphone is only ever measured on the device, to notice music and voices; none of it is stored or sent anywhere.
 - No license has been chosen yet.
