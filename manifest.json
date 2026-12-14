@@ -1,8 +1,8 @@
 {
-  "version": "0.11.0",
-  "bin": "firmware-0.11.0.bin",
-  "size": 1645552,
-  "md5": "c0f9d225098175d53ad35f587f93747d",
+  "version": "0.11.1",
+  "bin": "firmware-0.11.1.bin",
+  "size": 1665760,
+  "md5": "28b6fc5962d734b4e8493781b7ab6859",
   "units": "774924,D0C258",
-  "notes": "Better taps, and you can name me!"
+  "notes": "I keep a diary now, and talk more!"
 }
