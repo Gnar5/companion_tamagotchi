@@ -2410,19 +2410,28 @@ static void t_v111_reach_nap() {
   size_t posts = sim::relayPosts.size();
   tap(120, 60); run(8000);
   CHECK(!napping && relayPostsSince(posts) >= 1 && friendFails == 0, "woken at home by a touch: it looks at once, and is back");
-  // Picked up (nobody touching it) soon after a failed look: ten minutes after that look
+  // Picked up, with nobody touching it, between five and ten minutes after a failed look: it waits out the ten
   noNaps = true; awayUntilBackedOff(); noNaps = false;
-  { unsigned long triedAt = friendTriedAt;
-    for (int i = 0; i < 15 * 60 && !napping && !halted; i++) { run(1000); if (WiFi.on) triedAt = friendTriedAt; }
-    CHECK(napping, "(asleep again, away)");
-    triedAt = friendTriedAt;
-    unsigned long sinceTry = millis() - triedAt;
+  lastMotionAt = lastTouchAt = millis() - 9UL * 60000UL - 30000UL;       // (it has been lying still for nine and a half minutes)
+  for (int i = 0; i < 120 && !napping && !halted; i++) run(1000);
+  CHECK(napping, "(asleep again, away)");
+  run(5UL * 60000UL);
+  { unsigned long sinceTry = millis() - friendTriedAt;
+    sim::serialOut.clear();
     sim::accelX = sim::accelX > 0.1f ? -0.1f : 0.35f; run(600);
     CHECK(!napping && said("Woke from a nap: moved"), "(picked up)");
     long wait = msToNextTry(15UL * 60000UL);
     printf("      woken by being picked up %lu s after its last look: the next look came %ld s later\n", sinceTry / 1000, wait / 1000);
-    CHECK(sinceTry >= 600000UL ? (wait >= 0 && wait < 3000) : (wait >= 0 && labs(wait - (long)(600000UL - sinceTry)) < 3000),
-          "woken by being picked up: it looks ten minutes after its last look (at once if that is past)"); }
+    CHECK(sinceTry > 5UL * 60000UL && sinceTry < 9UL * 60000UL && wait >= 0 && labs(wait - (long)(600000UL - sinceTry)) < 3000,
+          "woken by being picked up, untouched: it looks ten minutes after its last look (a touch would have made it five)"); }
+  // ...and long after its last look: at once
+  noNaps = true; awayUntilBackedOff(); noNaps = false;
+  for (int i = 0; i < 15 * 60 && !napping && !halted; i++) run(1000);
+  CHECK(napping, "(asleep again, away)");
+  run(10UL * 60000UL);
+  sim::accelX = sim::accelX > 0.1f ? -0.1f : 0.35f; run(600);
+  { long wait = msToNextTry(5UL * 60000UL);
+    CHECK(!napping && wait >= 0 && wait < 3000, "picked up long after its last look: it looks at once"); }
 }
 
 // A day in a pocket: the extra looks stay within bounds
@@ -2811,6 +2820,35 @@ static void t_v111_diary_days() {
   g_relay.waiting.push_back("w BBBBBB 0 10"); g_relay.waiting.push_back("w CCCCCC 1 10");
   for (int i = 0; i < 6 * 60 * 10 && dCore.count[EV_MSG_IN] < 3 && !halted; i++) { lastMotionAt = millis(); run(100); }
   CHECK(dCore.count[EV_MSG_IN] == 3 && noteCount(EV_FRIEND) == 2 && dDays.d[dDays.n - 1].msgs == 3, "a second from the same friend is not; a first from another is");
+}
+
+// Christmas morning: switched on before it has found its WiFi. The day's line is made on a guess (it thinks it is
+// still the evening before), and must end up as Christmas Day, marked as such
+static void t_v111_diary_xmas_eve() {
+  onBattery();
+  setDate(12, 24);
+  bootLive(20); run(3000);
+  noNaps = true;
+  boopIt();
+  CHECK(timeOK && dDays.n == 1 && dDays.d[0].boops == 1 && !(dDays.d[0].flags & DF_SPECIAL), "(Christmas Eve, eight in the evening: a boop, and it is switched off)");
+  saveCare(); gapNext = 12 * 3600;
+}
+static void t_v111_diary_xmas_morning() {
+  onBattery();
+  sim::wifiInRange = false;
+  boot(); run(3000);
+  noNaps = true;
+  boopIt(); boopIt();
+  CHECK(!timeOK && dDays.n == 2 && (dDays.d[1].flags & DF_GUESS) && dDays.d[1].day == dDays.d[0].day && dDays.d[1].boops == 2,
+        "(switched on in the morning, not yet on its WiFi: two boops go on a guessed line, dated the evening before)");
+  sim::wifiInRange = true; fetchNow = true; run(30000);
+  CHECK(timeOK && !demoMode, "(it finds its WiFi)");
+  CHECK(dDays.n == 2 && dDays.d[1].day == dDays.d[0].day + 1 && dDays.d[1].day == diaryDayOf(simNow()) && dDays.d[1].boops == 2 && dDays.d[0].boops == 1 && !anyGuess(),
+        "the guessed line turns out to be the next day: Christmas Day");
+  CHECK((dDays.d[1].flags & DF_SPECIAL) && !(dDays.d[0].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1 && noteOf(EV_HOLIDAY)->a == HAT_SANTA && dCore.count[EV_HOLIDAY] == 1,
+        "and is marked as Christmas, once");
+  boopIt(); run(2000);
+  CHECK(dDays.n == 2 && dDays.d[1].boops == 3 && noteCount(EV_HOLIDAY) == 1, "the day carries on");
 }
 
 // An update: a unit from before the diary starts one; a diary from a later version is left alone
@@ -3726,6 +3764,7 @@ static std::vector<Test> tests = {
   { "v0.11.1: diary with the clock unknown", { t_v111_diary_noclock, t_v111_diary_noclock2, t_v111_diary_noclock3 } },
   { "v0.11.1: diary limits", { t_v111_diary_limits, t_v111_diary_limits2 } },
   { "v0.11.1: diary, special days and firsts", { t_v111_diary_days } },
+  { "v0.11.1: diary, switched on on Christmas morning", { t_v111_diary_xmas_eve, t_v111_diary_xmas_morning } },
   { "v0.11.1: diary through updates", { t_v111_diary_update, t_v111_diary_newer, t_v111_diary_newer2, t_v111_diary_newer3 } },
   { "v0.11.1: diary and the gift-wrap reset", { t_v111_diary_wrap, t_v111_diary_wrap2, t_v111_diary_wrap3, t_v111_diary_wrap4 } },
   { "v0.11.1: its own lines, the lines themselves", { t_v111_own_table } },

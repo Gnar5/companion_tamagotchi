@@ -2,8 +2,9 @@
 // Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.1)
 // (v0.11.1: a diary of what happens to it, kept from the day it is set up, for a scrapbook to come (nothing shows it
 //           yet; key D prints it). What just happened goes to the relay with a request for lines, so its voice talks
-//           about its day. Lines of its own, picked to fit the moment, for when the relay has given it nothing to say;
-//           a unit with "Let it talk" unticked stays silent. Hints for a new owner, one at a time, and a nub that
+//           about its day. Lines of its own, picked to fit the moment, for when the relay has given it nothing to say
+//           (and, on a special day and around Christmas, taking turns with the relay's); a unit with "Let it talk"
+//           unticked stays silent. Hints for a new owner, one at a time, and a nub that
 //           opens the menu until the hold is learned. Away from its WiFi (waits of up to twenty minutes) it looks
 //           again within five minutes while someone is using it, and within ten of being moved. Travel naps,
 //           switched off: key V.)
