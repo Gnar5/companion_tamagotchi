@@ -101,9 +101,10 @@ npx wrangler deploy
   about a dollar a month at Haiku's prices.
 - **Sent to Claude:** the creature's kind and its own name, personality, mood, the weather, the hour, the
   scene, its level, the season, the owner's first name, its friends' names and creatures, and the last 12
-  things it said. The relay also takes the last few things that happened to it in its world and how many days
-  it has been around, once the firmware sends them (planned for v0.11.1). Nothing else: no sound, no
-  location, no unit ID. A low mood is passed on as "low on energy", never as sadness.
+  things it said. From firmware v0.11.1 on, also the last few things that happened to it in its world (up to
+  five, from the last three hours, in the firmware's own fixed wordings, such as "had a snack" or "got a
+  heart from Sam") and how many days it has been around. Each of those is checked like a line before it is
+  passed on. Nothing else: no sound, no location, no unit ID. A low mood is passed on as "low on energy", never as sadness.
 - **Three ways to switch it off.** An owner can untick "Let it talk" on the setup page: that unit then asks
   for nothing, and the relay writes nothing for it and holds back anything written for it (a song from a
   friend arrives without its written title and tune). Leaving a unit out of `talk_units` does the same from
@@ -158,3 +159,8 @@ npx wrangler d1 execute companion-relay --remote --command "DELETE FROM units WH
 it: the roster and names, keys, the group, messages out and in and delivered once, the limits, each unit's
 report, the settings table, the three ways to switch the voice off, and the lists, line by line (ordinary
 lines that must get through, lines of each kind that must not, and lines that mention names).
+
+The toy also has lines of its own (firmware v0.11.1: 181 handwritten lines, for when the relay gives it
+nothing to say). They never pass through the relay, so the test holds them to the same lists: when the
+firmware sketch is beside this folder, as it is in the repository, every handwritten line, every hint, and
+every wording the toy uses to tell the relay what happened must be something the relay would have let through.

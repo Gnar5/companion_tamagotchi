@@ -1759,6 +1759,9 @@ static void t_soak() {
     if (friendN < 0 || friendN > MAX_FRIENDS || inboxN < 0 || inboxN > MAX_INBOX || outboxN < 0 || outboxN > MAX_OUTBOX || (friendN && friendSel >= friendN)) bad |= 128;
     if (playXpToday > 30.001f) bad |= 32;
     if (!(xpF == xpF) || !(pet.x == pet.x) || !(vbat == vbat)) bad |= 64;
+    if (dDays.n > DIARY_DAYS || dLog.n > DIARY_NOTES || recentN < 0 || recentN > RECENT_N || ownIdleToday > OWN_IDLE_A_DAY || ownTapToday > OWN_TAP_A_DAY) bad |= 256;
+    if (millis() < sayUntil && strlen(sayText) > 46) bad |= 256;
+    if (!everSetUp && (dCore.first[EV_MET] || dDays.n || dLog.n)) bad |= 512;
     xpPrev = xpF;
     if (petInside && !wasIn) wentIn++;
     wasIn = petInside;
@@ -1777,6 +1780,13 @@ static void t_soak() {
   CHECK(!(bad & 32), "play XP never passed the daily allowance");
   CHECK(!(bad & 64), "no broken numbers");
   CHECK(!(bad & 128), "friends, inbox and outbox stayed in range");
+  CHECK(!(bad & 256), "the diary, what just happened and its own lines stayed within their limits");
+  CHECK(!(bad & 512), "nothing was written in the diary before it was set up");
+  { int own = 0; for (int i = 0; i < OWN_N; i++) if (ownSaid[i]) own++;
+    int kindsSeen = 0; for (int k = 1; k < EV_KINDS; k++) if (dCore.first[k]) kindsSeen++;
+    bool sorted = true; for (int i = 1; i < dDays.n; i++) if (dDays.d[i].day < dDays.d[i - 1].day) sorted = false;
+    printf("    diary: %d kinds of moment, %d days, %d dated moments; %d of its own lines said; travel naps %s at the end\n", kindsSeen, (int)dDays.n, (int)dLog.n, own, travelNap ? "on" : "off");
+    CHECK(sorted || !timeOK, "the diary's days are in order"); }
 }
 
 // ---------- pictures to look at (not checks) ----------
@@ -2285,12 +2295,19 @@ static void t_v111_reach() {
     CHECK(tries >= 5 && tries <= 8, "half an hour of use away from home: a look about every five minutes (weather visits included)");
     CHECK(onMs < 30UL * 60000UL / 10, "and the radio is on under 10% of that time"); }
 
-  // Set down after being carried, nobody touching it: ten minutes after the last look, not twenty
+}
+
+// Set down after being carried, with nobody touching it
+static void t_v111_reach_setdown() {
+  relayOn();
+  sim::usbPower = true; simUsbHost = false; sim::batV = 3.95f;
+  bootLive(12); run(8000);
+  noNaps = true;
+  // A minute after a failed look: ten minutes after that look, not twenty
   awayUntilBackedOff();
-  ui = UI_WORLD;
   carry(60000);                                             // a minute of walking after that failed try
   sim::wifiInRange = true;                                  // ...into the house, onto the hook
-  posts = sim::relayPosts.size();
+  size_t posts = sim::relayPosts.size();
   unsigned long t0 = millis();
   bool back = false;
   while (millis() - t0 < 15UL * 60000UL && !back && !halted) { run(1000); back = relayPostsSince(posts) >= 1; }
@@ -2307,11 +2324,19 @@ static void t_v111_reach() {
   printf("      set down at home eleven minutes after a failed try: back %lu s later\n", (millis() - t0) / 1000);
   CHECK(back && millis() - t0 >= 55000UL && millis() - t0 < 80000UL, "set down at home, long since it looked: it looks a minute after coming to rest");
 
-  // Plugged in at home
+}
+
+// The charger going in; and at home none of this changes anything
+static void t_v111_reach_home() {
+  relayOn();
+  sim::usbPower = true; simUsbHost = false; sim::batV = 3.95f;
+  bootLive(12); run(8000);
+  noNaps = true;
+  CHECK(!charging && batPresent, "(on its battery)");
   awayUntilBackedOff();
   { unsigned long c0 = millis(); while (millis() - c0 < 6UL * 60000UL && !halted) { lastMotionAt = millis(); run(100); } }
   sim::wifiInRange = true;
-  posts = sim::relayPosts.size();
+  size_t posts = sim::relayPosts.size();
   sim::batV = 4.10f; run(12000);                            // the charger goes in
   CHECK(charging && relayPostsSince(posts) >= 1 && friendFails == 0, "plugged in at home: it looks at once");
 
@@ -2350,6 +2375,15 @@ static void t_v111_reach_send() {
     while (millis() - t0 < 60000UL && !halted) { run(100); if (WiFi.on && !was) tries++; was = WiFi.on; }
     CHECK(tries == 1 && outboxN == 2, "sent during a try that then fails: one more try straight away");
     CHECK(!WiFi.on && (long)(friendNextAt - millis()) > 10 * 60000L, "and after that the long waits again"); }
+  // Opening Friends while the weather's own look is under way: when that fails, the look Friends asked for still comes at once
+  ui = UI_WORLD; run(1000);
+  { for (int i = 0; i < 300 && WiFi.on; i++) run(100);
+    fetchNow = true; run(2000);
+    CHECK(WiFi.on && !netFriendsOnly, "(the weather is looking for WiFi)");
+    holdAt(120, 60, 1100); tap(162, 162); run(300);
+    int tries = 0; bool was = WiFi.on; unsigned long t0 = millis();
+    while (millis() - t0 < 50000UL && !halted) { uiUntil = millis() + 60000; run(100); if (WiFi.on && !was) tries++; was = WiFi.on; }
+    CHECK(ui == UI_FRIENDS && tries == 1, "Friends opened while the weather was looking: its own look follows at once, not ten minutes later"); }
   // Home: everything that waited goes out within seconds, whatever the wait had been
   sim::wifiInRange = true;
   size_t got = g_relay.received.size();
@@ -2357,6 +2391,38 @@ static void t_v111_reach_send() {
   holdAt(120, 60, 1100); tap(162, 162); run(300);
   sendKind(MK_FART); run(8000);
   CHECK(outboxN == 0 && g_relay.received.size() == got + 3 && friendFails == 0, "home again: sending looks at once and everything that waited goes out");
+}
+
+// Waking from a nap: by a touch (someone is there) and by being picked up
+static void t_v111_reach_nap() {
+  relayOn();
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(5000);
+  fullNeeds(); nextHideAt = millis() + 100 * 3600000UL;
+  noNaps = true;
+  awayUntilBackedOff();
+  noNaps = false;
+  for (int i = 0; i < 15 * 60 && !napping && !halted; i++) run(1000);
+  CHECK(napping, "(away from home, left alone: it naps)");
+  run(25UL * 60000UL);                                      // carried home asleep in a bag
+  CHECK(napping && !WiFi.on, "(asleep, it does not look for its WiFi)");
+  sim::wifiInRange = true;
+  size_t posts = sim::relayPosts.size();
+  tap(120, 60); run(8000);
+  CHECK(!napping && relayPostsSince(posts) >= 1 && friendFails == 0, "woken at home by a touch: it looks at once, and is back");
+  // Picked up (nobody touching it) soon after a failed look: ten minutes after that look
+  noNaps = true; awayUntilBackedOff(); noNaps = false;
+  { unsigned long triedAt = friendTriedAt;
+    for (int i = 0; i < 15 * 60 && !napping && !halted; i++) { run(1000); if (WiFi.on) triedAt = friendTriedAt; }
+    CHECK(napping, "(asleep again, away)");
+    triedAt = friendTriedAt;
+    unsigned long sinceTry = millis() - triedAt;
+    sim::accelX = sim::accelX > 0.1f ? -0.1f : 0.35f; run(600);
+    CHECK(!napping && said("Woke from a nap: moved"), "(picked up)");
+    long wait = msToNextTry(15UL * 60000UL);
+    printf("      woken by being picked up %lu s after its last look: the next look came %ld s later\n", sinceTry / 1000, wait / 1000);
+    CHECK(sinceTry >= 600000UL ? (wait >= 0 && wait < 3000) : (wait >= 0 && labs(wait - (long)(600000UL - sinceTry)) < 3000),
+          "woken by being picked up: it looks ten minutes after its last look (at once if that is past)"); }
 }
 
 // A day in a pocket: the extra looks stay within bounds
@@ -2535,6 +2601,9 @@ static void t_v111_diary_sameday() {                        // a restart the sam
   key('g'); run(500); gameScore = 15; key('g'); run(500);
   CHECK(noteCount(EV_BEST) == 1 && noteOf(EV_BEST)->b == 15, "a better score after the restart is still that day's one best");
   run(25000);
+  setWeather(weather == W_FOG ? W_WIND : W_FOG);            // its first fog: a dated moment that nothing else saves
+  CHECK(dLogDirty && dCoreDirty, "(a new dated moment)");
+  run(25000);
   CHECK(!dCoreDirty && !dLogDirty, "a dated moment is saved within half a minute, without waiting for the quarter-hour save");
   sim::serialOut.clear(); key('D'); run(100);
   CHECK(said("Diary: ") && said("first met") && said("first boop") && said("best score 15") && said("level 2"), "key D prints the diary");
@@ -2640,7 +2709,7 @@ static void t_v111_diary_limits() {
   bootLive(12); run(3000);
   noNaps = true;
   uint16_t day0 = diaryDayOf(simNow());
-  for (int d = 0; d < 80; d++) { happened(EV_BOOP); happened(EV_SNACK); sim::epochAtBoot += 86400; }
+  for (int d = 0; d < 80; d++) { happened(EV_BOOP); happened(EV_SNACK); run(50); sim::epochAtBoot += 86400; }
   sim::epochAtBoot -= 86400;
   CHECK(dDays.n == DIARY_DAYS && DIARY_DAYS == 60, "eighty days on: sixty days are kept");
   bool firstWeek = true; for (int i = 0; i < DIARY_KEEP; i++) if (dDays.d[i].day != day0 + i || dDays.d[i].boops != 1) firstWeek = false;
@@ -2694,19 +2763,25 @@ static void t_v111_diary_days() {
   noNaps = true; nextHideAt = millis() + 10 * 3600000UL;
   uint32_t born0 = bornEpoch;
   setDate(12, 25);
-  happened(EV_BOOP);
+  happened(EV_BOOP); run(100);
   CHECK((dDays.d[dDays.n - 1].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1 && noteOf(EV_HOLIDAY)->a == HAT_SANTA && dCore.count[EV_HOLIDAY] == 1,
         "Christmas Day is marked on its line, with the first thing that happens on it");
-  happened(EV_BOOP); happened(EV_SNACK);
+  happened(EV_BOOP); happened(EV_SNACK); run(100);
   CHECK(noteCount(EV_HOLIDAY) == 1 && dCore.count[EV_HOLIDAY] == 1, "once");
-  setDate(12, 26); happened(EV_BOOP);
+  setDate(12, 26); happened(EV_BOOP); run(100);
   CHECK(!(dDays.d[dDays.n - 1].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1, "the day after is an ordinary day");
-  setDate(3, 9); bdayMonth = 3; bdayDay = 9; happened(EV_BOOP);
+  setDate(3, 9); bdayMonth = 3; bdayDay = 9; happened(EV_BOOP); run(100);
   CHECK((dDays.d[dDays.n - 1].flags & DF_SPECIAL) && noteCount(EV_BIRTHDAY) == 1 && dCore.first[EV_BIRTHDAY], "its owner's birthday");
   { time_t b = (time_t)born0 + utcOffset; struct tm tb; gmtime_r(&b, &tb);
-    setDate(tb.tm_mon + 1, tb.tm_mday); happened(EV_BOOP);
+    setDate(tb.tm_mon + 1, tb.tm_mday); happened(EV_BOOP); run(100);
     CHECK(daysTogether() > 360 && noteCount(EV_GOTCHA) == 1 && (dDays.d[dDays.n - 1].flags & DF_SPECIAL), "a year to the day since they met"); }
   CHECK(noteCount(EV_HOLIDAY) == 1 && dCore.count[EV_BOOP] == 5 && dDays.n == 5, "(days on which nothing happened are not in it)");
+  // The clock is known but it is still in demo mode: it does not ask what day it is until it is live
+  { setDate(10, 31); demoMode = true; userDemo = true;
+    happened(EV_BOOP); run(300);
+    CHECK(timeOK && !(dDays.d[dDays.n - 1].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1, "in demo mode it does not know it is Halloween");
+    demoMode = false; userDemo = false; run(300);
+    CHECK((dDays.d[dDays.n - 1].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 2 && noteOf(EV_HOLIDAY)->a == HAT_WITCH, "out of demo mode, the day is marked after all"); }
   // Bedtime and morning
   setHour(21.95f);
   for (int i = 0; i < 300 && !dCore.count[EV_BED] && !halted; i++) run(1000);
@@ -2732,6 +2807,7 @@ static void t_v111_diary_days() {
   CHECK(dCore.count[EV_MSG_IN] == 1 && noteCount(EV_FRIEND) == 1 && noteOf(EV_FRIEND)->a == 0xBB && noteOf(EV_FRIEND)->b == 0xBBBB && dDays.d[dDays.n - 1].msgs == 1,
         "the first message from a friend is a dated moment");
   run(8000);
+  setWeather(W_FOG); setWeather(W_CLEAR);                   // (something else dated in between)
   g_relay.waiting.push_back("w BBBBBB 0 10"); g_relay.waiting.push_back("w CCCCCC 1 10");
   for (int i = 0; i < 6 * 60 * 10 && dCore.count[EV_MSG_IN] < 3 && !halted; i++) { lastMotionAt = millis(); run(100); }
   CHECK(dCore.count[EV_MSG_IN] == 3 && noteCount(EV_FRIEND) == 2 && dDays.d[dDays.n - 1].msgs == 3, "a second from the same friend is not; a first from another is");
@@ -2746,20 +2822,28 @@ static void t_v111_diary_update() {
   sim::nvs["born"] = std::to_string(born); sim::nvs["seen"] = std::to_string(nowE - 600);
   sim::nvs["otaTry"] = FW_VERSION; sim::nvs["otaNote"] = "I keep a diary now"; sim::nvsSave();
   sim::pendingVerify = true; sim::otaManifest = manifest(FW_VERSION);
+  setDate(12, 25); nowE = sim::epochAtBoot;
+  born = (uint32_t)(nowE - 30 * 86400);
+  sim::nvs["born"] = std::to_string(born); sim::nvs["seen"] = std::to_string(nowE - 600); sim::nvsSave();
   setHour(12); boot(); run(4000);
   noNaps = true;
-  CHECK(newTricks && diaryOn, "(a unit set up a month ago restarts on this version, after its update)");
+  CHECK(newTricks && diaryOn, "(a unit set up a month ago restarts on this version, after its update, on Christmas Day)");
+  if (dDays.n != 2 || noteCount(EV_HOLIDAY) != 1) { printf("      days %d:", (int)dDays.n); for (int i = 0; i < dDays.n; i++) printf(" %d(%02x)", (int)dDays.d[i].day, (int)dDays.d[i].flags); printf("; holiday notes %d, today %d, hat %d\n", noteCount(EV_HOLIDAY), (int)diaryDayOf(simNow()), holidayHat(nullptr)); }
+  CHECK(dDays.n == 2 && !(dDays.d[0].flags & DF_SPECIAL) && (dDays.d[1].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1 && diaryDayOf(noteOf(EV_HOLIDAY)->when) == dDays.d[1].day,
+        "today is marked as Christmas; the day they met, a month ago, is not");
   CHECK(dCore.first[EV_MET] == born && !guessed(EV_MET) && dDays.n >= 1 && dDays.d[0].day == diaryDayOf(born), "the day they met comes from its day count");
   const DiaryNote* u = noteOf(EV_UPDATE);
   int va = 0, vb = 0, vc = 0; sscanf(FW_VERSION, "%d.%d.%d", &va, &vb, &vc);
-  CHECK(u && dCore.count[EV_UPDATE] == 1 && u->a == va && (u->b >> 8) == vb && (u->b & 0xFF) == vc && !anyGuess(), "the update itself is the diary's first dated moment after that, with its version");
+  CHECK(u && dCore.count[EV_UPDATE] == 1 && u->a == va && (u->b >> 8) == vb && (u->b & 0xFF) == vc && !anyGuess(), "the update itself is a dated moment, with its version");
+  CHECK(dLog.n >= 2 && (dLog.e[0].kind & 0x7F) == EV_MET && (dLog.e[1].kind & 0x7F) == EV_UPDATE, "after the day they met, which comes first");
   CHECK(labs((long)u->when - (long)simNow()) < 30, "dated when it happened (it started before the clock was set)");
   sim::serialOut.clear(); key('D'); run(100);
   CHECK(said(std::string("update to v" FW_VERSION).c_str()), "key D shows it");
   saveCare();
-  // The same unit later gets a version whose diary this one cannot read, and then falls back to this one
-  sim::nvs["dcore"] = "02" + sim::nvs["dcore"].substr(2);                         // the same length, a newer layout
-  sim::nvs["dlog"] = "02" + std::string(2 * 900 - 2, '5');                        // longer than anything this version writes
+  // The same unit later gets a version whose diary this one cannot read, and then falls back to this one.
+  // First: one block that is longer than anything this version writes (the others as they are)
+  sim::nvs["t_dlog"] = sim::nvs["dlog"];
+  sim::nvs["dlog"] = "02" + std::string(2 * 900 - 2, '5');
   sim::nvsSave();
 }
 static void t_v111_diary_newer() {
@@ -2778,6 +2862,33 @@ static void t_v111_diary_newer() {
   CHECK(recentN >= 2, "(what just happened is still told to its voice)");
   sim::serialOut.clear(); key('D'); run(100);
   CHECK(said("written by a newer version, left alone"), "key D says so");
+  // Next: a block of the same length, with a newer version number (the others as this version wrote them)
+  sim::nvs["dlog"] = sim::nvs["t_dlog"];
+  sim::nvs["dcore"] = "02" + sim::nvs["dcore"].substr(2);
+  sim::nvsSave();
+}
+static void t_v111_diary_newer2() {
+  onBattery();
+  sim::nvsLoad();
+  const std::string core = sim::nvs["dcore"], logB = sim::nvs["dlog"], daysB = sim::nvs["ddays"];
+  boot(); run(3000);
+  noNaps = true;
+  CHECK(!diaryOn && core.substr(0, 2) == "02" && logB.substr(0, 2) == "01", "one block with a newer version number, of the usual length: hands off all of it");
+  for (int i = 0; i < 3; i++) boopIt();
+  addXp(60);
+  saveCare(); run(30000); saveCare();
+  CHECK(sim::nvs["dcore"] == core && sim::nvs["dlog"] == logB && sim::nvs["ddays"] == daysB, "nothing is written over any of it");
+  // And back on a version that can read it (here: the block put back as it was), the diary carries on where it stopped
+  sim::nvs["dcore"] = "01" + core.substr(2); sim::nvsSave();
+}
+static void t_v111_diary_newer3() {
+  onBattery();
+  boot(); run(3000);
+  noNaps = true;
+  int boops = dCore.count[EV_BOOP];
+  CHECK(diaryOn && dCore.first[EV_MET] && dCore.count[EV_UPDATE] == 1, "readable again: the diary is all there");
+  boopIt();
+  CHECK(dCore.count[EV_BOOP] == boops + 1, "and carries on");
 }
 
 // The gift-wrap reset
@@ -2820,7 +2931,8 @@ static void t_v111_diary_wrap2() {                          // on the shelf, not
   CHECK(!nubShown(), "and no nub");
   CHECK(!sim::nvs.count("hdone") && !sim::nvs.count("mholds") && !sim::nvs.count("hseen"), "and what is done to it now does not count as its owner having learned anything");
 }
-static void t_v111_diary_wrap3() {                          // set up by its new owner
+static void t_v111_diary_wrap3() {                          // set up by its new owner, on Christmas morning
+  setDate(12, 25); setHour(8);
   sim::portalUser = true; sim::portalOwner = "Jo"; sim::portalPet = 2;
   boot(); run(3000);
   uint32_t now = simNow();
@@ -2829,6 +2941,19 @@ static void t_v111_diary_wrap3() {                          // set up by its new
   if (travelNap || sim::nvs.count("hdone") || sim::nvs.count("tnap") || sim::nvs.count("dsaid")) printf("      travel %d, hdone %d ('%s'), tnap %d, dsaid %d\n", (int)travelNap, (int)sim::nvs.count("hdone"), sim::nvs["hdone"].c_str(), (int)sim::nvs.count("tnap"), (int)sim::nvs.count("dsaid"));
   CHECK(!travelNap && !sim::nvs.count("hdone") && !sim::nvs.count("tnap") && !sim::nvs.count("dsaid"), "(and the rest starts from the beginning)");
   CHECK(daysTogether() == 1, "day 1");
+  CHECK(dDays.n == 1 && (dDays.d[0].flags & DF_SPECIAL) && noteCount(EV_HOLIDAY) == 1 && noteOf(EV_HOLIDAY)->a == HAT_SANTA && dCore.count[EV_HOLIDAY] == 1 && !anyGuess(),
+        "set up on Christmas morning: the day they met is marked as Christmas (though its line was made before the clock was known)");
+  saveCare(); gapNext = 3600;
+}
+static void t_v111_diary_wrap4() {                          // switched on again an hour later, out of reach of its WiFi at first
+  sim::wifiInRange = false;
+  boot(); run(3000);
+  for (int i = 0; i < 2; i++) { parkPet(120); tap(pet.x, petMidY()); run(1300); }
+  CHECK(!timeOK && dDays.n == 2 && (dDays.d[1].flags & DF_GUESS) && dDays.d[1].boops == 2, "(switched on again that day with the clock unknown: a guessed line)");
+  sim::wifiInRange = true; fetchNow = true; run(30000);     // (a look for WiFi that began out of reach has to give up first)
+  if (dDays.n != 1 || noteCount(EV_HOLIDAY) != 1 || anyGuess()) { printf("      clock %d, days %d:", (int)timeOK, (int)dDays.n); for (int i = 0; i < dDays.n; i++) printf(" %d(%02x, boops %d)", (int)dDays.d[i].day, (int)dDays.d[i].flags, (int)dDays.d[i].boops); printf("; holiday notes %d, count %d, guesses %08x %08x, today %d\n", noteCount(EV_HOLIDAY), (int)dCore.count[EV_HOLIDAY], (unsigned)dCore.guessed[0], (unsigned)dCore.guessed[1], (int)diaryDayOf(simNow())); }
+  CHECK(timeOK && dDays.n == 1 && noteCount(EV_HOLIDAY) == 1 && dCore.count[EV_HOLIDAY] == 1 && dDays.d[0].boops == 2 && (dDays.d[0].flags & DF_SPECIAL) && !anyGuess(),
+        "the clock is set, the guessed line joins the day's own, and Christmas is still marked once");
 }
 
 // ---------- lines of its own ----------
@@ -2927,6 +3052,15 @@ static void t_v111_own_fit() {
     if (!every) printf("      %s: any %d, time %d, weather %d, species %d, personality %d, mood %d, day %d\n", s.name, cat[OW_ANY], cat[OW_TIME], cat[OW_WX], cat[OW_PET], cat[OW_PEP], cat[OW_MOOD], cat[OW_DAY]);
     CHECK(wrong == 0 && silent == 0 && every, s.name);
     if (s.d1 != 200 || s.d2 != 200) CHECK(cat[OW_DAY] > cat[OW_ANY], "(what is special about the day comes up more than a line for any day)");
+    { int wrongDay = 0, gotDay = 0;                          // a line for the day (the kind that takes turns with the relay's)
+      bool should = s.d1 != 200 || s.d2 != 200 || s.season == OD_DECEMBER || s.season == OD_AFTER_XMAS;
+      for (int n = 0; n < 200; n++) {
+        ownFresh(); lastTouchAt = millis(); char line[46];
+        if (!ownLine(OWN_THE_DAY, line, sizeof(line))) continue;
+        const OwnLine& L = OWN[ownIndex(line)]; gotDay++;
+        if (L.when != OW_DAY || !(L.arg == s.d1 || L.arg == s.d2 || (L.arg == s.season && (s.season == OD_DECEMBER || s.season == OD_AFTER_XMAS)))) wrongDay++;
+      }
+      CHECK(wrongDay == 0 && gotDay == (should ? 200 : 0), should ? "(asked for a line for the day, it has one for this day)" : "(an ordinary day has no line for the day)"); }
   }
   // Boops get boop lines, and nothing else does
   { int wrong = 0; for (int n = 0; n < 500; n++) { ownFresh(); lastTouchAt = millis(); char line[46]; if (!ownLine(OWN_TAP, line, sizeof(line)) || OWN[ownIndex(line)].when != OW_TAP) wrong++; }
@@ -2944,12 +3078,28 @@ static void t_v111_own_fit() {
       if (!recent[0].told) wrong++;
     }
     CHECK(wrong == 0 && none == 0, "a remark is about the thing that just happened, whatever it was");
+    wrong = 0;
+    for (int n = 0; n < 60; n++) {
+      ownFresh(); recentN = 0; lastTouchAt = millis();
+      recentAdd(EV_SNACK, 0, nullptr, millis() - 30000UL); recentAdd(EV_BOOP, 0, nullptr, millis() - 20000UL); recentAdd(EV_GAME, 3, nullptr, millis() - 10000UL);
+      if (n % 2) recentAdd(EV_WX, W_RAIN, nullptr, millis());              // (something newer that it has no remark for does not get in the way)
+      char line[46];
+      if (!ownLine(OWN_REMARK, line, sizeof(line)) || OWN[ownIndex(line)].arg != EV_GAME) wrong++;
+    }
+    CHECK(wrong == 0, "of two things that happened, the remark is about the newer");
     ownFresh(); recentN = 0; char line[46];
     CHECK(!ownLine(OWN_REMARK, line, sizeof(line)), "nothing has happened: no remark");
     recentAdd(EV_SNACK, 0, nullptr, millis() - 5 * 60000UL);
     CHECK(!ownLine(OWN_REMARK, line, sizeof(line)), "it happened five minutes ago: too late to remark on");
     recentN = 0; recentAdd(EV_BOOP, 0, nullptr, millis()); recentAdd(EV_GRUMPY, 0, nullptr, millis());
-    CHECK(!ownLine(OWN_REMARK, line, sizeof(line)), "it has no remark for being poked (nothing that could read as a complaint)"); }
+    CHECK(!ownLine(OWN_REMARK, line, sizeof(line)), "it has no remark for being poked (nothing that could read as a complaint)");
+    int fresh = 0, stale = 0;
+    for (int n = 0; n < 300; n++) {
+      ownFresh(); recentN = 0; lastTouchAt = millis();
+      recentAdd(EV_SNACK, 0, nullptr, millis() - (n % 2 ? 5 * 60000UL : 30000UL));
+      if (ownLine(OWN_IDLE, line, sizeof(line)) && OWN[ownIndex(line)].when == OW_AFTER) { if (n % 2) stale++; else fresh++; }
+    }
+    CHECK(fresh > 50 && stale == 0, "said on its own, a line about a snack is only for a snack in the last few minutes"); }
   // With the clock unknown it knows of no special days
   timeOK = false; ownFresh(); recentN = 0;
   { int days = 0; for (int n = 0; n < 600; n++) { ownFresh(); lastTouchAt = millis(); char line[46]; if (ownLine(OWN_IDLE, line, sizeof(line)) && OWN[ownIndex(line)].when == OW_DAY) days++; }
@@ -3115,12 +3265,20 @@ static void t_v111_own_talk2() {                            // what it has said 
 static void t_v111_own_relay() {
   onBattery();
   relayOn(); g_relay.talk = true;
+  setDate(6, 10);                                           // an ordinary day in June
   bootLive(12); run(2000);
   noNaps = true; nextHideAt = millis() + 10 * 3600000UL; theirOwn();
+  bornEpoch = simNow() - 40 * 86400;                        // (and not its first day)
   parkPet(120);
   CHECK(talkIdleN == 4 && talkTapN == 4, "(the relay has given it lines)");
-  lastTouchAt = millis(); nextSayAt = millis(); run(600);
-  CHECK(bubbleUp() && strcmp(sayText, "Idle line 1.0") == 0, "with the relay's lines in hand it says those");
+  { int relayLines = 0, ownLines = 0;
+    for (int k = 0; k < 12 && !halted; k++) {
+      sayUntil = 0; saySticky = false; lastTouchAt = millis(); nextSayAt = millis(); run(600);
+      if (bubbleUp()) { if (strstr(sayText, "Idle line") == sayText) relayLines++; else if (ownIndex(sayText) >= 0) ownLines++; }
+      unsay(); friendNextAt = millis(); run(4000);          // (the relay tops it up)
+    }
+    if (relayLines != 12 || ownLines) printf("      relay %d, own %d, last '%s', idle queue %d\n", relayLines, ownLines, sayText, talkIdleN);
+    CHECK(relayLines == 12 && ownLines == 0, "on an ordinary day, with the relay's lines in hand, it says those and none of its own"); }
   unsay();
   nextSayAt = millis() + 3600000UL;
   key('f');
@@ -3139,6 +3297,40 @@ static void t_v111_own_relay() {
   CHECK(talkIdleN == 4, "(lines from the relay again)");
   sayUntil = 0; saySticky = false; lastTouchAt = millis(); nextSayAt = millis(); run(600);
   CHECK(bubbleUp() && strstr(sayText, "Idle line") == sayText, "and when the relay has lines again it says those");
+  unsay();
+  // Christmas Day: the relay's voice is kept off the subject, so its own lines for the day take turns with the relay's
+  setDate(12, 25); setHour(9); run(2000);
+  { int relayLines = 0, dayLines = 0, other = 0; std::set<std::string> seen;
+    for (int k = 0; k < 30 && !halted; k++) {
+      sayUntil = 0; saySticky = false; lastTouchAt = millis(); nextSayAt = millis(); run(600);
+      if (bubbleUp()) {
+        int x = ownIndex(sayText);
+        if (strstr(sayText, "Idle line") == sayText) relayLines++;
+        else if (x >= 0 && OWN[x].when == OW_DAY && OWN[x].arg == OD_XMAS && seen.insert(sayText).second) dayLines++;
+        else other++;
+      }
+      unsay(); friendNextAt = millis(); run(4000);
+    }
+    printf("      Christmas Day with the relay's voice on: %d of the relay's lines, %d of its own for the day\n", relayLines, dayLines);
+    CHECK(dayLines == 3 && other == 0 && relayLines == 27, "on Christmas Day its three Christmas lines are said too, once each, between the relay's"); }
+  // Its first day is such a day too
+  setDate(6, 20); setHour(10); run(2000); bornEpoch = simNow() - 3600;
+  { int firstDay = 0;
+    for (int k = 0; k < 20 && !halted; k++) {
+      sayUntil = 0; saySticky = false; lastTouchAt = millis(); nextSayAt = millis(); run(600);
+      if (bubbleUp()) { int x = ownIndex(sayText); if (x >= 0 && OWN[x].when == OW_DAY && OWN[x].arg == OD_FIRST) firstDay++; }
+      unsay(); friendNextAt = millis(); run(4000);
+    }
+    CHECK(firstDay == 3, "on its first day its three hello lines are said, between the relay's"); }
+  // ...but not by a unit with nobody near (not touched for ten minutes), and not with talking off
+  setDate(12, 24); setHour(9); run(2000);
+  { int dayLines = 0;
+    for (int k = 0; k < 10 && !halted; k++) {
+      sayUntil = 0; saySticky = false; lastTouchAt = millis() - 11 * 60000UL; lastMotionAt = millis(); nextSayAt = millis(); run(600);
+      if (bubbleUp() && ownIndex(sayText) >= 0) dayLines++;
+      unsay(); friendNextAt = millis(); run(4000);
+    }
+    CHECK(dayLines == 0, "carried about untouched, it keeps its lines for the day until someone is there"); }
 }
 
 // "Let it talk" unticked: silent
@@ -3524,6 +3716,9 @@ static std::vector<Test> tests = {
   { "pictures v0.7", { t_pictures_v07 } },
   // v0.11.1 (added at the end, so that the checks above keep the dice they have always had)
   { "v0.11.1: back in reach of its WiFi", { t_v111_reach } },
+  { "v0.11.1: back in reach, set down", { t_v111_reach_setdown } },
+  { "v0.11.1: back in reach, the charger, and at home", { t_v111_reach_home } },
+  { "v0.11.1: back in reach, after a nap", { t_v111_reach_nap } },
   { "v0.11.1: back in reach, sending", { t_v111_reach_send } },
   { "v0.11.1: back in reach, a day in a pocket", { t_v111_reach_budget } },
   { "v0.11.1: what just happened, for its voice", { t_v111_events } },
@@ -3531,8 +3726,8 @@ static std::vector<Test> tests = {
   { "v0.11.1: diary with the clock unknown", { t_v111_diary_noclock, t_v111_diary_noclock2, t_v111_diary_noclock3 } },
   { "v0.11.1: diary limits", { t_v111_diary_limits, t_v111_diary_limits2 } },
   { "v0.11.1: diary, special days and firsts", { t_v111_diary_days } },
-  { "v0.11.1: diary through updates", { t_v111_diary_update, t_v111_diary_newer } },
-  { "v0.11.1: diary and the gift-wrap reset", { t_v111_diary_wrap, t_v111_diary_wrap2, t_v111_diary_wrap3 } },
+  { "v0.11.1: diary through updates", { t_v111_diary_update, t_v111_diary_newer, t_v111_diary_newer2, t_v111_diary_newer3 } },
+  { "v0.11.1: diary and the gift-wrap reset", { t_v111_diary_wrap, t_v111_diary_wrap2, t_v111_diary_wrap3, t_v111_diary_wrap4 } },
   { "v0.11.1: its own lines, the lines themselves", { t_v111_own_table } },
   { "v0.11.1: its own lines fit the moment", { t_v111_own_fit } },
   { "v0.11.1: its own lines, no repeats", { t_v111_own_days } },

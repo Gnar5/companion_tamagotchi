@@ -309,7 +309,8 @@ struct Recent    { uint8_t kind; bool told; int a; unsigned long at; char who[18
 static_assert(sizeof(DiaryCore) == 336 && sizeof(DiaryDay) == 8 && sizeof(DiaryNote) == 8, "the diary's saved layout must not change by accident");
 // Its own lines: when each one fits
 enum { OW_ANY, OW_TAP, OW_TIME, OW_WX, OW_PET, OW_PEP, OW_AFTER, OW_MOOD, OW_DAY };
-enum { OWN_IDLE, OWN_TAP, OWN_REMARK };    // what a line is wanted for: said on its own, said back to a boop, or about what just happened
+enum { OWN_IDLE, OWN_TAP, OWN_REMARK, OWN_THE_DAY };   // what a line is wanted for: said on its own, said back to a boop, about what
+                                                       // just happened, or about today (a special day, or the weeks around Christmas)
 enum { OD_NONE, OD_FIRST, OD_DECEMBER, OD_XMAS_EVE, OD_XMAS, OD_AFTER_XMAS, OD_NEWYEAR, OD_HALLOWEEN, OD_BIRTHDAY, OD_GOTCHA,
        OD_WINTER, OD_SPRING, OD_SUMMER, OD_FALL, OD_HEARTS, OD_THANKS, OD_JULY4 };
 struct OwnLine { uint8_t when, arg; const char* text; };
@@ -654,7 +655,7 @@ void msgLoad();
 int unreadCount(const char* who);
 // (v0.11.1) the diary, "what just happened", its own lines, and hints: defined with its voice, further down
 void happened(uint8_t kind, int a = 0, const char* who = nullptr);
-bool ownLine(uint8_t mode, char* out, size_t outN);   // mode: OWN_IDLE, OWN_TAP or OWN_REMARK
+bool ownLine(uint8_t mode, char* out, size_t outN);   // mode: OWN_IDLE, OWN_TAP, OWN_REMARK or OWN_THE_DAY
 uint32_t ownRand(uint32_t n);
 void diarySave(bool force);
 void diaryClockSet();
@@ -3329,7 +3330,10 @@ void diaryDaysTidy() {
   dDays.n = (uint8_t)w;
 }
 void diaryNote(uint8_t kind, uint8_t a, uint16_t b, uint32_t t, bool guess);
-// A day's line has just been made, today, with the clock known: is it a special day?
+// Is today a special day? Asked (from diaryTick, once it knows the real date and is not in demo mode) after
+// today's line is made and after the clock is set: a line made before then could not know. Each special day is
+// marked once, however often this is asked.
+bool dSpecialAsk = false;
 void diarySpecialDay(DiaryDay* d, uint32_t t) {
   if (!timeOK || diaryDayOf(t) != diaryDayOf((uint32_t)time(nullptr))) return;      // (a line for a day gone by: no telling)
   bool theDay = false;
@@ -3339,9 +3343,12 @@ void diarySpecialDay(DiaryDay* d, uint32_t t) {
   if (birthdayToday()) { kinds[n] = EV_BIRTHDAY; args[n++] = 0; }
   if (gotchaToday(nullptr)) { kinds[n] = EV_GOTCHA; args[n++] = 0; }
   for (int i = 0; i < n; i++) {
+    d->flags |= DF_SPECIAL;
+    bool noted = false;
+    for (int j = dLog.n - 1; j >= 0 && !noted; j--) noted = dLog.e[j].kind == kinds[i] && diaryDayOf(dLog.e[j].when) == diaryDayOf(t);
+    if (noted) continue;
     if (!dCore.first[kinds[i]]) { dCore.first[kinds[i]] = t; diaryMark(kinds[i], false); }
     if (dCore.count[kinds[i]] < 65535) dCore.count[kinds[i]]++;
-    d->flags |= DF_SPECIAL;
     diaryNote(kinds[i], args[i], 0, t, false);
     dCoreDirty = true;
   }
@@ -3359,7 +3366,7 @@ DiaryDay* diaryToday(uint32_t t, bool guess) {
   memset(d, 0, sizeof(*d));
   d->day = day;
   if (guess) { d->flags |= DF_GUESS; dRunDays++; }
-  else diarySpecialDay(d, t);
+  else dSpecialAsk = true;
   dDaysDirty = true;
   return d;
 }
@@ -3412,6 +3419,7 @@ void diaryClockSet() {
   }
   diaryDaysTidy();
   dRunFirst = 0; dRunNotes = 0; dRunDays = 0;
+  dSpecialAsk = true;                                    // (today's line was made before it could know what day it was)
   dCoreDirty = dDaysDirty = dLogDirty = true;
   diarySoonAt = millis() + 2000UL;
 }
@@ -3444,7 +3452,7 @@ void diaryLoad() {
 // Forget it all (the gift-wrap reset has just emptied the settings store): nothing may be written back
 void diaryWipe() {
   memset(&dCore, 0, sizeof(dCore)); memset(&dDays, 0, sizeof(dDays)); memset(&dLog, 0, sizeof(dLog));
-  dCoreDirty = dDaysDirty = dLogDirty = ownSaidDirty = false;
+  dCoreDirty = dDaysDirty = dLogDirty = ownSaidDirty = dSpecialAsk = false;
   diaryOn = false; diarySoonAt = 0; recentN = 0;
 }
 void diarySave(bool force) {
@@ -3466,6 +3474,12 @@ void diarySave(bool force) {
 }
 void diaryTick(unsigned long now) {
   if (diaryOn && everSetUp && !dCore.first[EV_MET]) diaryMet();
+  if (dSpecialAsk && diaryOn && everSetUp && timeOK && !demoMode) {
+    dSpecialAsk = false;
+    uint32_t t = (uint32_t)time(nullptr);
+    for (int i = dDays.n - 1; i >= 0; i--)
+      if (dDays.d[i].day == diaryDayOf(t) && !(dDays.d[i].flags & DF_GUESS)) { diarySpecialDay(&dDays.d[i], t); break; }
+  }
   if (diarySoonAt && (long)(now - diarySoonAt) >= 0 && !gameOn) diarySave(false);   // (not in the middle of the hop game: a save can hold a frame up)
 }
 // When, as "2026-12-25 08:14" local time ("~" in front of a guess)
@@ -3647,6 +3661,9 @@ void happened(uint8_t kind, int a, const char* who) {
 // said again for a week, and there is a small daily allowance, so that a week away from WiFi does not wear the
 // lines out. When nothing fresh fits, it says nothing. It only speaks to someone who has touched it in the last
 // ten minutes: lines said on a keyring to nobody would be lines wasted. The Christmas lines make no claims about anyone.
+// One kind is said even when the relay has lines waiting: the lines for a special day (its first day, Christmas
+// Eve and Day, New Year, a birthday...) and for the weeks around Christmas. The relay's voice is kept off some of
+// those subjects on purpose, so on such a day every other line it says on its own is one of these, while they last.
 #define OWN_REST_DAYS   7
 #define OWN_IDLE_A_DAY  12
 #define OWN_TAP_A_DAY   10
@@ -3790,6 +3807,7 @@ bool ownLine(uint8_t mode, char* out, size_t outN) {
     const OwnLine& L = OWN[i];
     if ((L.when == OW_TAP) != tap) continue;
     if (mode == OWN_REMARK && L.when != OW_AFTER) continue;
+    if (mode == OWN_THE_DAY && L.when != OW_DAY) continue;
     if (ownSaid[i] && (uint8_t)((today + 250 - ownSaid[i]) % 250) < OWN_REST_DAYS) continue;      // said within the week
     int tier = 0, fromRecent = -1;
     switch (L.when) {
@@ -3800,7 +3818,10 @@ bool ownLine(uint8_t mode, char* out, size_t outN) {
       case OW_MOOD:  if (L.arg == 0 ? mood > M_GLUM : mood != M_HAPPY) continue; tier = 1; break;
       case OW_DAY:
         if (L.arg == days[0] || L.arg == days[1] || L.arg == days[2]) tier = 2;
-        else if (L.arg == season && season != OD_NONE) tier = 1;
+        else if (L.arg == season && season != OD_NONE) {
+          if (mode == OWN_THE_DAY && season != OD_DECEMBER && season != OD_AFTER_XMAS) continue;    // (an ordinary season is not a day worth breaking in for)
+          tier = 1;
+        }
         else continue;
         break;
       case OW_AFTER:
@@ -3993,7 +4014,8 @@ void talkTick(unsigned long now) {
   if (!free || !around) return;
   if (talkIdleN && now > nextSayAt) {
     char line[46];
-    if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 0);
+    if (ownRand(2) == 0 && ownLine(OWN_THE_DAY, line, sizeof(line))) say(line, 0);   // a special day: as often as not, one of its own for the day
+    else if (popLine(talkIdle, talkIdleN, line, sizeof(line))) say(line, 0);
     nextSayAt = now + random(15, 41) * 60000UL;
     return;
   }
