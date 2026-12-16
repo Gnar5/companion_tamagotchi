@@ -177,7 +177,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.1"
+#define FW_VERSION      "0.11.2"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -506,6 +506,7 @@ int otaFrames = 0;
 // ---------- State: microphone and speaker ----------
 float micLevel = 0;
 unsigned long loudSince = 0, lastLoud = 0, danceUntil = 0;
+unsigned long heardUntil = 0;       // music heard or playing (a song, a hum): no nap until it ends. Its habit's wiggle is not music
 I2SClass mic, spk;
 bool micOK = false, spkOK = false;
 int32_t micBuf[256];
@@ -3931,7 +3932,7 @@ bool humNow(unsigned long now) {
   Serial.printf("Hums: %s%s\n", title, soundOn ? "" : " (sound is off, so silently)");
   humTune[0] = 0;
   if (ms) {
-    danceUntil = now + ms;
+    danceUntil = heardUntil = now + ms;
     char line[48]; snprintf(line, sizeof(line), "Hmm hm... %s", title);
     say(line, ms + 1500);
   }
@@ -4110,7 +4111,7 @@ void waveArrive(unsigned long now) {
       unsigned long ms = waveNow.tune[0] ? playTune(waveNow.tune, title, sizeof(title)) : 0;
       if (!ms) { sfxSong(); ms = 6000; }
       else snprintf(msg, sizeof(msg), "%s: \"%s\"", who, title);
-      danceUntil = now + (ms > 3000 ? ms : 3000);
+      danceUntil = heardUntil = now + (ms > 3000 ? ms : 3000);
       break;
     }
     default:
@@ -5054,12 +5055,13 @@ void updatePower(unsigned long now) {
 // waking every NAP_POLL_MS to feel for movement. Light sleep keeps everything in memory, so waking is instant
 // and the world carries on where it was. The clock keeps running; the needs drain for the time napped.
 
-// How long since anyone was around: touched, moved, or music it was dancing to
+// How long since anyone was around: touched, moved, or music heard or playing. Its habit's wiggle does not count:
+// a unit whose habit is a wiggle every minute or so never napped by day until v0.11.2.
 unsigned long quietFor(unsigned long now) {
   unsigned long last = lastTouchAt;
   if (!travelNap && lastMotionAt > last) last = lastMotionAt;         // (with travel naps on, being carried is not company)
   if (napEnded && napEndAt > last) last = napEndAt;
-  if (danceUntil > last) last = danceUntil;
+  if (heardUntil > last) last = heardUntil;
   return (long)(now - last) > 0 ? now - last : 0;
 }
 
@@ -5224,7 +5226,7 @@ void updateMic(unsigned long now) {
   } else if (now - lastLoud > 500) {
     loudSince = 0;
   }
-  if (loudSince && now - loudSince > 1500) danceUntil = now + 2500;   // steady for 1.5 s, keep going 2.5 s after
+  if (loudSince && now - loudSince > 1500) danceUntil = heardUntil = now + 2500;   // steady for 1.5 s, keep going 2.5 s after
 #endif
 }
 

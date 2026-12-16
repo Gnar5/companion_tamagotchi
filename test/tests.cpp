@@ -3651,6 +3651,57 @@ static void t_v111_travel2() {                              // kept through a re
   CHECK(napping && !napTravel, "and it naps when left alone, as ever");
 }
 
+// ---------- v0.11.2: a unit whose habit is a wiggle naps like the rest ----------
+// Found in D0C258's battery log (Dec 14): it never napped by day and ran flat in under 9 hours. Its habit
+// ("wiggles now and then") set the dance timer every 40 to 90 seconds, and the nap rule counted dancing as company.
+static void t_v112_wiggle() {
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(3000);
+  nextHideAt = millis() + 100 * 3600000UL;
+  quirk = 3; fullNeeds();
+  tap(120, 60); run(500);
+  int wiggles = 0; bool wasDancing = false;
+  for (int i = 0; i < 9 * 60 * 4 && !napping; i++) {           // nine minutes, looked at every quarter second
+    fullNeeds(); run(250);
+    bool d = millis() < danceUntil; if (d && !wasDancing) wiggles++; wasDancing = d;
+  }
+  CHECK(wiggles >= 4, "its habit: it wiggled every minute or so while left alone");
+  CHECK(!napping, "nine minutes after the last touch it is still up");
+  for (int i = 0; i < 2 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  CHECK(napping && logHas(",nap,"), "ten minutes after the last touch it naps, wiggles and all");
+  tap(120, 60);
+  CHECK(!napping, "(a touch wakes it)");
+  // A morning left alone on the desk: mostly asleep, as the other habits are
+  unsigned long slept0 = sim::sleptMs;
+  for (int i = 0; i < 120; i++) { fullNeeds(); run(60000); }
+  CHECK(sim::sleptMs - slept0 > 100UL * 60000UL, "two hours left alone: asleep for most of them");
+}
+static void v112Habit(int q) {
+  // This habit naps ten minutes after the last touch, and music still keeps it up
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(3000);
+  nextHideAt = millis() + 100 * 3600000UL;
+  quirk = q; fullNeeds();
+  tap(120, 60); run(500);
+  for (int i = 0; i < 11 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  char what[64]; snprintf(what, sizeof(what), "habit %d: naps ten minutes after the last touch", q);
+  CHECK(napping, what);
+  tap(120, 60); run(500);
+  sim::micLevel = 0.9f;
+  for (int i = 0; i < 15; i++) { fullNeeds(); run(60000); }
+  snprintf(what, sizeof(what), "habit %d: music playing nearby keeps it up", q);
+  CHECK(!napping, what);
+  sim::micLevel = 0;
+  for (int i = 0; i < 11 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  snprintf(what, sizeof(what), "habit %d: music stopped, it naps again", q);
+  CHECK(napping, what);
+}
+static void t_v112_habit0() { v112Habit(0); }
+static void t_v112_habit1() { v112Habit(1); }
+static void t_v112_habit2() { v112Habit(2); }
+static void t_v112_habit3() { v112Habit(3); }
+static void t_v112_habit4() { v112Habit(4); }
+
 // ---------- pictures:  ./run.sh "pictures: v0.11.1" ----------
 static void t_pictures_v111() {
   bootLive(12); run(2500);
@@ -3783,6 +3834,8 @@ static std::vector<Test> tests = {
   { "v0.11.1: the menu nub", { t_v111_nub, t_v111_nub2 } },
   { "v0.11.1: travel naps", { t_v111_travel, t_v111_travel2 } },
   { "pictures: v0.11.1", { t_pictures_v111 } },
+  { "v0.11.2: a unit that wiggles naps", { t_v112_wiggle } },
+  { "v0.11.2: every habit naps, music keeps them up", { t_v112_habit0, t_v112_habit1, t_v112_habit2, t_v112_habit3, t_v112_habit4 } },
 };
 
 int main(int argc, char** argv) {
