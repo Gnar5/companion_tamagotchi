@@ -1,8 +1,8 @@
 {
-  "version": "0.11.1",
-  "bin": "firmware-0.11.1.bin",
-  "size": 1665760,
-  "md5": "28b6fc5962d734b4e8493781b7ab6859",
+  "version": "0.11.2",
+  "bin": "firmware-0.11.2.bin",
+  "size": 1665792,
+  "md5": "695f2669abd2a65c045433d7f72cb335",
   "units": "774924,D0C258",
-  "notes": "I keep a diary now, and talk more!"
+  "notes": "I nap better now, so I last longer!"
 }
