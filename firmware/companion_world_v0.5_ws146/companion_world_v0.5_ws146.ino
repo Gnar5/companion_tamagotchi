@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.1)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.5)
+// (v0.11.5: the start of the visual redesign. Round-screen layout rules as shared code, for every screen that is
+//           redrawn after this: content inside 90% of the radius, text inside 83%, rows as wide as the circle is at
+//           their height, and anything meant to be tapped at least 44 canvas pixels (6.8 mm) on its short side.
+//           A screen lists what can be tapped while it draws; taps are matched against the same list.)
 // (v0.11.1: a diary of what happens to it, kept from the day it is set up, for a scrapbook to come (nothing shows it
 //           yet; key D prints it). What just happened goes to the relay with a request for lines, so its voice talks
 //           about its day. Lines of its own, picked to fit the moment, for when the relay has given it nothing to say
@@ -177,7 +181,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.4"
+#define FW_VERSION      "0.11.5"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -277,6 +281,7 @@ enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
 enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND };
 struct Btn { int x, y, w, h; };
+struct Target { int16_t x, y, w, h; uint8_t id; };   // something on the screen that answers a tap: its box and which one it is
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
 struct Ball { bool on; float x, y, vx, vy; unsigned long at; };
 struct Obstacle { bool on, scored; float x; };
@@ -713,6 +718,68 @@ static inline Col lit(Col c, float d) {
 static inline Col lite(Col c) { return lit(c, dayAmt); }                       // scenery in the current light
 static inline Col snowy(Col c, float k) { return blend(c, snowCol, snowAmt * k); }
 static inline Col skyAt(float y) { return blend(skyTop, skyBot, clamp01(y / 190.0f)); }
+
+// ---------- Round-screen layout rules ----------
+// The glass is a circle, so a screen is laid out against the circle and not against a square:
+//   - nothing meant to be seen or tapped lies outside 90% of the radius (the curve and the rim of the case take the rest),
+//   - no text lies outside 83%,
+//   - a row is as wide as the circle is at that row's height: wide in the middle, narrow at the top and bottom,
+//   - anything meant to be tapped is at least 44 canvas pixels (6.8 mm on the glass) on its short side.
+// A screen says what can be tapped by listing "targets" while it draws, and a tap is matched against that same list,
+// so what is drawn and what answers a finger cannot drift apart. The desktop rig reads the list and the text of
+// every frame and fails when either breaks a rule (roundFaults() in test/tests.cpp).
+#define ROUND_MID      119.5f     // the middle of the 240x240 canvas, in pixel centres
+#define ROUND_R        120.0f     // the edge of the glass
+#define SAFE_CONTENT   0.90f      // of the radius: what is seen or tapped
+#define SAFE_TEXT      0.83f      // of the radius: text
+#define TARGET_MIN     44         // canvas pixels, the short side of anything tapped
+#define TARGET_GAP     4          // a tap this close to a target still counts as on it (when it is the nearest)
+#define TARGET_MAX     16
+
+// Half the width of the circle at canvas row y, at this share of the radius (0 where the row misses it)
+float roundHalfAt(float y, float frac) {
+  float r = ROUND_R * frac, d = y - ROUND_MID;
+  return fabsf(d) >= r ? 0 : sqrtf(r * r - d * d);
+}
+// The widest row of height h with its top at y that stays inside this share of the radius: its left edge and
+// its width, both in whole pixels. False when no row of that height fits there.
+bool roundRow(int y, int h, float frac, int& x, int& w) {
+  float a = roundHalfAt((float)y, frac), b = roundHalfAt((float)(y + h - 1), frac);
+  float half = a < b ? a : b;
+  int left = (int)ceilf(ROUND_MID - half), right = (int)floorf(ROUND_MID + half);
+  x = left; w = right - left + 1;
+  return half > 0 && w > 0;
+}
+// Is the whole box (its four corner pixels) inside this share of the radius?
+bool roundHolds(int x, int y, int w, int h, float frac) {
+  if (w <= 0 || h <= 0) return false;
+  float r = ROUND_R * frac, r2 = r * r;
+  float xs[2] = { x - ROUND_MID, x + w - 1 - ROUND_MID }, ys[2] = { y - ROUND_MID, y + h - 1 - ROUND_MID };
+  for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++) if (xs[i] * xs[i] + ys[j] * ys[j] > r2) return false;
+  return true;
+}
+
+// What can be tapped on the screen being shown. A screen empties the list and fills it again each time it draws.
+Target targets[TARGET_MAX];
+uint8_t targetN = 0;
+void targetsClear() { targetN = 0; }
+void targetAdd(uint8_t id, int x, int y, int w, int h) {
+  if (targetN >= TARGET_MAX) return;
+  targets[targetN++] = { (int16_t)x, (int16_t)y, (int16_t)w, (int16_t)h, id };
+}
+// Which target a tap at x, y is on: its id, or -1 for none. A tap just beside a target (within TARGET_GAP)
+// goes to the nearest one, since a fingertip is not a point.
+int targetAt(float x, float y) {
+  int best = -1; float bestD = TARGET_GAP + 0.01f;
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    float dx = x < t.x ? t.x - x : (x > t.x + t.w - 1 ? x - (t.x + t.w - 1) : 0);
+    float dy = y < t.y ? t.y - y : (y > t.y + t.h - 1 ? y - (t.y + t.h - 1) : 0);
+    float d = dx > dy ? dx : dy;
+    if (d < bestD) { bestD = d; best = t.id; }
+  }
+  return best;
+}
 static inline int ri(float v) { return (int)lroundf(v); }
 static inline int atLeast1(float v) { int i = (int)lroundf(v); return i < 1 ? 1 : i; }
 

@@ -3812,6 +3812,143 @@ static void t_rig_fonts() {
   CHECK(sim::oddLetters == odd0 + 1 && withAccent > plain, "a letter the fonts lack is counted, as one letter, and takes room");
 }
 
+// ---------- v0.11.5: round-screen layout rules ----------
+// What a frame gets wrong against the rules: text whose dots leave 83% of the radius, and targets (what the
+// screen listed as tappable while drawing) that are under 44 pixels on the short side, leave 90% of the
+// radius, or overlap. Call drawNow() first. It sees text and targets only: a card or a picture that strays
+// outside 90% has to be caught by eye on a picture sheet (sheet.py --zones draws both circles).
+struct RoundFaults {
+  int textOut = 0, small = 0, targetOut = 0, overlap = 0;
+  int total() const { return textOut + small + targetOut + overlap; }
+};
+static RoundFaults roundFaults(bool say = false) {
+  RoundFaults f;
+  std::vector<std::string> seen;
+  for (auto& d : sim::texts) {
+    if (d.ix1 < d.ix0) continue;                               // lit nothing
+    if (roundHolds(d.ix0, d.iy0, d.ix1 - d.ix0 + 1, d.iy1 - d.iy0 + 1, SAFE_TEXT)) continue;
+    char key[96]; snprintf(key, sizeof(key), "%s@%d,%d", d.t.c_str(), d.ix0, d.iy0);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;   // the same text in the same place, drawn again in the next frame
+    seen.push_back(key); f.textOut++;
+    if (say) {
+      float worst = 0;
+      for (int x : { d.ix0, d.ix1 }) for (int y : { d.iy0, d.iy1 }) worst = std::max(worst, hypotf(x - ROUND_MID, y - ROUND_MID));
+      printf("        text \"%s\" (%s) reaches %.0f%% of the radius\n", d.t.c_str(), d.font, worst / ROUND_R * 100);
+    }
+  }
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    if (std::min(t.w, t.h) < TARGET_MIN) { f.small++; if (say) printf("        target %d is %dx%d: under %d on the short side\n", t.id, t.w, t.h, TARGET_MIN); }
+    if (!roundHolds(t.x, t.y, t.w, t.h, SAFE_CONTENT)) { f.targetOut++; if (say) printf("        target %d (%d,%d %dx%d) leaves 90%% of the radius\n", t.id, t.x, t.y, t.w, t.h); }
+    for (int j = i + 1; j < targetN; j++) {
+      const Target& u = targets[j];
+      if (t.x < u.x + u.w && u.x < t.x + t.w && t.y < u.y + u.h && u.y < t.y + t.h) { f.overlap++; if (say) printf("        targets %d and %d overlap\n", t.id, u.id); }
+    }
+  }
+  return f;
+}
+[[maybe_unused]] static bool roundOk() { return roundFaults(true).total() == 0; }   // for a screen built to the rules: says what is wrong when something is
+
+static void t_v115_round_math() {
+  boot();
+  // Rows: as wide as the circle allows at their height, and no wider
+  int bad = 0, rowsTried = 0, uneven = 0;
+  for (float frac : { SAFE_CONTENT, SAFE_TEXT, 1.0f }) for (int h : { 1, 8, 16, 24, 44, 60 }) for (int y = -4; y < 244; y++) {
+    int x = 0, w = 0;
+    bool fits = roundRow(y, h, frac, x, w);
+    bool couldFit = roundHolds(119, y, 2, h, frac);              // a 2-pixel sliver down the middle fits
+    if (fits != couldFit && !(fits && w == 1)) bad++;
+    if (!fits) continue;
+    rowsTried++;
+    if (!roundHolds(x, y, w, h, frac)) bad++;                   // the row it gives is inside
+    if (roundHolds(x - 1, y, w + 1, h, frac) || roundHolds(x, y, w + 1, h, frac)) bad++;   // and one pixel wider either way is not
+    if (x + (x + w - 1) != 239) uneven++;                       // and it is centred
+  }
+  CHECK(bad == 0 && rowsTried > 2000, "a row is exactly as wide as the circle allows at its height, for every height and position");
+  CHECK(uneven == 0, "and sits in the middle");
+  int x, w, wTop, wMid;
+  roundRow(98, 44, SAFE_CONTENT, x, w); wMid = w;
+  roundRow(20, 24, SAFE_CONTENT, x, w); wTop = w;
+  CHECK(wMid >= 210 && wMid <= 212 && wTop > 80 && wTop < 110, "middle rows are wide (about 211) and top rows narrow (about 95)");
+  CHECK(!roundRow(2, 24, SAFE_CONTENT, x, w) && !roundRow(230, 24, SAFE_CONTENT, x, w), "no row fits above or below the safe circle");
+  roundRow(108, 24, SAFE_TEXT, x, w);
+  CHECK(w >= 196 && w <= 199, "text gets about 197 pixels across the middle (83% of the radius)");
+  CHECK(roundHolds(44, 44, 152, 152, SAFE_CONTENT) && !roundHolds(43, 43, 154, 154, SAFE_CONTENT), "the biggest square inside 90%: 152 across");
+  CHECK(roundHolds(100, 100, 40, 40, SAFE_TEXT) && !roundHolds(0, 100, 40, 40, 1.0f) && !roundHolds(100, 100, 0, 40, 1.0f), "a box is inside only if all four corners are");
+
+  // Targets: a tap finds the one it is on, or the nearest within a fingertip
+  targetsClear();
+  targetAdd(1, 46, 46, 70, 70); targetAdd(2, 124, 46, 70, 70); targetAdd(3, 46, 124, 70, 70); targetAdd(4, 124, 124, 70, 70);
+  CHECK(targetAt(80, 80) == 1 && targetAt(160, 80) == 2 && targetAt(80, 160) == 3 && targetAt(160, 160) == 4, "a tap on a target finds it");
+  CHECK(targetAt(118, 80) == 1 && targetAt(122, 80) == 2, "a tap in the gap goes to the nearer one");
+  CHECK(targetAt(20, 20) == -1 && targetAt(120, 220) == -1, "a tap well away from all of them finds none");
+  CHECK(targetAt(43, 80) == 1 && targetAt(40, 80) == -1, "just beside a target still counts (4 pixels), further does not");
+  for (int i = 0; i < 40; i++) targetAdd(9, 0, 0, 1, 1);
+  CHECK(targetN == TARGET_MAX, "the list cannot overflow");
+  targetsClear(); CHECK(targetN == 0 && targetAt(80, 80) == -1, "an emptied list answers nothing");
+}
+
+// The checker itself: it passes a frame built to the rules and names each kind of fault
+static void t_v115_round_checker() {
+  boot();
+  auto frame = [](void (*draw)()) { canvas.fillScreen(0); sim::texts.clear(); targetsClear(); draw(); };
+  frame([] {
+    canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_center); canvas.setTextColor(0xFFFF);
+    canvas.drawString("Snack", 81, 81); canvas.drawString("Play", 159, 81);
+    targetAdd(1, 46, 46, 70, 70); targetAdd(2, 124, 46, 70, 70); targetAdd(3, 46, 124, 70, 70); targetAdd(4, 124, 124, 70, 70);
+  });
+  CHECK(roundFaults().total() == 0, "a 2x2 of 70-pixel tiles with labels in the middle breaks no rule");
+  frame([] { canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_center); canvas.drawString("Snack", 120, 16); });
+  CHECK(roundFaults().textOut == 1 && roundFaults().total() == 1, "text near the top edge: caught");
+  frame([] { canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_left); canvas.drawString("Last time on battery 10h 23m", 12, 120); });
+  CHECK(roundFaults().textOut == 1, "a line too long for the middle of the screen: caught");
+  frame([] { canvas.setFont(&fonts::Font2); canvas.setTextDatum(middle_center); canvas.drawString("          ", 120, 6); });
+  CHECK(roundFaults().total() == 0, "a line of spaces lights nothing and is no fault");
+  frame([] { targetAdd(1, 60, 100, 120, 24); });
+  CHECK(roundFaults().small == 1 && roundFaults().total() == 1, "a target 24 pixels tall: caught");
+  frame([] { targetAdd(1, 100, 100, 43, 60); });
+  CHECK(roundFaults().small == 1, "a target 43 pixels wide: caught (44 is the floor)");
+  frame([] { targetAdd(1, 100, 100, 44, 44); });
+  CHECK(roundFaults().total() == 0, "44 by 44 in the middle is fine");
+  frame([] { targetAdd(1, 20, 20, 60, 60); });
+  CHECK(roundFaults().targetOut == 1 && roundFaults().total() == 1, "a target in the corner, past 90% of the radius: caught");
+  frame([] { targetAdd(1, 60, 60, 60, 60); targetAdd(2, 110, 90, 60, 60); });
+  CHECK(roundFaults().overlap == 1 && roundFaults().total() == 1, "two targets that overlap: caught");
+}
+
+// Where the screens of v0.11.4 stand against the rules. Not a pass or fail: these screens are replaced one by one
+// (main menu, status card, Character, Friends), and each new one gets a real check. This is the starting line.
+static void t_v115_round_audit() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR);
+  struct Shot { const char* name; int texts, faults; };
+  std::vector<Shot> shots;
+  auto look = [&](const char* name) {
+    labelUntil = 0;                                            // no weather or time label left over the screen
+    drawNow();
+    printf("      %s\n", name);
+    RoundFaults f = roundFaults(true);
+    int n = 0; std::vector<std::string> seen;
+    for (auto& d : sim::texts) if (std::find(seen.begin(), seen.end(), d.t) == seen.end()) { seen.push_back(d.t); n++; }
+    shots.push_back({ name, n, f.textOut });
+    char file[48]; snprintf(file, sizeof(file), "v115_now_%s", name); dumpFrame(file);
+  };
+  unsigned long now = millis();
+  ui = UI_MENU; menuPage = 0; uiUntil = now + 600000UL; look("menu_1");
+  menuPage = 1; look("menu_2");
+  openStatus(millis()); uiUntil = millis() + 600000UL; look("status_1");
+  statusPage = 1; look("status_2");
+  ui = UI_LOOK; uiUntil = millis() + 600000UL; look("character");
+  ui = UI_FRIENDS; uiUntil = millis() + 600000UL; friendSel = 0; look("friends");
+  ui = UI_SEND; uiUntil = millis() + 600000UL; look("send");
+  ui = UI_THREAD; uiUntil = millis() + 600000UL; look("thread");
+  ui = UI_WORLD; run(200);
+  int total = 0; for (auto& s : shots) total += s.faults;
+  printf("      v0.11.4's screens: %d pieces of text leave 83%% of the radius, over %zu screens (no screen lists its targets yet)\n", total, shots.size());
+  CHECK(shots.size() == 8, "all eight screens were drawn and measured");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -3931,6 +4068,9 @@ static std::vector<Test> tests = {
   { "v0.11.2: every habit naps, music keeps them up", { t_v112_habit0, t_v112_habit1, t_v112_habit2, t_v112_habit3, t_v112_habit4 } },
   { "v0.11.3: a setup network named for each unit", { t_v113_ssid_a, t_v113_ssid_b, t_v113_ssid_c } },
   { "rig: real fonts", { t_rig_fonts } },
+  { "v0.11.5: round-screen rules, the sums", { t_v115_round_math } },
+  { "v0.11.5: round-screen rules, the checker", { t_v115_round_checker } },
+  { "v0.11.5: round-screen rules, where today's screens stand", { t_v115_round_audit } },
 };
 
 int main(int argc, char** argv) {
