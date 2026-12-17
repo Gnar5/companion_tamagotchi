@@ -635,6 +635,7 @@ unsigned long sayUntil = 0, nextSayAt = 0, nextHumAt = 0, saidAt = 0;
 bool saySticky = false;            // said on its own: stays up until a tap (or a need, or sleep)
 int sayBox[4] = { 0, 0, 0, 0 };    // where the bubble was drawn: x0, y0, x1, y1
 #define SAY_STICKY_MS (30UL * 60000UL)   // even so, gone after half an hour
+#define SAY_SHRINK_MS 45000UL             // after this long a line said on its own shrinks to a small "..." (tap it to read the line again)
 struct TalkReact { char who[8]; uint8_t kind; char text[46]; };
 char netIdle[TALK_LINES][46], netTap[TALK_LINES][46], netHum[200];   // handed over by the internet task
 TalkReact netReact[MAX_INBOX];
@@ -3992,6 +3993,8 @@ void say(const char* text, unsigned long ms) {
   Serial.printf("Says: %s\n", text);
 }
 void unsay() { saySticky = false; sayUntil = 0; sayText[0] = 0; }
+// Has what it said on its own shrunk to the small "..."? (A line with a time of its own never does: it just ends.)
+bool saySmall(unsigned long now) { return saySticky && now < sayUntil && now - saidAt >= SAY_SHRINK_MS; }
 // Hum the tune it has waiting (Serial key J does it now). Returns false with nothing to hum.
 bool humNow(unsigned long now) {
   if (!humTune[0]) return false;
@@ -4112,6 +4115,21 @@ void talkTick(unsigned long now) {
 // Its speech bubble, above its head
 void drawSay(unsigned long now) {
   if (now >= sayUntil || !sayText[0] || ui != UI_WORLD || petInside || hideState || gameOn) return;
+  if (saySmall(now)) {                                  // 45 seconds on: three dots above its head, and the line is a tap away
+    const int w = 30, h = 16;
+    float head = petTopY();
+    float cx = clampf(pet.x, 26 + w / 2.0f, 214 - w / 2.0f);
+    float top = fmaxf(head - 10 - h, 30);
+    Col paper = { 250, 250, 252 };
+    fTri(cx - 4, top + h - 1, cx + 4, top + h - 1, clampf(pet.x, cx - 6, cx + 6), fminf(head - 2, top + h + 8), paper);
+    fRR(cx - w / 2.0f, top, w, h, 7, paper);
+    for (int i = -1; i <= 1; i++) fCirc(cx + i * 7, top + h / 2.0f, 2, C_INK);
+    // It is small to look at but not to tap: 44 pixels each way (the floor for anything tapped), reaching up
+    // and away from its head rather than down over it
+    sayBox[0] = ri(cx) - TARGET_MIN / 2; sayBox[2] = sayBox[0] + TARGET_MIN - 1;
+    sayBox[3] = ri(top) + h + 8; sayBox[1] = sayBox[3] - TARGET_MIN + 1;
+    return;
+  }
   char l1[48], l2[48] = "";
   strlcpy(l1, sayText, sizeof(l1));
   canvas.setFont(&fonts::Font2);
@@ -4604,6 +4622,10 @@ void onTap(float x, float y, unsigned long now) {
   }
   if (saySticky && now < sayUntil) {                                   // a tap puts away what it said on its own
     bool onIt = x >= sayBox[0] && x <= sayBox[2] && y >= sayBox[1] && y <= sayBox[3];
+    if (onIt && saySmall(now)) {                                       // on the "...": the line again, for another 45 seconds
+      saidAt = now; sayUntil = now + SAY_STICKY_MS;
+      return;
+    }
     unsay();
     if (onIt) return;                                                  // (a tap right on the bubble does only that)
   }

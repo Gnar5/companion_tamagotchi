@@ -3949,6 +3949,80 @@ static void t_v115_round_audit() {
   CHECK(shots.size() == 8, "all eight screens were drawn and measured");
 }
 
+// ---------- v0.11.5: what it said on its own shrinks to "..." after 45 seconds ----------
+static void t_v115_bubble() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0;
+  nextHideAt = millis() + 10 * 3600000UL; nextSayAt = millis() + 10 * 3600000UL;
+  static float stayX; stayX = 120;
+  // It stands still, someone is around, and no need comes up (parkPet() would also put the bubble away)
+  auto still = [] { fullNeeds(); pet.x = stayX; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; gotoUntil = 0; labelUntil = 0; ball.on = false; lastTouchAt = millis(); bubbleUntil = 0; };
+  parkPet(120); still();
+  say("I counted every cloud today.", 0);                    // said on its own: it stays up
+  drawNow();
+  CHECK(saySticky && drew("I counted") && !saySmall(millis()), "a line it says on its own is shown in full");
+  int fullW = sayBox[2] - sayBox[0];
+  dumpFrame("v115_bubble_full");
+  for (int i = 0; i < 43; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(!saySmall(millis()) && drew("I counted"), "43 seconds on it is still there in full");
+  for (int i = 0; i < 3; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()) && saySticky && millis() < sayUntil, "after 45 seconds it has shrunk");
+  CHECK(!drew("I counted") && sim::texts.empty(), "the words are off the screen");
+  CHECK(strcmp(sayText, "I counted every cloud today.") == 0, "but it has not forgotten them");
+  int bw = sayBox[2] - sayBox[0] + 1, bh = sayBox[3] - sayBox[1] + 1;
+  CHECK(bw == TARGET_MIN && bh == TARGET_MIN && bw < fullW, "the \"...\" answers a tap over 44 by 44 pixels, small as it looks");
+  CHECK(roundHolds(sayBox[0], sayBox[1], bw, bh, SAFE_CONTENT), "and that is inside 90% of the radius");
+  CHECK(sayBox[3] < petTopY(), "above its head, not over it");
+  float dotX = (sayBox[0] + sayBox[2]) / 2.0f, dotY = sayBox[3] - 8 - 8;
+  uint16_t dot = cbuf[(int)lroundf(dotY) * 240 + (int)lroundf(dotX)], beside = cbuf[(int)lroundf(dotY) * 240 + (int)lroundf(dotX) + 4];
+  CHECK(dot != beside, "three dots are drawn in a small bubble");
+  dumpFrame("v115_bubble_small");
+
+  // A tap on the dots: the line again, and nothing else
+  { float x0 = pet.x; unsigned long t0 = millis();
+    still(); tap((sayBox[0] + sayBox[2]) / 2.0f, (sayBox[1] + sayBox[3]) / 2.0f); still(); drawNow();
+    CHECK(saySticky && !saySmall(millis()) && drew("I counted"), "a tap on the \"...\" shows the line again");
+    CHECK(pet.x == x0 && pokeAt[4] < t0 && ui == UI_WORLD, "and does nothing else (no boop, no walk)"); }
+  for (int i = 0; i < 42; i++) { still(); run(1000); }
+  CHECK(!saySmall(millis()), "the line stays for another 45 seconds");
+  for (int i = 0; i < 5; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()), "then shrinks again");
+  // A tap anywhere else: the dots go, and the tap does its usual thing
+  { unsigned long t0 = millis(); still(); tap(pet.x, petMidY()); run(300);
+    CHECK(!saySticky && millis() >= sayUntil && !sayText[0], "a tap somewhere else puts the \"...\" away");
+    CHECK(pokeAt[4] >= t0, "and still boops"); }
+
+  // Near the edge of the world the dots stay on the screen and still take a fingertip
+  parkPet(34); stayX = 34; still(); say("Edge of the world.", 0);
+  for (int i = 0; i < 46; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()) && sayBox[2] - sayBox[0] + 1 == TARGET_MIN && roundHolds(sayBox[0], sayBox[1], TARGET_MIN, TARGET_MIN, SAFE_CONTENT), "beside the left edge: still 44 across and inside 90%");
+  unsay(); parkPet(120); stayX = 120;
+
+  // A line with a time of its own never shrinks: it just ends
+  still(); say("Nice snack.", 60000);
+  for (int i = 0; i < 50; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(!saySticky && !saySmall(millis()) && drew("Nice snack."), "a timed line is still shown in full at 50 seconds");
+  for (int i = 0; i < 12; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(millis() >= sayUntil && !drew("Nice snack."), "and is gone when its time is up");
+
+  // The full bubble is put away by a tap, as before; and a shrunk one still gives way to sleep
+  still(); say("Before the dots.", 0); drawNow();
+  tap((sayBox[0] + sayBox[2]) / 2.0f, (sayBox[1] + sayBox[3]) / 2.0f); run(200);
+  CHECK(!saySticky, "a tap on the full bubble still puts it away");
+  still(); say("Goodnight thought.", 0);
+  for (int i = 0; i < 46; i++) { still(); run(1000); }
+  if (!saySmall(millis())) printf("      sticky %d, text \"%s\", until in %ld ms, said %ld ms ago, asleep %d, inside %d\n", (int)saySticky, sayText, (long)(sayUntil - millis()), (long)(millis() - saidAt), (int)petAsleep(), (int)petInside);
+  CHECK(saySmall(millis()), "(shrunk)");
+  setHour(23.5f); awakeUntil = 0; run(120000);
+  CHECK(!saySticky && !sayText[0], "at bedtime the \"...\" goes with it");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4071,6 +4145,7 @@ static std::vector<Test> tests = {
   { "v0.11.5: round-screen rules, the sums", { t_v115_round_math } },
   { "v0.11.5: round-screen rules, the checker", { t_v115_round_checker } },
   { "v0.11.5: round-screen rules, where today's screens stand", { t_v115_round_audit } },
+  { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
 };
 
 int main(int argc, char** argv) {
