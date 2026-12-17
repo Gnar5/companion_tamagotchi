@@ -55,10 +55,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.11.0 | Every touch does something: a slightly long press or a tap that slid a little is a tap, a slow swipe is a swipe, and a quick rub is petting (it used to count as a poke). The status card always shows what the next level brings, with the battery time, version and unit ID on a second page. A message that has not reached the relay shows "..." and goes out again after a restart. Away from home WiFi it tries the relay less and less often instead of every minute. A name for the creature and a "Let it talk" tick box on the setup page. Each check-in tells the relay its version, battery, level and last restart. Relay: units are added without deploying, and much stricter checks on what the voice may say (nothing needy, nothing that pries). |
 | v0.11.1 | A diary: from the day it is set up it writes down what happens to it (the first time for everything, how often, a line for each day, and dated moments such as levels, best scores and a friend's first message), ready for a scrapbook to open in January with Christmas already in it. Nothing shows it yet; serial key D prints it. Its voice is told what just happened to it and how many days it has been around. Lines of its own: 181 handwritten ones, each said only when it fits (what just happened, a special day, the weather, the time of day, its mood, its kind, its personality), never twice in a week, for when the relay has nothing for it to say (its lines for a special day, and for the weeks around Christmas, take turns with the relay's, which is kept off Santa on purpose); with "Let it talk" unticked it stays silent. Hints for a new owner, one at a time, and a small nub at the bottom of the screen that opens the menu until the hold has been used three times. Away from home it looks for its WiFi within 5 minutes while in use and within 10 of being moved (the waits had reached 20). A nap that copes with being carried is in, switched off until it is proven on a keyring (serial key V). |
 | v0.11.2 | Naps fixed for one personality in five: a creature whose habit is to wiggle now and then counted its own wiggle as company and never napped by day, so it ran flat in under 9 hours. Only music it hears or plays now keeps it up. |
+| v0.11.3 | The setup network carries the unit's ID (`Companion-Setup-D0C258`), shown on the setup screen, so that units opened together are not mixed up. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.2, released Dec 16 to the two test boards only)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.3, released Dec 16 to the two test boards only)
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -76,6 +77,7 @@ Decided Dec 13: the keychain use comes first, every gift is in one friend group,
 - **v0.11.0 (Dec 13, the two test boards):** the fixes in the table above.
 - **v0.11.1 (Dec 13, the two test boards):** the hints, the diary, its own lines, recent happenings passed to the voice, and the travel nap (switched off), as in the table above.
 - **v0.11.2 (Dec 16, the two test boards):** the nap fix for creatures whose habit is a wiggle, found in D0C258's battery log (it never napped by day).
+- **v0.11.3 (Dec 16, the two test boards):** the setup network named for each unit.
 - **Dec 14 to 19:** bench checks on the boards, and fixes only. The travel nap is switched on for the gifts only if it proves itself in a pocket; otherwise it ships off and is switched on later. **Dec 19 to 20:** freeze.
 - **The voice:** read 200 logged lines, including the ones the relay turned down, and tune the prompt and the lists.
 - **Battery:** a pocket test (carried for an hour or two with the battery log on), and a day's log with the voice on.
@@ -149,7 +151,7 @@ If an upload will not start, unplug the battery, hold BOOT while plugging in USB
 
 ## First run
 
-The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature, a name for the creature (optional), and leave "Let it talk" ticked or untick it. WiFi details are stored on the device, never in the code. Holding BOOT for 6 seconds brings the page back later; changing the creature's name or the tick box there changes nothing else. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
+The screen shows "Setup". On a phone, join the WiFi network the screen names, `Companion-Setup-` plus the unit's ID (for example `Companion-Setup-D0C258`, so that boxes opened side by side are not mixed up), and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature, a name for the creature (optional), and leave "Let it talk" ticked or untick it. WiFi details are stored on the device, never in the code. Holding BOOT for 6 seconds brings the page back later; changing the creature's name or the tick box there changes nothing else. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
 
 ## Controls
 

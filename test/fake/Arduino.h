@@ -69,6 +69,7 @@ namespace sim {
   inline size_t nvsFree = 400;                                               // what the settings store says it has free (entries)
   inline bool nvsFailBytes = false;                                          // true: writing a block of bytes fails
   inline int portalsShown = 0, wifiErased = 0;
+  inline std::string portalName;                   // the WiFi network the setup page was offered on
   inline std::vector<std::string> urls;
   // screen
   inline long frames = 0; inline uint32_t frameSum = 0;
@@ -468,9 +469,9 @@ class WiFiManager {
     if (!portalEnabled) return false;
     return startConfigPortal(name);
   }
-  bool startConfigPortal(const char*) {
+  bool startConfigPortal(const char* name) {
     WiFi.on = true;
-    sim::portalsShown++;
+    sim::portalsShown++; sim::portalName = name ? name : "";
     if (apCb) apCb(this);
     if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
     delay(40000);                                    // someone fills in the page

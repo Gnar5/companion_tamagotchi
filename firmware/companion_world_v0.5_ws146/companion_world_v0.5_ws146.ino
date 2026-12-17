@@ -132,7 +132,7 @@
 // for it. After an update, the first tap shows a "new tricks" note.
 //
 // FIRST RUN: the screen shows "Setup". On a phone, join the WiFi network
-// "Companion-Setup" and a page opens: pick the home WiFi, type a city (or
+// "Companion-Setup-" plus its unit ID (shown on its screen) and a page opens: pick the home WiFi, type a city (or
 // leave it blank to find it automatically), a name, a scene, and a creature.
 // No setup within 3 minutes = demo mode (2-minute days, cycling weather).
 //
@@ -177,7 +177,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.2"
+#define FW_VERSION      "0.11.3"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -454,7 +454,8 @@ bool btnWas = true;
 unsigned long btnDownAt = 0;
 
 // ---------- State: network, clock, real weather ----------
-#define AP_NAME "Companion-Setup"
+#define AP_NAME "Companion-Setup"   // the setup network adds the unit ID: "Companion-Setup-D0C258"
+char apName[32] = AP_NAME;          // so that boxes opened side by side each show their own network (v0.11.3)
 #define FETCH_EVERY_MS   (20UL * 60UL * 1000UL)   // refresh weather every 20 minutes
 #define RETRY_AFTER_MS   (3UL * 60UL * 1000UL)    // try again sooner after a failure
 #define FIRST_RETRY_MS   (30UL * 1000UL)          // and much sooner while we have no weather at all
@@ -6005,8 +6006,8 @@ void drawSetupScreen(const char* line1, const char* line2, const char* line3) {
 
 void onPortalStarted(WiFiManager* m) {
   (void)m;
-  drawSetupScreen("On your phone, join WiFi:", AP_NAME, "then follow the page");
-  Serial.printf("Setup screen is up. Join the WiFi network \"%s\" on a phone.\n", AP_NAME);
+  drawSetupScreen("On your phone, join WiFi:", apName, "then follow the page");
+  Serial.printf("Setup screen is up. Join the WiFi network \"%s\" on a phone.\n", apName);
 }
 
 void onParamsSaved() {
@@ -6050,7 +6051,7 @@ bool runPortal(bool force) {
   wm.setConnectTimeout(20);
   // If a network is already saved, don't sit on the setup screen when it's just out of range
   wm.setEnableConfigPortal(force || !wm.getWiFiIsSaved());
-  bool ok = force ? wm.startConfigPortal(AP_NAME) : wm.autoConnect(AP_NAME);
+  bool ok = force ? wm.startConfigPortal(apName) : wm.autoConnect(apName);
   haveWifi = ok || wm.getWiFiIsSaved();
   return ok;
 }
@@ -6289,6 +6290,7 @@ void setup() {
   makePersonality();
   uint64_t chip = ESP.getEfuseMac();       // the unit ID is the last three bytes of the chip's address, as usually written
   snprintf(unitId, sizeof(unitId), "%02X%02X%02X", (unsigned)((chip >> 24) & 0xFF), (unsigned)((chip >> 32) & 0xFF), (unsigned)((chip >> 40) & 0xFF));
+  snprintf(apName, sizeof(apName), AP_NAME "-%s", unitId);
   otaAfterStart();
   if (newTricks) { int va = 0, vb = 0, vc = 0; sscanf(FW_VERSION, "%d.%d.%d", &va, &vb, &vc); happened(EV_UPDATE, (va << 16) | ((vb & 0xFF) << 8) | (vc & 0xFF)); }
   strlcpy(friendKey, prefs.getString("fkey", "").c_str(), sizeof(friendKey));

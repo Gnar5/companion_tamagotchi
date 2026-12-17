@@ -3702,6 +3702,29 @@ static void t_v112_habit2() { v112Habit(2); }
 static void t_v112_habit3() { v112Habit(3); }
 static void t_v112_habit4() { v112Habit(4); }
 
+// ---------- v0.11.3: each unit's setup network has its own name ----------
+static void t_v113_ssid_a() {
+  boot();
+  std::string want = std::string("Companion-Setup-") + unitId;
+  CHECK(strlen(unitId) == 6, "the unit ID is six characters");
+  CHECK(sim::portalName == want, "the setup network is Companion-Setup plus the unit ID");
+  CHECK(said(("Join the WiFi network \"" + want + "\"").c_str()), "the setup screen names the same network");
+  CHECK(said((std::string("Unit ID ") + unitId).c_str()), "and it matches the ID it reports");
+}
+static void t_v113_ssid_b() {
+  sim::mac = 0x0000F1E2D3C4B5A6ULL;                    // another board, opened beside the first (that one is C3B2A1)
+  boot();
+  CHECK(sim::portalName == std::string("Companion-Setup-") + unitId && sim::portalName != "Companion-Setup-C3B2A1",
+        "another board offers a network of its own name");
+}
+static void t_v113_ssid_c() {
+  bootLive(12); run(3000);
+  int portals = sim::portalsShown;
+  bootPress(6200); run(500);
+  CHECK(sim::portalsShown == portals + 1 && sim::portalName == std::string("Companion-Setup-") + unitId,
+        "holding BOOT later opens setup on the same named network");
+}
+
 // ---------- pictures:  ./run.sh "pictures: v0.11.1" ----------
 static void t_pictures_v111() {
   bootLive(12); run(2500);
@@ -3836,6 +3859,7 @@ static std::vector<Test> tests = {
   { "pictures: v0.11.1", { t_pictures_v111 } },
   { "v0.11.2: a unit that wiggles naps", { t_v112_wiggle } },
   { "v0.11.2: every habit naps, music keeps them up", { t_v112_habit0, t_v112_habit1, t_v112_habit2, t_v112_habit3, t_v112_habit4 } },
+  { "v0.11.3: a setup network named for each unit", { t_v113_ssid_a, t_v113_ssid_b, t_v113_ssid_c } },
 };
 
 int main(int argc, char** argv) {
