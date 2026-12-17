@@ -1142,6 +1142,7 @@ static void t_house_day() {
   CHECK(ui == UI_WORLD, "tap the door: back out");
   run(2500);
   CHECK(!petInside, "and it comes back out");
+  pet.x = 80; pet.mode = P_IDLE; pet.nextAt = millis() + 600000;   // (away from the house: a tap on a creature standing at its own wall is a boop)
   houseTapAt();
   CHECK(ui == UI_HOUSE, "in again");
   run(61000);
