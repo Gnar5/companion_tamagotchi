@@ -177,7 +177,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.3"
+#define FW_VERSION      "0.11.4"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -596,7 +596,7 @@ void enterHouse(unsigned long now);
 // ---------- State: friend waves (through the relay) ----------
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
 struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13]; };   // name: its owner's; pname: its own
-struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; };   // kind: see MsgKind; age: seconds since sent;
+struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; bool again; };   // kind: see MsgKind; age: seconds since sent;
                                                                                               // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
 #define MAX_INBOX   6
@@ -3088,7 +3088,7 @@ void logLine(const char* event, const char* note);   // with the battery log, fu
 // Menu > Friends: pick a friend from the group (arrows or swipe). Chat opens the thread with them (a ledger of what
 // went back and forth, newest at the bottom, swipe to scroll); Send opens a grid of things to send. It goes out within
 // seconds if WiFi is there. What comes in is collected every minute while it is awake, logged in the thread at once
-// (an envelope badge shows how many are unread), and played on screen when the creature is outside and free: a paper
+// (an envelope badge shows how many are unread; tapping it plays the missed ones again), and played on screen when the creature is outside and free: a paper
 // plane flies in, then the thing itself (a ball to chase, a snack, flowers, a fart cloud, a song to dance to).
 // Nothing free-form is ever sent: only the kind, the owner's name from the setup page and the creature.
 enum MsgKind { MK_WAVE, MK_HEART, MK_FART, MK_FLOWERS, MK_BALL, MK_SNACK, MK_SONG, MK_COUNT };
@@ -4077,7 +4077,7 @@ void waveArrive(unsigned long now) {
   char who[28], msg[64];
   friendLabel(waveNow.who, who, sizeof(who));
   int kind = waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;   // a kind from a newer version shows as a wave
-  happened(EV_MSG_IN, kind, waveNow.who);
+  if (!waveNow.again) happened(EV_MSG_IN, kind, waveNow.who);   // (shown again from the envelope: it is not news twice)
   snprintf(msg, sizeof(msg), "%s %s", who, MSG_GOT[kind]);
   switch (kind) {                                        // the needs first, so a level-up label cannot hide who it is from
     case MK_HEART:
@@ -4121,7 +4121,7 @@ void waveArrive(unsigned long now) {
       sfxCatch();
       break;
   }
-  playXp(PLAY_OTHER, 1.0f);
+  if (!waveNow.again) playXp(PLAY_OTHER, 1.0f);
   showLabelFor(msg, 4000);
   if (kind != MK_FART) startHop(12);
   if (waveNow.react[0]) say(waveNow.react, 5500);       // and what it thinks of it
@@ -4203,16 +4203,42 @@ void openThread(unsigned long now) {
   ui = UI_THREAD; uiUntil = now + 60000; threadScroll = 0;
   if (friendN) markRead(friends[friendSel].id);
 }
-// The badge was tapped: open the thread with whoever sent the oldest unread one
+// The badge was tapped. Whatever is unread and has already played (to nobody, most likely) plays again: the plane,
+// then the thing itself (v0.11.4; it used to open the thread, which showed a line in a list and no more). Ones still
+// waiting their turn just play. All of it then counts as read; the thread is under Menu > Friends as ever.
+// If the creature is indoors or asleep there is nobody to play it to, so the thread opens as before.
 bool badgeTap(float x, float y, unsigned long now) {
   if (!unreadCount(nullptr) || hypotf(x - BADGE_X, y - BADGE_Y) > 16) return false;
+  if (petInside || petAsleep()) {
+    for (int i = 0; i < msgLogN; i++) {
+      if (!(msgLog[i].flags & MSG_UNREAD)) continue;
+      for (int j = 0; j < friendN; j++) if (strcmp(friends[j].id, msgLog[i].who) == 0) { friendSel = j; openThread(now); return true; }
+      msgLog[i].flags &= ~MSG_UNREAD;                     // from someone no longer in the group
+    }
+    msgSave();
+    ui = UI_FRIENDS; uiUntil = now + 60000;
+    return true;
+  }
+  bool waiting[MAX_INBOX] = { false };                   // inbox entries already matched to an unread line
+  int first = 0, unread = unreadCount(nullptr);
+  int room = MAX_INBOX - inboxN;
   for (int i = 0; i < msgLogN; i++) {
     if (!(msgLog[i].flags & MSG_UNREAD)) continue;
-    for (int j = 0; j < friendN; j++) if (strcmp(friends[j].id, msgLog[i].who) == 0) { friendSel = j; openThread(now); return true; }
-    msgLog[i].flags &= ~MSG_UNREAD;                       // from someone no longer in the group
+    msgLog[i].flags &= ~MSG_UNREAD;
+    bool queued = false;                                 // still on its way to the screen: it will play by itself
+    for (int j = 0; j < inboxN && !queued; j++)
+      if (!waiting[j] && !inbox[j].again && inbox[j].kind == msgLog[i].kind && strcmp(inbox[j].who, msgLog[i].who) == 0) { waiting[j] = true; queued = true; }
+    if (queued) continue;
+    if (first++ < unread - room && unread > room) continue;   // more than fit: the newest ones play
+    if (inboxN >= MAX_INBOX) continue;
+    WaveMsg& w = inbox[inboxN++];
+    memset(&w, 0, sizeof(w));
+    strlcpy(w.who, msgLog[i].who, sizeof(w.who));
+    w.kind = msgLog[i].kind; w.again = true;
   }
   msgSave();
-  ui = UI_FRIENDS; uiUntil = now + 60000;
+  nextWaveShowAt = now;                                  // the first one flies in now
+  sfxPoint();
   return true;
 }
 

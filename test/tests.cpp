@@ -1487,9 +1487,26 @@ static void t_messages() {
   CHECK(grumpySeen && flowersSeen && ballSeen && treatSeen && danceSeen, "each one does its thing: a face, flowers held, a ball, a snack, a dance");
   CHECK(needFood > 60 && needFun > 60 - 0.01f, "the snack fed it, and the ball and the song were fun");
   CHECK(unreadCount(nullptr) == 6, "still unread until the thread is opened");
-  tap(186, 52); run(100);
-  CHECK(ui == UI_THREAD && strcmp(friends[friendSel].id, "BBBBBB") == 0, "tapping the envelope opens Sam's thread");
-  CHECK(unreadCount(nullptr) == 0, "and marks it read");
+  // v0.11.4: the envelope plays the missed ones again (it used to open the thread)
+  {
+    run(8000); labelBuf[0] = 0; labelUntil = 0;
+    int lv0 = level; float xp0 = xpF;
+    std::set<std::string> again;
+    tap(186, 52); run(100);
+    CHECK(ui == UI_WORLD, "tapping the envelope stays in the world");
+    CHECK(unreadCount(nullptr) == 0, "and marks them read");
+    CHECK(inboxN + (waveT >= 0 ? 1 : 0) == 6, "all six are lined up to play again");
+    for (int i = 0; i < 12 * 60 * 10 && again.size() < 6; i++) {
+      lastMotionAt = millis(); run(100);
+      if (millis() < labelUntil) for (auto w : wants) if (!strcmp(w, labelBuf)) again.insert(w);
+    }
+    CHECK(again.size() == 6, "each of the six plays again, with who sent it");
+    CHECK(level == lv0 && xpF - xp0 < 15.0f, "a second showing earns no message XP (the replayed snack and ball are real, within the daily cap)");
+    run(8000);
+    CHECK(inboxN == 0 && unreadCount(nullptr) == 0, "and then the envelope is gone");
+    friendSel = 0; openThread(millis()); run(100);
+    CHECK(ui == UI_THREAD && strcmp(friends[friendSel].id, "BBBBBB") == 0, "(the thread, from Friends)");
+  }
   dumpFrame("thread");
   CHECK(threadCount("BBBBBB") == 10, "the thread holds all ten, both ways");
   swipe(120, 80, 120, 160, 200); CHECK(threadScroll == 3, "swipe down: older");
