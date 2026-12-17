@@ -47,6 +47,7 @@ static void boot() {
   // Checks that are about other things run without its own lines, hints and nub (those have checks of their own,
   // which switch them back on with theirOwn())
   ownLinesOn = false; hintDone = 0xFFFF; menuHolds = 255;
+  ownTricksOn = false;                                   // nor tricks of its own (v0.11.5), which have checks of their own
 }
 static void theirOwn() { ownLinesOn = true; hintsLoad(); }
 static void makeSetUp() { sim::nvsLoad(); sim::wifiSaved = true; sim::nvs["setupDone"] = "1"; sim::nvsSave(); }
@@ -255,10 +256,11 @@ static void t_home_sleep() {
   CHECK(doorAnim == 0.0f, "fully out within a couple of seconds");
   run(10UL * 60000UL + 30000UL);
   CHECK(petInside && petAsleep(), "ten minutes later it has gone back in");
-  // PWR tap wakes it without doing a trick
+  // PWR tap wakes it, and (v0.11.5) opens the menu like any other PWR tap in the world
   float xp0 = xpF;
   pwrPress(150); run(700);
-  CHECK(!petInside && xpF == xp0, "a PWR tap wakes it (no trick while it was asleep)");
+  CHECK(!petInside && xpF == xp0 && ui == UI_MENU, "a PWR tap wakes it and opens the menu (no trick)");
+  ui = UI_WORLD;
   // tapping the house itself wakes it too
   awakeUntil = 0; run(25000);
   CHECK(petInside, "back indoors");
@@ -319,11 +321,11 @@ static void t_home_storm() {
   CHECK(!petInside && ball.on, "it comes out for the ball");
   run(20000);
   CHECK(petInside, "then back in");
-  // PWR tap: pops out for a moment
+  // PWR tap: the menu, as anywhere in the world (until v0.11.5 it popped out for a moment); it stays sheltered
   pwrPress(150); run(900);
-  CHECK(!petInside, "PWR tap in a storm: it pops out");
-  run(15000);
-  CHECK(petInside, "and returns");
+  CHECK(ui == UI_MENU && petInside, "PWR tap in a storm: the menu, and it stays in");
+  pwrPress(150); run(300);
+  CHECK(ui == UI_WORLD && petInside, "PWR again: back to the world, still sheltering");
   // a boop on the house is harmless
   tap(doorX(), groundY(doorX()) - 20); run(500);
   CHECK(!halted && ui == UI_HOUSE, "tapping the house in a storm: in to see it (v0.7)");
@@ -348,25 +350,48 @@ static void t_home_game_and_snack() {
 }
 
 // ---------- PWR and BOOT buttons ----------
+static void houseTapAt();
 static void t_pwr_tap() {
   bootLive(12);
   run(1600); fullNeeds(); needFun = 50; xpF = 0;
   float fun0 = needFun;
+  // v0.11.5: in the world a PWR tap opens the menu. It used to do a trick.
   pwrPress(150);
-  CHECK(needFun > fun0 && trickBusyUntil > millis(), "a PWR tap does a trick");
-  CHECK(xpF > 0, "tricks earn a little XP");
+  CHECK(ui == UI_MENU && menuPage == 0, "a PWR tap in the world opens the menu, at its first page");
+  CHECK(needFun <= fun0 && xpF == 0 && trickBusyUntil <= millis() && dCore.count[EV_TRICK] == 0, "and does no trick: no Fun, no XP, nothing in the diary");
+  CHECK(uiUntil > millis() + MENU_OPEN_MS - 2000, "the menu stays open as long as it does after a hold");
   pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR again closes it");
+  { uint8_t holds0 = menuHolds; pwrPress(150); CHECK(ui == UI_MENU && menuHolds == holds0, "opening it with PWR is not counted as having found the hold (the nub stays)"); pwrPress(150); }
+  // From every other screen it goes home, as before
+  int home = 0;
+  for (UiMode m : { UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+    ui = m; uiUntil = millis() + 60000; run(200);
+    pwrPress(150);
+    if (ui == UI_WORLD) home++;
+  }
+  CHECK(home == 6, "from the menu, the status card, Character, Friends, a thread and the send grid, PWR goes home");
+  houseTapAt(); run(1500);
+  if (ui == UI_HOUSE) { pwrPress(150); CHECK(ui == UI_WORLD, "and from inside the house"); }
+  else CHECK(false, "(the house did not open)");
+  CHECK(!halted, "short presses never power it off");
+  // A trick asked for (serial key q) is still play
+  run(4000); ui = UI_WORLD; fun0 = needFun = 50; xpF = 0;
+  key('q');
+  CHECK(needFun > fun0 && trickBusyUntil > millis(), "key q does a trick");
+  CHECK(xpF > 0, "tricks that are asked for earn a little XP");
+  key('q');
   CHECK(nearly(playKindXp[PLAY_OTHER], 0.5f), "tricks cannot be spammed (one every 1.6 s)");
   int seenSpin = 0, seenHop = 0, seenDance = 0;
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 30; i++) {
     run(3500);
-    pwrPress(120);
+    key('q');
     if (spinUntil > millis()) seenSpin++;
     if (hopT >= 0) seenHop++;
     if (danceUntil > millis()) seenDance++;
   }
+  if (!(seenSpin > 0 && seenHop > 0 && seenDance > 0)) printf("      spins %d, hops %d, dances %d, inside %d, ui %d\n", seenSpin, seenHop, seenDance, (int)petInside, (int)ui);
   CHECK(seenSpin > 0 && seenHop > 0 && seenDance > 0, "the tricks vary: spins, jumps and dances all turn up");
-  CHECK(!halted, "short presses never power it off");
   // menu and cards
   run(4000);
   holdAt(120, 60, 1100);
@@ -376,12 +401,13 @@ static void t_pwr_tap() {
   // the game
   key('g'); run(2500);
   pwrPress(100);
-  CHECK(petLift > 0 || jumpV > 0, "in the hop game the PWR button jumps");
+  CHECK((petLift > 0 || jumpV > 0) && ui == UI_WORLD, "in the hop game the PWR button jumps (and opens nothing)");
   key('g'); run(300);
   // sulking: no tricks
   run(4000); grumpyUntil = millis() + 8000; trickBusyUntil = 0; float fun1 = needFun = 50;
-  pwrPress(150);
+  key('q');
   CHECK(needFun <= fun1, "no tricks while it is sulking");
+  ui = UI_WORLD;
   // 900 ms+ is not a tap
   grumpyUntil = 0; trickBusyUntil = 0; fun1 = needFun = 50;
   pwrPress(1300);
@@ -962,7 +988,11 @@ static void t_nap_touch_pwr() {
   float xp0 = xpF; unsigned long tb0 = trickBusyUntil;
   pwrPress(200); run(300);
   CHECK(!napping && said("Woke from a nap: PWR"), "a PWR tap wakes it");
-  CHECK(trickBusyUntil != tb0 || xpF != xp0, "and does its trick");
+  CHECK(trickBusyUntil == tb0 && xpF == xp0 && ui == UI_WORLD, "and that is all: the press that wakes it does no trick and opens no menu (v0.11.5)");
+  pwrPress(200); run(100);
+  CHECK(ui == UI_MENU, "the next PWR tap opens the menu");
+  pwrPress(200); run(100);
+  CHECK(ui == UI_WORLD, "and the one after closes it");
   // the touch pin stuck low: it falls back to looking for touches on each timer wake
   run(11UL * 60000UL);
   CHECK(napping, "napping again");
@@ -1730,6 +1760,7 @@ static void t_soak() {
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
   const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAK";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
+  ownTricksOn = true;                                  // and so are tricks of its own
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -2508,7 +2539,7 @@ static void t_v111_events() {
   CHECK(ctxPart(c, "pet") == PET_NAME[petKind] && !ctxPart(c, "season").empty() && ctxPart(c, "lv") == std::to_string(level), "after everything it sent before");
   // No more than five, each short, and the whole thing within bounds
   key('t'); run(300);
-  pwrPress(200); run(2500);
+  key('q'); run(2500);
   sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200); sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(4000);
   key('g'); run(500); gameScore = 23; key('g'); run(500);
   c = ask(); ev = ctxPart(c, "ev");
@@ -2723,7 +2754,7 @@ static void t_v111_diary_noclock3() {
   CHECK(!timeOK && guessed(EV_SNACK) && dDays.n == 3 && (dDays.d[2].flags & DF_GUESS), "(restarted, still away: the guesses were kept as guesses)");
   key('f'); run(9000);
   CHECK(dDays.n == 3 && dDays.d[2].snacks == 2 && dCore.count[EV_SNACK] == 2, "still away: the same guessed day carries on");
-  pwrPress(200); run(2500);
+  key('q'); run(2500);
   CHECK(guessed(EV_TRICK) && dCore.count[EV_TRICK] == 1, "(and something new: a trick)");
   sim::wifiInRange = true; fetchNow = true; run(8000);
   CHECK(timeOK && !guessed(EV_TRICK), "home: this run's guess is put right");
@@ -3258,7 +3289,7 @@ static void t_v111_own_talk() {
   // Twenty minutes on, it has something to say about a trick
   ownRemarkAt = millis() - 21 * 60000UL;
   { int tricks0 = dCore.count[EV_TRICK];
-    pwrPress(200);
+    key('q');
     int idx = -1; for (int k = 0; k < 300 && idx < 0 && !halted; k++) { run(100); if (bubbleUp()) idx = ownIndex(sayText); }
     if (idx < 0 || !recentN || OWN[idx].arg != recent[0].kind) { printf("      tricks %d -> %d, said '%s' (%d), recent:", tricks0, (int)dCore.count[EV_TRICK], sayText, idx); for (int r = 0; r < recentN; r++) printf(" %d%s@%lus", (int)recent[r].kind, recent[r].told ? "t" : "", (millis() - recent[r].at) / 1000); printf("\n"); }
     CHECK(idx >= 0 && OWN[idx].when == OW_AFTER && recentN && OWN[idx].arg == recent[0].kind && dCore.count[EV_TRICK] == tricks0 + 1 &&
@@ -3408,7 +3439,7 @@ static void t_v111_own_off() {
       case 0: parkPet(120); tap(pet.x, petMidY()); break;
       case 1: key('f'); break;
       case 2: key('t'); break;
-      case 3: pwrPress(200); break;
+      case 3: key('q'); break;
       default: key('g'); run(300); key('g'); break;
     }
     for (int j = 0; j < 40; j++) { run(100); if (bubbleUp()) spoke = true; }
@@ -4023,6 +4054,66 @@ static void t_v115_bubble() {
   CHECK(!saySticky && !sayText[0], "at bedtime the \"...\" goes with it");
 }
 
+// ---------- v0.11.5: tricks are its own idea now (PWR opens the menu) ----------
+// Minutes of it being watched or not, counting the tricks it does by itself
+static int ownTricksOver(int minutes, bool touched, float needs) {
+  int n = 0; unsigned long busy0 = trickBusyUntil;
+  for (int sec = 0; sec < minutes * 60 && !halted; sec++) {
+    needFood = needFun = needLove = needs;
+    if (touched) lastTouchAt = millis();
+    bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL;
+    run(1000);
+    if (trickBusyUntil != busy0) { n++; busy0 = trickBusyUntil; }
+  }
+  return n;
+}
+static void t_v115_own_tricks() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); noNaps = true;
+  ownTricksOn = true; xpF = 0; level = 1;
+  float xp0 = xpF;
+  unsigned long first = 0, prev = 0, minGap = 0xFFFFFFFFUL; int n = 0; unsigned long busy0 = trickBusyUntil, t0 = millis();
+  for (int sec = 0; sec < 40 * 60; sec++) {                    // forty minutes with someone there and all needs full
+    fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL;
+    run(1000);
+    if (trickBusyUntil != busy0) { busy0 = trickBusyUntil; n++; if (!first) first = millis() - t0; if (prev) minGap = std::min(minGap, millis() - prev); prev = millis(); }
+  }
+  printf("      forty minutes, happy, with someone there: %d tricks of its own, the first after %lu s, never closer than %lu s\n", n, first / 1000, minGap / 1000);
+  CHECK(n >= 6 && n <= 14, "happy and watched, it does a trick of its own every few minutes (7 to 13 in forty minutes)");
+  CHECK(first >= 100000UL && minGap >= (unsigned long)TRICK_OWN_MIN_S * 1000UL - 2000, "never sooner than three minutes after the last one");
+  CHECK(xpF == xp0 && nearly(playKindXp[PLAY_OTHER], 0) && dCore.count[EV_TRICK] == 0, "its own tricks earn no XP and are not written in the diary");
+  lastTouchAt = lastMotionAt = millis() - 6 * 60000UL;
+  CHECK(ownTricksOver(30, false, 100) == 0, "nobody has touched it for five minutes: no tricks to an empty room");
+  CHECK(ownTricksOver(30, true, 70) == 0, "not happy (needs at 70): no tricks");
+  CHECK(ownTricksOver(12, true, 100) >= 1, "happy and touched again: they come back");
+  ui = UI_MENU;
+  { int n2 = 0; unsigned long b = trickBusyUntil; for (int sec = 0; sec < 15 * 60; sec++) { fullNeeds(); lastTouchAt = millis(); ui = UI_MENU; uiUntil = millis() + 60000; run(1000); if (trickBusyUntil != b) { n2++; b = trickBusyUntil; } }
+    CHECK(n2 == 0, "none while the menu is open"); }
+  ui = UI_WORLD;
+  say("A line on the screen.", 0);
+  { int n3 = 0; unsigned long b = trickBusyUntil; for (int sec = 0; sec < 40; sec++) { fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextOwnTrickAt = millis(); run(1000); if (trickBusyUntil != b) { n3++; b = trickBusyUntil; } }
+    CHECK(n3 == 0, "none while its speech bubble is up"); }
+  unsay();
+  ownTricksOn = false;
+  CHECK(ownTricksOver(15, true, 100) == 0, "(and the rig's switch really switches them off)");
+  ownTricksOn = true;
+  // The flip that level 6 brings still turns up
+  level = 6; bool flipped = false;
+  for (int sec = 0; sec < 90 * 60 && !flipped; sec++) { fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL; run(1000); if (hopHeight == 24 && hopT >= 0) flipped = true; }
+  CHECK(flipped, "at level 6 the flip is among them");
+  // Asleep at night: none
+  setHour(23.5f); awakeUntil = 0; run(120000);
+  { unsigned long b = trickBusyUntil; nextOwnTrickAt = millis(); for (int sec = 0; sec < 300; sec++) { fullNeeds(); run(1000); }
+    CHECK(petAsleep() && trickBusyUntil == b, "none while it sleeps"); }
+}
+static void t_v115_own_tricks_demo() {
+  boot(); run(2000);                                           // never set up: the demo
+  ownTricksOn = true; noNaps = true;
+  bool was = everSetUp; int n = ownTricksOver(20, true, 100);
+  if (was || n) printf("      set up %d, tricks %d, halted %d (%s)\n", (int)was, n, (int)halted, haltWhy.c_str());
+  CHECK(!was && n == 0, "before it is set up it does none (a wrapped unit poked on the bench)");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4037,7 +4128,7 @@ static std::vector<Test> tests = {
   { "home: every scene and creature", { t_home_scenes } },
   { "home: shelters from storms", { t_home_storm } },
   { "home: game and charging at night", { t_home_game_and_snack } },
-  { "PWR button: tap = trick", { t_pwr_tap } },
+  { "PWR button: tap = menu (it was a trick until v0.11.5)", { t_pwr_tap } },
   { "PWR button: hold = off", { t_pwr_hold_off } },
   { "PWR button: switch-on press", { t_pwr_boot_press_ignored } },
   { "BOOT button: rescue only", { t_boot_button } },
@@ -4146,6 +4237,8 @@ static std::vector<Test> tests = {
   { "v0.11.5: round-screen rules, the checker", { t_v115_round_checker } },
   { "v0.11.5: round-screen rules, where today's screens stand", { t_v115_round_audit } },
   { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
+  { "v0.11.5: tricks of its own", { t_v115_own_tricks } },
+  { "v0.11.5: no tricks of its own before setup", { t_v115_own_tricks_demo } },
 };
 
 int main(int argc, char** argv) {

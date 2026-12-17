@@ -548,6 +548,7 @@ float vbatHist[4] = { 0, 0, 0, 0 };
 unsigned long nextBatAt = 0, nextBatHistAt = 0, lowBatSince = 0;
 float blNow = 0;
 bool pwrArmed = false;
+bool pwrWokeIt = false;            // the press that is down ended a nap: when it is let go it does nothing more
 bool everSetUp = false;            // the setup page has been filled in at least once
 unsigned long pwrDownAt = 0;
 char unitId[8] = "";               // this unit's ID: the last six digits of its chip address
@@ -2222,16 +2223,18 @@ void doPet(unsigned long now) {                       // one stroke
   playXp(PLAY_PET, 0.5f);
 }
 
-// A trick, picked at random: the PWR button's job (serial key q)
-void doTrick(unsigned long now) {
+// A trick, picked at random. Until v0.11.5 this was the PWR button's job. PWR opens the menu now, so a trick is
+// its own idea (ownTrickTick, further down); serial key q still asks for one. One it was asked for counts as
+// play (a little Fun, a little XP, a line in the diary). One of its own is only something to watch.
+void trickNow(unsigned long now, bool asked) {
   static int lastTrick = -1;
   if (now < trickBusyUntil || now < eatUntil || now < dizzyUntil || gameOn || petInside) return;
   if (now < grumpyUntil) {                            // sulking: no tricks
-    spawnFx(FX_PUFF, pet.x, petTopY(), 0, -18, 0.6f, { 70, 72, 90 });
+    if (asked) spawnFx(FX_PUFF, pet.x, petTopY(), 0, -18, 0.6f, { 70, 72, 90 });
     return;
   }
   trickBusyUntil = now + 1600;
-  happened(EV_TRICK);
+  if (asked) happened(EV_TRICK);
   int kinds = level >= LV_FLIP ? 6 : 5;               // level 6 adds the flip
   int t = (int)random(kinds);
   if (t == lastTrick) t = (t + 1) % kinds;            // never the same one twice running
@@ -2248,13 +2251,34 @@ void doTrick(unsigned long now) {
     default: startHop(10); confetti(pet.x, petTopY()); sfxCatch(); break;                          // party popper
   }
   gotoUntil = 0;
+  if (!asked) return;
   gainNeed(needFun, 1.0f);
   playXp(PLAY_OTHER, 0.5f);
+}
+void doTrick(unsigned long now) { trickNow(now, true); }
+
+// A trick of its own, now and then, for someone who is there: it is happy, it was touched in the last five
+// minutes, and nothing else is going on. Every three to six minutes at most.
+#define TRICK_OWN_MIN_S   180
+#define TRICK_OWN_MAX_S   360
+#define TRICK_OWN_NEAR_MS 300000UL
+bool ownTricksOn = true;                      // (the desktop rig switches this off for checks that are about other things)
+unsigned long nextOwnTrickAt = 0;
+void ownTrickTick(unsigned long now, bool idle) {
+  if (!nextOwnTrickAt) nextOwnTrickAt = now + (unsigned long)random(TRICK_OWN_MIN_S, TRICK_OWN_MAX_S + 1) * 1000UL;
+  if (now < nextOwnTrickAt) return;
+  bool watched = everSetUp && now - lastTouchAt < TRICK_OWN_NEAR_MS;
+  bool clear = idle && mood == M_HAPPY && !petAsleep() && !petInside && !hideState && waveT < 0 && now >= sayUntil && now >= labelUntil;
+  if (!ownTricksOn || !watched || !clear) { nextOwnTrickAt = now + 20000UL; return; }   // not now: look again in a while
+  nextOwnTrickAt = now + (unsigned long)random(TRICK_OWN_MIN_S, TRICK_OWN_MAX_S + 1) * 1000UL;
+  trickNow(now, false);
 }
 
 void gameJump();                              // defined further down, with the hop game
 
-// A short press of the PWR button, the one button you can reach once it is in its case
+// A short press of the PWR button, the one button you can reach once it is in its case.
+// In the world it opens the menu (v0.11.5; it used to do a trick). On any other screen it goes home.
+// In the hop game it is still the jump button. Held for two seconds it switches off.
 void pwrTap(unsigned long now) {
   bool wasAsleep = petAsleep();
   friendTrySoon(now, true);
@@ -2263,13 +2287,8 @@ void pwrTap(unsigned long now) {
   stayUp(now);
   if (ui != UI_WORLD) { ui = UI_WORLD; return; }      // closes a card or the menu
   if (gameOn) { gameJump(); return; }                 // in the hop game it is a jump button
-  if (wasAsleep) { sfxYawn(); return; }               // wakes it, and out it comes
-  if (petInside) {                                    // sheltering from a storm: it pops out for a moment
-    gotoX = clampf(doorX() - 34, 40, 200);
-    gotoUntil = now + 5000;
-    return;
-  }
-  doTrick(now);
+  if (wasAsleep) sfxYawn();                           // (it also wakes it, and out it comes)
+  ui = UI_MENU; menuPage = 0; uiUntil = now + MENU_OPEN_MS;
 }
 
 void doShake(unsigned long now) {
@@ -2621,6 +2640,7 @@ void careTick(float dt, unsigned long now) {
               weather == favWeatherNow() ? Col{ 236, 64, 100 } : Col{ 255, 226, 110 });
     }
   }
+  ownTrickTick(now, idle);
   if (idle && now > nextQuirkAt && mood >= M_OKAY) {
     nextQuirkAt = now + (unsigned long)(random(40000, 90000) / pep);
     quirkUntil = now + 1100;
@@ -5153,14 +5173,15 @@ void updatePower(unsigned long now) {
   float target = (petAsleep() && now - lastTouchAt > 12000) ? BRIGHT_SLEEP : BRIGHT_DAY;
   blNow += (target - blNow) * 0.08f;
   ledcWrite(PIN_BL, (uint32_t)(blNow * 10.23f));
-  // PWR button: a short press is a trick, a 2-second hold powers off
+  // PWR button: a short press opens the menu (or goes home, or jumps: see pwrTap), a 2-second hold powers off
   bool pressed = digitalRead(PIN_PWR_KEY) == LOW;
   if (!pwrArmed) { if (!pressed && now > 1500) pwrArmed = true; }      // ignore the press that switched it on
   else if (pressed) {
     if (!pwrDownAt) pwrDownAt = now;
     else if (now - pwrDownAt > 2000) powerOff("PWR button");
   } else {
-    if (pwrDownAt && now - pwrDownAt >= 40 && now - pwrDownAt < 900) pwrTap(now);
+    if (pwrWokeIt) { pwrWokeIt = false; lastTouchAt = now; }           // the press that ended a nap: awake, and that is all
+    else if (pwrDownAt && now - pwrDownAt >= 40 && now - pwrDownAt < 900) pwrTap(now);
     pwrDownAt = 0;
   }
 }
@@ -5250,6 +5271,7 @@ void napEnd(unsigned long now, const char* why) {
   snprintf(note, sizeof(note), "%s; %lu min", why, mins);
   logLine("nap over", note);
   Serial.printf("Woke from a nap: %s, after %lu min.\n", why, mins);
+  if (strcmp(why, "PWR") == 0) pwrWokeIt = true;        // that press woke it; it does not open the menu as well
   napEndMoved = strcmp(why, "moved") == 0;
   napTravel = false;
   if (mins >= 10) happened(EV_WOKE);

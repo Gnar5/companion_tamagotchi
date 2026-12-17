@@ -57,10 +57,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.11.2 | Naps fixed for one personality in five: a creature whose habit is to wiggle now and then counted its own wiggle as company and never napped by day, so it ran flat in under 9 hours. Only music it hears or plays now keeps it up. |
 | v0.11.3 | The setup network carries the unit's ID (`Companion-Setup-D0C258`), shown on the setup screen, so that units opened together are not mixed up. |
 | v0.11.4 | Tapping the envelope plays the missed messages again (the paper plane, then the thing itself) instead of opening the thread, which only showed a list. They then count as read; the thread is under Menu > Friends. If the creature is indoors or asleep the thread opens as before. |
+| v0.11.5 | The first piece of the visual redesign, and two changes to how it behaves. What it says on its own shrinks to three dots after 45 seconds: tap the dots to read the line again, tap anywhere else to put them away. A short press of PWR in the world now opens the menu (it used to do a trick); on any other screen it still goes home, in the hop game it still jumps, and the press that wakes it from a nap only wakes it. Tricks are its own idea now: happy, and touched in the last five minutes, it does one by itself every three to six minutes. Under the hood: round-screen layout rules as shared code (content inside 90% of the radius, text inside 83%, tap targets at least 44 canvas pixels), which every redrawn screen will use. The desktop rig now draws text with the real fonts. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.4, released Dec 16 to the four test boards only: 774924, D0C258, 7743A0, 7743E0)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.5, released Dec 17 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -109,6 +110,7 @@ Three tracks: reliability (hardware, battery, networking, firmware), design (the
 - A name of its own, from the setup page, that can be changed later without losing anything
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
+- Does a trick of its own every few minutes (a spin, a jump, a little dance, blown kisses, a party popper, and a flip from level 6) when it is happy and someone has touched it lately
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
 - Naps when left alone and still for 10 minutes: dark screen, sleeping processor, wakes when moved, touched or on PWR
 - Shelters indoors in a storm and peeks out of the door
@@ -159,6 +161,7 @@ The screen shows "Setup". On a phone, join the WiFi network the screen names, `C
 | Do this | It does this |
 |---|---|
 | Tap the creature | Boop. Five fast pokes makes it grumpy for a bit. |
+| Tap the three dots above its head | Shows again what it said (a line it says on its own shrinks to three dots after 45 seconds). A tap anywhere else puts them away. |
 | Tap, tap, hold the creature | A secret trick |
 | Tap the house | Go inside. Tap the bowl for a snack; tap the door or swipe down to come back out. |
 | Rub the creature | Petting: hearts, fills Love. A quick little rub counts too. |
@@ -173,7 +176,7 @@ The screen shows "Setup". On a phone, join the WiFi network the screen names, `C
 | Tap the envelope | Opens the thread with whoever sent the unread message. |
 | Shake the toy | It gets dizzy |
 | Pick it up or move it | Wakes it from a nap |
-| PWR button, tap | It does a trick (in the hop game: jump) |
+| PWR button, tap | Opens the menu. On any other screen it goes home; in the hop game it jumps; the press that wakes it from a nap only wakes it. |
 | PWR button, hold 2 s | Saves and powers off |
 | BOOT button | Tap = time. Hold 6 s = setup screen. |
 
