@@ -24,7 +24,9 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 | `fake/*.h`, `fake/*.hpp` | One-line stubs so the sketch's `#include` lines resolve to the fake board. |
 | `tests.cpp` | The checks, a random soak, and the picture dumps. It includes the sketch directly, so tests can read and set the sketch's own variables. |
 | `run.sh` | Builds and runs. |
-| `sheet.py` | Tiles dumped frames into one picture: `python3 sheet.py out/sheet.png sleep_desert storm_city ...` |
+| `fake/real_fonts.h` | The firmware's five fonts, letter by letter, generated from the real library. See `fonts/README.md`. |
+| `fonts/` | How `real_fonts.h` is made, and the proof that the rig's text matches the library's (`fonts/verify.sh`). Not needed to run the checks. |
+| `sheet.py` | Tiles dumped frames into one labelled picture, each stretched to 412x412 the way the firmware stretches it and cut to the round glass: `python3 sheet.py out/sheet.png --title "..." sleep_desert "status_card=Status card" ...` (`--zones` draws the safe zones) |
 
 ## How it works
 
@@ -33,7 +35,7 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 - **Losing power or going to deep sleep** throws `SimHalt`; a test sees `halted` and the reason.
 - **Light sleep (naps)** moves the clock by the timer wake-up, or wakes at once for a pressed PWR button or a finger if those wake-ups are on. `sim::holdPwr`, `sim::holdBl`, `sim::wakeTouch`, `sim::sleptMs` show what the sketch set up; `sim::accelX` tilts the board; `sim::tpIntStuck` holds the touch pin low with nothing to report. Deep sleep with a nap's wake-ups still set is reported as a halt reason, so that mistake fails checks.
 - **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
-- **Text is drawn as blocks**, not letters, each a fixed width for its font. That is enough to see where text lands, but not whether real letters fit or how they look. Every piece of text a frame draws is also recorded (`sim::texts`: what it said and the box it filled), so a check can ask what was on the screen and where: `drawNow()`, then `drew("...")`, `textInside(left, right)` or `textOnRound()`.
+- **Text is drawn with the real fonts.** The canvas draws the same letters, with the same widths, as the five LovyanGFX fonts the firmware uses (`fake/real_fonts.h`, dumped from the library itself; `fonts/` has the dump, the comparison with the real library, and what is and is not covered). So `textWidth()` gives the board's answer, the sketch picks the same font and the same line breaks as on the board, and a picture shows whether text fits. Everything that is not text (circles, rounded boxes, arcs) is still the rig's own approximation. Every piece of text a frame draws is also recorded (`sim::texts`: what it said, its font, the box the library lays it out in, and the box of the dots it really lit), so a check can ask what was on the screen and where: `drawNow()`, then `drew("...")`, `textInside(left, right)` or `textOnRound()`. `sim::oddLetters` counts letters the fonts do not have.
 - **Its own lines, the hints and the menu nub are switched off after each start-up** (`boot()` does it), so that checks about other things are not interrupted by a speech bubble or a label. A check that is about them calls `theirOwn()` to switch them back on. The soak runs with all of them on.
 - **The settings store can run short or fail**: `sim::nvsFree` is what it says it has free (on the board that count includes a spare page of 126), and `sim::nvsFailBytes` makes writing a block fail.
 - **The setup page is faked**: `sim::portalOwner`, `sim::portalPetName`, `sim::portalPet` and the rest are what the person "types", `sim::portalTalk` is the "Let it talk" tick box, and `sim::portalTalkBox = false` is a page with no such box at all.
@@ -42,7 +44,7 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 
 ## What it cannot tell you
 
-That the sketch compiles in the Arduino IDE with the real libraries, how anything looks on the real glass, what the real touch chip, buttons, mic, speaker or battery do, frame rate, or whether secure connections work from the board. Those are only proven on hardware.
+That the sketch compiles in the Arduino IDE with the real libraries, how anything looks on the real glass (the pictures show the right letters in the right places, stretched as the firmware stretches them, but not the glass itself: its brightness, its dot size, the rim of the case, or how small text reads at arm's length), what the real touch chip, buttons, mic, speaker or battery do, frame rate, or whether secure connections work from the board. Those are only proven on hardware.
 
 ## Adding a check
 

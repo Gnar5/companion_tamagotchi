@@ -89,7 +89,11 @@ namespace sim {
   // The friend relay: tests plug in a function that answers POST /sync (status, and the reply text)
   inline std::function<int(const std::string& url, const std::string& body, std::string& reply)> relay;
   inline std::vector<std::string> relayPosts;    // the bodies sent to the relay
-  struct Drawn { std::string t; int x, y, w, h; }; // a piece of text the sketch drew: what it said, and the box it filled
+  // A piece of text the sketch drew: what it said, the box the library lays it out in (x, y, w, h: the full
+  // width of the text and the full height of the font), which font, and the box of the dots it really lit
+  // (ix0..ix1, iy0..iy1; ix1 < ix0 when it lit none, as for a line of spaces).
+  struct Drawn { std::string t; int x, y, w, h; const char* font; int ix0, iy0, ix1, iy1; };
+  inline long oddLetters = 0;                    // letters drawn or measured that the fonts do not have (not plain ASCII)
   inline std::vector<Drawn> texts;               // the most recent ones (a test clears this, runs a frame, then looks)
 }
 inline bool simUsbHost = false;
@@ -612,11 +616,11 @@ class Arduino_GFX {
 class Arduino_SPD2010 : public Arduino_GFX { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
 
 // ---------- The in-memory canvas (a small software renderer standing in for LovyanGFX) ----------
-namespace lgfx { struct IFont { int w, h; }; }
-namespace fonts {
-  inline const lgfx::IFont Font0 = { 6, 8 }, Font2 = { 7, 16 }, Font4 = { 14, 26 };
-  inline const lgfx::IFont FreeSansBold9pt7b = { 10, 18 }, FreeSansBold12pt7b = { 13, 24 };
-}
+// Text is the exception: it is drawn with the library's own letters. real_fonts.h holds the five fonts the
+// firmware uses (fonts::Font0, Font2, Font4, FreeSansBold9pt7b, FreeSansBold12pt7b), dumped from the real
+// library, and textWidth() and drawString() below follow the library's own layout rules, so a piece of text
+// is as wide here as on the board and lights the same dots. test/fonts/ has the dump and the comparison.
+#include "real_fonts.h"
 #define TFT_WHITE 0xFFFF
 #define TFT_BLACK 0x0000
 enum textdatum_t { top_left, middle_center, middle_left, middle_right };
@@ -699,19 +703,48 @@ class LGFX_Sprite {
   void setFont(const lgfx::IFont* f) { font = f; }
   void setTextDatum(int d) { datum = d; }
   void setTextColor(uint16_t c) { textCol = c; }
-  int textWidth(const char* t) { return (int)strlen(t) * font->w; }
-  int fontHeight() { return font->h; }
-  void drawString(const char* t, int x, int y) {         // letters are drawn as little blocks: enough to see where text lands
-    int w = textWidth(t), h = font->h;
-    if (datum == middle_center) { x -= w / 2; y -= h / 2; }
-    else if (datum == middle_left) y -= h / 2;
-    else if (datum == middle_right) { x -= w; y -= h / 2; }
-    if (sim::texts.size() > 400) sim::texts.erase(sim::texts.begin(), sim::texts.begin() + 200);
-    sim::texts.push_back({ t, x, y, w, h });
-    int n = (int)strlen(t);
-    for (int i = 0; i < n; i++) {
-      if (t[i] == ' ') continue;
-      fillRect(x + i * font->w + 1, y + h / 4, font->w - 2, h / 2, textCol);
+  // One letter of the text at p, which is moved past it. Letters the fonts do not have (anything outside plain
+  // ASCII: an accented letter arrives as a UTF-8 sequence and counts as one) get the font's stand-in.
+  static const lgfx::Glyph* nextGlyph(const lgfx::IFont* f, const unsigned char*& p) {
+    while (*p && *p < 0x20) p++;                          // the library skips control characters
+    if (!*p) return nullptr;
+    unsigned c = *p++;
+    if (c >= 0xC0) { while ((*p & 0xC0) == 0x80) p++; sim::oddLetters++; return &f->g[95]; }
+    if (c > 126) { sim::oddLetters++; return &f->g[95]; }
+    return &f->g[c - 32];
+  }
+  int textWidth(const char* t) {                         // LGFXBase::text_width at size 1
+    if (!t) return 0;
+    int left = 0, right = 0;
+    const unsigned char* p = (const unsigned char*)t;
+    while (const lgfx::Glyph* g = nextGlyph(font, p)) {
+      if (left == 0 && right == 0 && g->xoff < 0) left = right = -g->xoff;
+      right = left + std::max<int>(g->adv, g->width + g->xoff);
+      left += g->adv;
     }
+    return right;
+  }
+  int fontHeight() { return font->h; }
+  void drawString(const char* t, int x, int y) {         // LGFXBase::draw_string at size 1, no background
+    if (!t) return;
+    int w = textWidth(t), h = font->h, sumX = 0;
+    const unsigned char* p = (const unsigned char*)t;
+    if (const lgfx::Glyph* g = nextGlyph(font, p)) { if (g->xoff < 0) sumX = -g->xoff; }
+    if (datum != top_left) y -= h >> 1;
+    if (datum == middle_center) x -= w >> 1;
+    else if (datum == middle_right) x -= w;
+    int ix0 = 1 << 20, iy0 = 1 << 20, ix1 = -(1 << 20), iy1 = -(1 << 20);   // the dots actually lit (may be none)
+    p = (const unsigned char*)t;
+    while (const lgfx::Glyph* g = nextGlyph(font, p)) {
+      int gx = x + sumX + g->bx, gy = y + g->by;
+      const uint32_t* rows = font->rows + g->row;
+      for (int r = 0; r < g->bh; r++) for (int c = 0; c < g->bw; c++) if (rows[r] >> c & 1) {
+        px(gx + c, gy + r, textCol);
+        ix0 = std::min(ix0, gx + c); ix1 = std::max(ix1, gx + c); iy0 = std::min(iy0, gy + r); iy1 = std::max(iy1, gy + r);
+      }
+      sumX += g->adv;
+    }
+    if (sim::texts.size() > 400) sim::texts.erase(sim::texts.begin(), sim::texts.begin() + 200);
+    sim::texts.push_back({ t, x, y, w, h, font->name, ix0, iy0, ix1, iy1 });
   }
 };

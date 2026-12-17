@@ -3759,6 +3759,59 @@ static void t_pictures_v111() {
   menuHolds = 0; setHour(23.2f); awakeUntil = millis() + 600000UL; run(3000); parkPet(120); showLabelFor(HINT_TEXT[H_STATUS], 3200); run(100); dumpFrame("v111_night_hint");
 }
 
+// ---------- The rig's own text: the real fonts ----------
+// The numbers below were read from the real library (LovyanGFX 1.3.1, compiled for the desktop by
+// fonts/verify.sh): how wide each piece of text is, how tall its font, and the box of the dots it lights.
+// They pin the rig's text to the library's, so that nobody can quietly go back to guessing.
+struct FontAnchor { const lgfx::IFont* f; int datum, x, y; const char* t; int w, h, x0, y0, x1, y1; };
+static void t_rig_fonts() {
+  boot();
+  static const FontAnchor A[] = {
+    { &fonts::Font0, middle_center, 120, 120, "Hold a finger down for more", 162, 8, 39, 116, 199, 123 },
+    { &fonts::Font2, middle_center, 120, 120, "Biscuit the kitten", 106, 16, 67, 115, 171, 124 },
+    { &fonts::Font2, middle_left, 30, 100, "You: wave", 62, 16, 30, 95, 90, 104 },
+    { &fonts::Font4, middle_center, 120, 60, "12:45", 63, 26, 92, 49, 150, 65 },
+    { &fonts::FreeSansBold9pt7b, middle_center, 120, 120, "Sam's kitten", 106, 18, 68, 112, 171, 124 },
+    { &fonts::FreeSansBold9pt7b, middle_right, 200, 150, "Send", 44, 18, 157, 142, 198, 154 },
+    { &fonts::FreeSansBold12pt7b, middle_center, 120, 70, "Friends 3", 108, 23, 68, 59, 173, 76 },
+    { &fonts::FreeSansBold12pt7b, top_left, 10, 10, "Character", 113, 23, 11, 10, 122, 27 },
+    { &fonts::Font2, middle_center, 120, 120, "WWWWWWWWWWWW", 120, 16, 60, 115, 178, 124 },
+    { &fonts::Font2, middle_center, 120, 120, "iiiiiiiiiiii", 48, 16, 97, 116, 141, 124 },
+    { &fonts::FreeSansBold9pt7b, middle_center, 120, 120, "Jj", 15, 18, 114, 112, 126, 128 },
+  };
+  int wrongW = 0, wrongH = 0, wrongBox = 0, wrongDots = 0;
+  for (const FontAnchor& a : A) {
+    canvas.setFont(a.f); canvas.setTextDatum(a.datum); canvas.setTextColor(0xFFFF);
+    canvas.fillScreen(0);
+    sim::texts.clear();
+    int w = canvas.textWidth(a.t);
+    canvas.drawString(a.t, a.x, a.y);
+    if (w != a.w) { wrongW++; printf("      \"%s\" in %s is %d wide here, %d in the library\n", a.t, a.f->name, w, a.w); }
+    if (canvas.fontHeight() != a.h) wrongH++;
+    const sim::Drawn& d = sim::texts.back();
+    if (d.ix0 != a.x0 || d.iy0 != a.y0 || d.ix1 != a.x1 || d.iy1 != a.y1) { wrongBox++; printf("      \"%s\" in %s lights %d,%d to %d,%d here; %d,%d to %d,%d in the library\n", a.t, a.f->name, d.ix0, d.iy0, d.ix1, d.iy1, a.x0, a.y0, a.x1, a.y1); }
+    int x0 = 999, y0 = 999, x1 = -1, y1 = -1;                 // and the dots are really on the canvas, where it says
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) if (cbuf[y * 240 + x]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x0 != a.x0 || y0 != a.y0 || x1 != a.x1 || y1 != a.y1) wrongDots++;
+    if (std::string(d.font) != a.f->name || d.w != a.w || d.h != a.h) wrongBox++;
+  }
+  CHECK(wrongW == 0, "every piece of text is as wide as the real library makes it");
+  CHECK(wrongH == 0, "every font is as tall as in the library (8, 16, 26, 18 and 23)");
+  CHECK(wrongBox == 0, "each piece of text is recorded with its font and the box of the dots it lit, as the library lights them");
+  CHECK(wrongDots == 0, "and those dots are on the canvas");
+  canvas.setFont(&fonts::Font2);
+  CHECK(canvas.textWidth("WWWW") > 2 * canvas.textWidth("iiii"), "letters have their own widths: W is far wider than i");
+  canvas.setFont(&fonts::Font0);
+  CHECK(canvas.textWidth("WWWW") == 24 && canvas.textWidth("iiii") == 24, "except in the smallest font, where every letter is 6 wide");
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  CHECK(canvas.textWidth("") == 0 && canvas.textWidth("a b") == canvas.textWidth("ab") + 5, "an empty text has no width, and a space has one (5 in this font)");
+  long odd0 = sim::oddLetters;
+  canvas.drawString("Biscuit", 120, 120);
+  CHECK(sim::oddLetters == odd0, "plain letters are all in the fonts");
+  int plain = canvas.textWidth("Jos"), withAccent = canvas.textWidth("Jos\xC3\xA9");
+  CHECK(sim::oddLetters == odd0 + 1 && withAccent > plain, "a letter the fonts lack is counted, as one letter, and takes room");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -3877,6 +3930,7 @@ static std::vector<Test> tests = {
   { "v0.11.2: a unit that wiggles naps", { t_v112_wiggle } },
   { "v0.11.2: every habit naps, music keeps them up", { t_v112_habit0, t_v112_habit1, t_v112_habit2, t_v112_habit3, t_v112_habit4 } },
   { "v0.11.3: a setup network named for each unit", { t_v113_ssid_a, t_v113_ssid_b, t_v113_ssid_c } },
+  { "rig: real fonts", { t_rig_fonts } },
 };
 
 int main(int argc, char** argv) {
