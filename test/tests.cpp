@@ -1960,7 +1960,7 @@ static void t_v11_status() {
   CHECK(textInside(42, 198), "nothing on the second page runs past the card (the battery line used to)");
   swipe(160, 120, 80, 120, 150);
   CHECK(ui == UI_STATUS && statusPage == 0, "a sideways swipe turns the page too");
-  tap(20, 120);
+  tap(5, 120);                                                          // (the card is round since v0.11.9: beside it is the rim)
   CHECK(ui == UI_WORLD, "a tap beside the card closes it");
   swipe(120, 150, 120, 80, 200); tap(120, 120); pwrPress(150);
   CHECK(ui == UI_WORLD, "so does the PWR button");
@@ -4351,6 +4351,98 @@ static void t_v118_menu_does() {
   ui = UI_WORLD;
 }
 
+// ---------- v0.11.9: the status card as a character profile ----------
+static uint16_t px565(Col c) { uint16_t v = c565(c); return (uint16_t)((v >> 8) | (v << 8)); }   // a color as the canvas stores it
+static uint16_t pxAt(int x, int y) { return cbuf[y * 240 + x]; }
+static void cardOpen(int page = 0) { ui = UI_WORLD; labelUntil = 0; openStatus(millis()); statusPage = page; uiUntil = millis() + 600000UL; drawNow(); }
+static void t_v119_profile() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  petName = "Biscuit"; ownerName = "Sam"; level = 3; xpF = 62; needFood = 100; needFun = 60; needLove = 20; bestScore = 12;
+  swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(ui == UI_STATUS && statusPage == 0, "swipe up: the card, on its first page");
+  CHECK(drew("Biscuit the kitten") && drew("Lv 3") && drew("Lv 4: Crown + art"), "its name, its level, and what the next level brings");
+  { char like[40]; snprintf(like, sizeof(like), "%s, loves %s", pepWord(), favWord()); CHECK(drew(like), "and what it is like"); }
+  { char batt[20]; batteryText(batt, sizeof(batt));
+    CHECK(!drew(batt) && !drew("attery") && !drew("USB") && !drew("Version") && !drew("Unit ") && !drew("%"), "nothing about the toy on this page"); }
+  CHECK(roundFaults(true).total() == 0 && targetN == 1, "by the round-screen rules: all text inside 83%, and the card as the one thing to tap");
+  CHECK(pxAt(120, 16) == px565(C_CREAM) && pxAt(120, 224) == px565(C_CREAM) && pxAt(16, 120) == px565(C_CREAM), "a round card that fills the glass");
+  CHECK(pxAt(120, 11) != px565(C_CREAM) && pxAt(11, 120) != px565(C_CREAM) && pxAt(228, 120) != px565(C_CREAM) && CARD_R < ROUND_R * SAFE_CONTENT, "and stays inside 90% of the radius");
+  { int creature = 0;                                         // the portrait: something other than its backdrop, inside the round window
+    for (int y = 24; y <= 80; y++) for (int x = 92; x <= 148; x++) if (hypotf(x - 120, y - 52) < 28 && pxAt(x, y) != px565(C_STAGE)) creature++;
+    CHECK(creature > 250 && pxAt(120, 20) == px565(C_HONEY), "its portrait in a round window with a honey rim"); }
+  CHECK(pxAt(80, 147) == px565(C_HONEY) && pxAt(80, 162) == px565(C_MINT) && pxAt(80, 177) == px565(C_BERRY), "a bar for each need, each in its own color: honey, mint, berry");
+  CHECK(pxAt(190, 147) == px565(C_HONEY) && pxAt(190, 162) != px565(C_MINT) && pxAt(120, 177) != px565(C_BERRY) && pxAt(90, 177) == px565(C_BERRY), "as full as the need: food full, fun 60, love 20");
+  { int x0 = 0; for (auto& t : sim::texts) if (t.t == "Lv 3") x0 = t.ix1 + 8;     // the level bar: 62 XP is halfway from 35 to 90
+    CHECK(x0 && pxAt(x0 + 6, 130) == px565(C_STAGE) && pxAt((x0 + 196) / 2 - 8, 130) == px565(C_STAGE) && pxAt((x0 + 196) / 2 + 8, 130) != px565(C_STAGE) && pxAt(190, 130) != px565(C_STAGE), "the level bar is half full halfway to the next level"); }
+  dumpFrame("v119_profile");
+  // Every level's reward line, every creature and hat, every need from empty to full: all inside the rules
+  { int bad = 0;
+    for (int lv = 1; lv <= 20; lv++) { level = lv; xpF = LEVEL_XP[lv - 1] + 1; cardOpen(); if (roundFaults(true).total()) bad++; if (lv < 20 && !drew("Lv ")) bad++; }
+    CHECK(bad == 0, "levels 1 to 20: the level and the next reward always fit");
+    level = 20; xpF = 1950; bestScore = 12; cardOpen();
+    CHECK(drew("Lv 20") && drew("Best hop score 12") && !drew("Lv 21") && pxAt(190, 130) == px565(C_STAGE), "at level 20: a full bar, and the best hop score where the reward would be");
+    bad = 0; level = 6;
+    for (int k = 0; k < PK_COUNT; k++) for (int h = 0; h < 2; h++) for (float n : { 0.0f, 3.0f, 50.0f, 100.0f }) { setPet(k); noHat = h == 0; hatSel = HAT_CROWN; needFood = needFun = needLove = n; cardOpen(); if (roundFaults().total()) bad++; }
+    CHECK(bad == 0 && ui == UI_STATUS, "every creature, hat or no hat, needs from empty to full"); }
+  // Names, long and short (the same rule as before: the first form that fits)
+  { auto named = [&](const char* pn, const char* owner, int kind) { petName = pn; ownerName = owner; setPet(kind); cardOpen(); return roundFaults(true).total() == 0; };
+    CHECK(named("Biscuit", "Sam", 3) && drew("Biscuit the kitten"), "\"Biscuit the kitten\"");
+    CHECK(named("Mister Fluff", "Sam", 1) && drew("Mister Fluff") && !drew("the sasquatch"), "a long name on a long creature: the name alone");
+    CHECK(named("", "Sam", 1) && drew("Sam's sasquatch"), "not named: whose it is");
+    CHECK(named("", "Christopher Robi", 1) && drew("Your sasquatch"), "an owner's name too long: \"Your sasquatch\"");
+    CHECK(named("WWWWWWWWWWWW", "", 1) && drew("WWWWWWWWWWWW"), "twelve wide letters still fit inside the text circle");
+    CHECK(named("Biscuit 3", "Sam", 3) && drew("Biscuit 3 the kitten"), "a nine-letter name still gets \"the kitten\": the round card is wider here than the old one");
+    bool bold = true;
+    for (const char* n : { "Biscuit", "Mister Fluff", "Biscuit 3", "Bo" }) { named(n, "Sam", 1); for (auto& t : sim::texts) if (t.t.rfind(n, 0) == 0 && std::string(t.font) != "FreeSansBold9pt7b") bold = false; }
+    CHECK(bold, "and ordinary names are in bold, whichever form fits"); }
+  // Page 2: the toy
+  petName = "Biscuit"; ownerName = "Sam"; setPet(3); level = 3; xpF = 62; batPresent = true; charging = false; runMin = 187; bestScore = 12;
+  cardOpen(1);
+  CHECK(drew("together") && drew("On battery") && drew("3h 07m") && drew("Best hop score 12") && drew("Level 3   62/90 XP") && drew("Version " FW_VERSION) && drew(unitId), "page 2: days together, battery time, best score, XP in numbers, version, unit ID");
+  CHECK(!drew("Biscuit") && !drew("loves"), "and nothing of page 1");
+  CHECK(roundFaults(true).total() == 0, "page 2 keeps to the rules");
+  dumpFrame("v119_page2");
+  { int bad = 0;                                              // big numbers everywhere
+    runMin = 5999; lastRunMin = 5999; bestScore = 9999; level = 19; xpF = 1899;
+    for (int c = 0; c < 2; c++) { charging = c; cardOpen(1); if (roundFaults(true).total()) bad++; }
+    sim::epochAtBoot += 400 * 86400LL; run(1000); cardOpen(1);
+    if (roundFaults(true).total() || !drew("together")) bad++;
+    CHECK(bad == 0, "long battery times, a four-digit score, day 400: still inside"); }
+  ui = UI_WORLD;
+}
+static void t_v119_taps() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  auto open = [] { ui = UI_WORLD; labelUntil = 0; run(300); swipe(120, 150, 120, 80, 200); };
+  open(); tap(120, 120);
+  CHECK(ui == UI_STATUS && statusPage == 1, "a tap on the card: page 2");
+  tap(120, 120);
+  CHECK(ui == UI_WORLD, "a tap on page 2 closes it");
+  open(); tap(30, 120);
+  CHECK(ui == UI_STATUS && statusPage == 1, "the card is round: a tap near its edge is still on it");
+  open(); tap(5, 120);
+  CHECK(ui == UI_WORLD, "a tap on the rim beside it closes it");
+  open(); swipe(160, 120, 80, 120, 150);
+  CHECK(ui == UI_STATUS && statusPage == 1, "a sideways swipe turns to page 2");
+  swipe(80, 120, 160, 120, 150);
+  CHECK(ui == UI_STATUS && statusPage == 0, "and back");
+  swipe(120, 80, 120, 160, 200);
+  CHECK(ui == UI_WORLD, "a swipe down closes it");
+  open(); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR closes it");
+  open(); tap(120, 120); run(300); ui = UI_WORLD; run(300); open();
+  CHECK(ui == UI_STATUS && statusPage == 0, "it always opens on page 1");
+  run(13000); CHECK(ui == UI_STATUS, "still open after 13 seconds");
+  run(3000); CHECK(ui == UI_WORLD, "closed by itself by 16");
+  // no label sits on top of it
+  showLabelFor("12:30", 8000); drawNow();
+  CHECK(drew("12:30"), "(a label in the world)");
+  swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(ui == UI_STATUS && !drew("12:30"), "the card opens clean: no label on top of it");
+  ui = UI_WORLD;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4482,6 +4574,8 @@ static std::vector<Test> tests = {
   { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
   { "v0.11.8: the menu, laid out", { t_v118_menu_layout } },
   { "v0.11.8: the menu, what each thing does", { t_v118_menu_does } },
+  { "v0.11.9: the status card, a profile", { t_v119_profile } },
+  { "v0.11.9: the status card, taps", { t_v119_taps } },
 };
 
 int main(int argc, char** argv) {

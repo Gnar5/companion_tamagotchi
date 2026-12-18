@@ -61,10 +61,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.11.6 | Which creature it is can be changed on the Character screen for the first week after setup. After that it is who it is: the screen shows its kind greyed with the note "Change it in Setup", and only the Setup page can change it. Colors and hats stay free. A unit updated from an earlier version counts its week from the day it was set up; the gift-wrap reset gives the new owner a week of their own. |
 | v0.11.7 | Once its kind is settled the Character screen no longer shows it at all (v0.11.6 showed it greyed with a note); the Setup page is where it can still be changed. The colors row and the hat row share the room: half as tall again, with bigger letters. |
 | v0.11.8 | A new menu: one page of four illustrated tiles (Snack, Play, Friends, Style) with a small cog under them for the settings (Sound, Setup, Back). Unread messages show as a count on the corner of the Friends tile. It is the first screen laid out by the round-screen rules: every label inside 83% of the radius, every tile and button at least 44 canvas pixels and inside 90%, and the picture and the touch areas come from one list. A weather or time label no longer sits on top of the menu. |
+| v0.11.9 | The status card is a character profile on a round card: its portrait in a round window, its name, what it is like, its level with a bar for the way to the next one, a bar for each need in its own color (honey for food, mint for fun, berry for love), and what the next level brings. A tap turns to the second page (days together, battery, best score, XP in numbers, version, unit ID) and a tap there closes it; a sideways swipe turns the page either way. Laid out by the round-screen rules, and no label sits on top of it. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.8, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.9, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -171,7 +172,7 @@ The screen shows "Setup". On a phone, join the WiFi network the screen names, `C
 | Tap the ground | It walks to that spot |
 | Tap the sky | Time and temperature; tap again for the day count |
 | Swipe left or right | Throws a ball |
-| Swipe up | Status card: Food, Fun, Love, level, and what the next level brings. Tap the card (or swipe sideways) for its second page: battery, time on battery, version and unit ID. Tap beside the card to close it. |
+| Swipe up | Status card: its portrait, name, level with a bar to the next one, Food, Fun and Love, and what the next level brings. Tap the card (or swipe sideways) for its second page: days together, battery, time on battery, XP, version and unit ID. A tap there, a swipe down or PWR closes it; left alone it closes after 15 seconds. |
 | Swipe down | Closes a card, or shows the time |
 | Hold 1 second | Menu: four tiles (Snack, Play, Friends, Style) and a cog for the settings (Sound, Setup). A tap beside them closes it; left alone it closes after 20 seconds. |
 | Tap the nub (three dots at the bottom) | Opens the menu too. The nub is there until the hold has been used three times. |

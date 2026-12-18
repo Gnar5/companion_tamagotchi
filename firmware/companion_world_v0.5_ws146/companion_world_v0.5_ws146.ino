@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.8)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.9)
+// (v0.11.9: the status card is a character profile on a round card: a portrait, its name and what it is like,
+//           its level with a bar to the next one, a bar for each need in its own color, and what the next level
+//           brings. Page 2 holds days together, battery, XP in numbers, version and unit ID. A tap turns to
+//           page 2 and a tap there closes it. No label sits on top of it.)
 // (v0.11.8: the menu is one page of four illustrated tiles (Snack, Play, Friends, Style) with a small cog under
 //           them for the settings (Sound, Setup). It is the first screen laid out by the round-screen rules: it
 //           lists what can be tapped, draws exactly that, and matches taps against it. A weather or time label
@@ -190,7 +194,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.8"
+#define FW_VERSION      "0.11.9"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -1330,7 +1334,7 @@ void showLabelFor(const char* text, unsigned long ms) {
 void showLabel(const char* text) { showLabelFor(text, 2200); }
 
 void drawLabel(unsigned long now) {
-  if (now > labelUntil || !labelBuf[0] || ui == UI_MENU || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;   // no room for it over the menu or these screens
+  if (now > labelUntil || !labelBuf[0] || ui == UI_MENU || ui == UI_STATUS || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;   // no room for it over the menu or these screens
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
@@ -3090,6 +3094,20 @@ void drawCog(float x, float y, float r, Col c, Col hole) {
   fCirc(x, y, r * 0.36f, hole);
 }
 
+// The creature as a portrait: in plain daylight whatever the weather, hat and all, standing at cx, gy
+void drawPortrait(float cx, float gy, float s) {
+  float keepDay = dayAmt; Weather keepWx = weather;
+  dayAmt = 1; weather = W_CLEAR;
+  Pose P;
+  P.cx = cx; P.gy = gy; P.d = 1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = 0; P.f1 = 0; P.f2 = 0;
+  P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
+  scaleOn(cx, gy, s);
+  Anchor A = drawCreature(P);
+  drawHat(A, 1, hatNow());
+  scaleOff();
+  dayAmt = keepDay; weather = keepWx;
+}
+
 // One tile: a cream card, a colored picture, a name under it
 void drawTile(const Target& t) {
   static const Col PANEL[4] = { C_HONEY, C_MINT, C_BERRY, C_STAGE };
@@ -3125,16 +3143,7 @@ void drawTile(const Target& t) {
     }
   } else {                                                            // itself, hat and all, on a little stage
     fEll(cx, py + ph - 5, 22, 3.5f, { 74, 82, 128 });
-    float keepDay = dayAmt; Weather keepWx = weather;
-    dayAmt = 1; weather = W_CLEAR;
-    Pose P;
-    P.cx = cx; P.gy = py + ph - 5; P.d = 1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = 0; P.f1 = 0; P.f2 = 0;
-    P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
-    scaleOn(P.cx, P.gy, 0.8f);
-    Anchor A = drawCreature(P);
-    drawHat(A, 1, hatNow());
-    scaleOff();
-    dayAmt = keepDay; weather = keepWx;
+    drawPortrait(cx, py + ph - 5, 0.8f);
   }
   canvas.setFont(&fonts::FreeSansBold9pt7b);
   textAt(TILE_NAME[k], ri(cx), t.y + 50, C_INK);
@@ -4650,12 +4659,13 @@ void sendTap(float x, float y, unsigned long now) {
   }
 }
 
-void drawBar(int y, Icon ic, float value) {
-  drawIcon(ic, 62, y);
-  fRR(76, y - 6, 104, 12, 6, { 214, 208, 196 });
-  Col c = value >= NEED_ASK ? Col{ 96, 196, 120 } : (value >= 40 ? Col{ 244, 190, 70 } : Col{ 232, 84, 84 });
-  float w = 104 * clamp01(value / 100.0f);
-  if (w >= 3) fRR(76, y - 6, w, 12, 6, c);
+// One need on the status card: its picture, and a bar in its own color (the colors of the menu's tiles:
+// honey for food, mint for fun, berry for love). How full the bar is says how it is doing.
+void drawBar(int y, Icon ic, float value, Col c) {
+  drawIcon(ic, 56, y);
+  fRR(72, y - 5, 124, 11, 5, { 226, 220, 206 });
+  float w = 124 * clamp01(value / 100.0f);
+  if (w >= 5) fRR(72, y - 5, w, 11, 5, c);
 }
 
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
@@ -4668,51 +4678,62 @@ void cardLine(const char* text, int y, Col c) {
   textAt(text, 120, y, c);
 }
 
-// The status card has two pages. Page 1 is the creature: its needs, level, what the next level brings, its
-// personality and the day count. Page 2 (tap the card, or swipe sideways) is the toy: battery, version, unit ID.
+// The status card (v0.11.9: a character profile, on a round card laid out by the round-screen rules).
+// Page 1 is the creature: its portrait, its name, what it is like, its level with a bar for the way to the next
+// one, a bar for each need, and what the next level brings. Page 2 is the toy: days together, battery, XP in
+// numbers, version, unit ID. A tap on the card turns to page 2 and a tap there closes it; a sideways swipe turns
+// the page either way; a swipe down, PWR, a tap beside the card, or 15 seconds close it.
+#define CARD_R 106                 // the round card: inside 90% of the radius (108)
 int statusPage = 0;
 void openStatus(unsigned long now) { ui = UI_STATUS; statusPage = 0; uiUntil = now + STATUS_OPEN_MS; }
-bool onStatusCard(float x, float y) { return x >= 42 && x <= 198 && y >= 40 && y <= 200; }
+bool onStatusCard(float x, float y) { float dx = x - 120, dy = y - 120; return dx * dx + dy * dy <= (float)CARD_R * CARD_R; }
 void statusTurnPage(unsigned long now) { statusPage = 1 - statusPage; uiUntil = now + STATUS_OPEN_MS; }
-
+void statusLayout() { targetsClear(); targetAdd(1, 44, 44, 152, 152); }   // what a tap can land on: the card (its biggest square, for the rig's rules)
 void drawStatus() {
   dimWorld(175);
-  fRR(42, 40, 156, 160, 18, { 250, 246, 236 });
+  statusLayout();
+  fCirc(120, 120, CARD_R, C_CREAM);
   char line[40];
-  // The title is the first of these that fits the card, each tried in big letters and then in small ones:
-  // "Biscuit the kitten", then "Biscuit"; or, for one with no name yet, "Sam's kitten", then "Your kitten".
-  bool fits = false;
-  for (int form = 0; form < 2 && !fits; form++) {
-    if (petName.length()) {
-      if (form == 0) snprintf(line, sizeof(line), "%s the %s", petName.c_str(), PET_NAME[petKind]);
-      else snprintf(line, sizeof(line), "%s", petName.c_str());
-    } else {
-      if (form == 0 && ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
-      else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
-    }
-    canvas.setFont(&fonts::FreeSansBold9pt7b);
-    if (canvas.textWidth(line) > 142) canvas.setFont(&fonts::Font2);
-    fits = canvas.textWidth(line) <= 146;
-  }
-  if (!fits) canvas.setFont(&fonts::Font0);                 // (twelve very wide letters: the smallest print always fits)
-  textAt(line, 120, 56, C_INK);
-  char batt[20];
-  batteryText(batt, sizeof(batt));
   if (statusPage == 0) {
-    drawBar(78, IC_FOOD, needFood);
-    drawBar(96, IC_FUN, needFun);
-    drawBar(114, IC_LOVE, needLove);
-    int next = level < LEVEL_N ? LEVEL_XP[level] : 0;
-    if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
-    else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
-    cardLine(line, 135, C_INK);
+    // Its portrait, in a round window
+    fCirc(120, 52, 33, C_HONEY);
+    fCirc(120, 52, 30, C_STAGE);
+    fEll(120, 73, 20, 3.5f, { 74, 82, 128 });
+    drawPortrait(120, 73, 1.0f);
+    // Its name, in bold if either form fits in bold, else in plain letters: "Biscuit the kitten", then "Biscuit";
+    // or, for one with no name yet, "Sam's kitten", then "Your kitten".
+    bool fits = false;
+    for (int tryN = 0; tryN < 4 && !fits; tryN++) {
+      int form = tryN % 2;
+      if (petName.length()) {
+        if (form == 0) snprintf(line, sizeof(line), "%s the %s", petName.c_str(), PET_NAME[petKind]);
+        else snprintf(line, sizeof(line), "%s", petName.c_str());
+      } else {
+        if (form == 0 && ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
+        else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
+      }
+      canvas.setFont(tryN < 2 ? &fonts::FreeSansBold9pt7b : &fonts::Font2);
+      fits = canvas.textWidth(line) <= 186;                 // (at this height the text circle is 190 pixels across)
+    }
+    if (!fits) canvas.setFont(&fonts::Font0);               // (the smallest print always fits)
+    textAt(line, 120, 98, C_INK);
     snprintf(line, sizeof(line), "%s, loves %s", pepWord(), favWord());
-    cardLine(line, 152, C_INK);
-    int days = daysTogether();
-    if (days) snprintf(line, sizeof(line), "Day %d   %s", days, batt);
-    else snprintf(line, sizeof(line), "%s", batt);
-    cardLine(line, 169, C_INK);
-    // Small print: what the next level brings, always (it used to take turns with the battery time)
+    cardLine(line, 113, C_INK);
+    // Its level, and a bar for how far along it is to the next one
+    snprintf(line, sizeof(line), "Lv %d", level);
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    canvas.setTextDatum(middle_left); canvas.setTextColor(c565(C_INK));
+    canvas.drawString(line, 46, 130);
+    int lx = 46 + canvas.textWidth(line) + 6, lw = 196 - lx;
+    float from = level >= 1 ? LEVEL_XP[level - 1] : 0, to = level < LEVEL_N ? LEVEL_XP[level] : 0;
+    float part = to > from ? clamp01((xpF - from) / (to - from)) : 1;      // (at the top level the bar is full)
+    fRR(lx, 125, lw, 11, 5, { 226, 220, 206 });
+    if (lw * part >= 5) fRR(lx, 125, lw * part, 11, 5, C_STAGE);
+    // Its needs, each in its own color
+    drawBar(147, IC_FOOD, needFood, C_HONEY);
+    drawBar(162, IC_FUN, needFun, C_MINT);
+    drawBar(177, IC_LOVE, needLove, C_BERRY);
+    // What the next level brings, always
     line[0] = 0;
     if (level < LEVEL_N) {
       int nl = level + 1;
@@ -4720,9 +4741,22 @@ void drawStatus() {
       else snprintf(line, sizeof(line), "Lv %d: a surprise", nl);
     }
     else if (bestScore) snprintf(line, sizeof(line), "Best hop score %d", bestScore);
-    if (line[0]) { canvas.setFont(&fonts::Font0); textAt(line, 120, 184, { 120, 116, 130 }); }
+    if (line[0]) {
+      canvas.setFont(&fonts::Font2);
+      if (canvas.textWidth(line) > 112) canvas.setFont(&fonts::Font0);   // (down here the circle leaves about 115 pixels for text)
+      textAt(line, 120, 191, C_INK);
+    }
   } else {
-    cardLine(batt, 80, C_INK);
+    char batt[20];
+    batteryText(batt, sizeof(batt));
+    int days = daysTogether();
+    if (days) {
+      snprintf(line, sizeof(line), "Day %d together", days);
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      if (canvas.textWidth(line) > 140) canvas.setFont(&fonts::Font2);
+      textAt(line, 120, 58, C_INK);
+    }
+    cardLine(batt, 78, C_INK);
     // How long it has been running on the battery, or how long the last stretch lasted (two short lines: one
     // long one ran off the card)
     int mins = -1;
@@ -4731,23 +4765,28 @@ void drawStatus() {
     else if (charging && runMin >= 5) { what = "Last time on battery"; mins = (int)runMin; }
     else if (lastRunMin) { what = "Last time on battery"; mins = lastRunMin; }
     if (mins >= 0) {
-      cardLine(what, 99, { 120, 116, 130 });
+      cardLine(what, 96, { 96, 92, 110 });
       snprintf(line, sizeof(line), "%dh %02dm", mins / 60, mins % 60);
-      cardLine(line, 115, C_INK);
+      cardLine(line, 111, C_INK);
     }
-    if (bestScore) { snprintf(line, sizeof(line), "Best hop score %d", bestScore); cardLine(line, 135, C_INK); }
-    cardLine("Version " FW_VERSION, 154, C_INK);
+    if (bestScore) { snprintf(line, sizeof(line), "Best hop score %d", bestScore); cardLine(line, 130, C_INK); }
+    int next = level < LEVEL_N ? LEVEL_XP[level] : 0;
+    if (next) snprintf(line, sizeof(line), "Level %d   %d/%d XP", level, (int)xpF, next);
+    else snprintf(line, sizeof(line), "Level %d   %d XP", level, (int)xpF);
+    cardLine(line, 148, C_INK);
+    cardLine("Version " FW_VERSION, 166, C_INK);
     snprintf(line, sizeof(line), "Unit %s", unitId);
-    cardLine(line, 171, C_INK);
+    cardLine(line, 183, C_INK);
   }
-  for (int i = 0; i < 2; i++) fCirc(114 + i * 12, 194, 2, i == statusPage ? Col{ 120, 116, 130 } : Col{ 214, 208, 196 });   // page dots
+  for (int i = 0; i < 2; i++) fCirc(114 + i * 12, 206, 2, i == statusPage ? Col{ 120, 116, 130 } : Col{ 214, 208, 196 });   // page dots
 }
 
 // ---------- Touch gestures ----------
 void onTap(float x, float y, unsigned long now) {
   if (ui == UI_MENU) { menuTap(x, y, now); return; }
   if (ui == UI_STATUS) {                                               // on the card: the other page; beside it: close
-    if (onStatusCard(x, y)) statusTurnPage(now); else ui = UI_WORLD;
+    if (onStatusCard(x, y) && statusPage == 0) statusTurnPage(now);   // a tap on the card: page 2
+    else ui = UI_WORLD;                                              // a tap on page 2, or beside the card: closed
     return;
   }
   if (ui == UI_LOOK) { lookTap(x, y, now); return; }
