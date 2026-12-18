@@ -1,5 +1,13 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.12)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.13)
+// (v0.11.13: quicker pictures. Measured on a board, v0.11.12 drew 12 pictures a second in the world and 6 to 8 on
+//            the cards, not the 30 its pacing aims for, so: cards appear at once again (a 150 ms slide was one
+//            extra picture and could not be seen; the slide's code stays, switched off); the dimming behind the
+//            menu and the status card is worked out from three short tables, with the same result dot for dot.
+//            For the bench: serial key P now also says where a picture's time goes, piece by piece, and keys 2
+//            and 1 switch to sending the picture in strips and back (a trial; every restart begins the usual way).
+//            P also tallies the touches: what the touch chip said and what was made of it. Key 3 prints every
+//            touch as it happens. Both only count and print; what a touch does is unchanged.)
 // (v0.11.12: cards rise and leave. The menu, the status card, Character, Friends, the mail and the things to send
 //            come up from the bottom of the glass in 150 ms and go back down the same way; a card opened from
 //            another rises over it, and going back uncovers it. The world keeps moving behind. Nothing about
@@ -206,7 +214,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.12"
+#define FW_VERSION      "0.11.13"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -378,10 +386,13 @@ enum { H_BOOP, H_PET, H_STATUS, H_MENU, H_HOUSE, H_BALL, H_SKY, H_SEND, H_COUNT 
 #define OUT_PX   412         // and stretched to the 412x412 screen
 
 Arduino_DataBus* bus = new Arduino_ESP32QSPI(LCD_CS, LCD_SCK, LCD_D0, LCD_D1, LCD_D2, LCD_D3);
-Arduino_GFX* panel = new Arduino_SPD2010(bus, GFX_NOT_DEFINED);
+Arduino_SPD2010* tft = new Arduino_SPD2010(bus, GFX_NOT_DEFINED);   // (v0.11.13: by its own type, for sending in strips)
+Arduino_GFX* panel = tft;
 static LGFX_Sprite canvas;         // the 240x240 world, in PSRAM
 uint16_t* cbuf = nullptr;          // direct access to the canvas pixels
 uint16_t* outBuf = nullptr;        // the stretched 412x412 frame, in PSRAM
+#define STRIPS_DEFAULT 0           // (v0.11.13) 1: the picture is sent in strips from the start (see presentStrips)
+bool stripsOn = STRIPS_DEFAULT;    // serial keys 2 and 1 switch it for the bench; setup() puts it back
 uint8_t mapXY[OUT_PX];             // which world column or row each screen pixel shows
 bool viewZoom = VIEW_ZOOM;
 Preferences prefs;
@@ -819,6 +830,19 @@ static inline void scaleOff() { xfOn = false; }
 static inline float wX(float x) { return xfOn ? xfX + (x - xfX) * xfS : x; }
 static inline float wY(float y) { return xfOn ? xfY + (y - xfY) * xfS : y; }
 static inline float wS(float v) { return xfOn ? v * xfS : v; }
+// (v0.11.13) The bench's stopwatch, part one: where the time of one picture goes. The loop puts down a mark after
+// each piece of its work, and the time since the mark before goes to that piece. Serial key P prints the averages
+// (the rest of the stopwatch is further down, after the cards). Nothing else reads any of this.
+enum PacePart { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_DIM, PP_STRETCH, PP_SEND, PP_AFTER, PP_COUNT };
+uint32_t paceLap[PP_COUNT];            // this picture's pieces so far, in microseconds
+uint32_t paceLast = 0;                 // when the last mark was put down (the microsecond clock starts over every 71.6 minutes)
+uint32_t paceDimUs = 0;                // of this picture's card time, how much went on dimming the world behind
+static inline void paceMark(int part) {
+  uint32_t t = (uint32_t)micros();
+  paceLap[part] += t - paceLast;       // (in 32 bits throughout, so it is right across the clock's start-over too)
+  paceLast = t;
+}
+
 // (v0.11.12) A card on its way in or out is drawn shifted down by slideY whole pixels. It is zero at every other
 // time. It is added after rounding, so everything on the card moves by exactly the same amount.
 int slideY = 0;
@@ -891,10 +915,30 @@ static inline void blendPx(int x, int y, int r, int g, int b, int amount) {
   v = (uint16_t)(((pr >> 3) << 11) | ((pg >> 2) << 5) | (pb >> 3));
   *p = (uint16_t)((v >> 8) | (v << 8));
 }
+// (v0.11.13: blendPx toward 10, 12, 28 for every dot, as before, but worked out once per shade instead of once per
+// dot. A dot's red, green and blue darken independently of each other, so three short tables of 32, 64 and 32
+// answers serve all 57,600 dots. The tables hold their answers the way the canvas keeps a dot: high byte first.)
 void dimWorld(int amount) {
   amount = amount * (WORLD - slideY) / WORLD;            // (v0.11.12) lighter while the card it is behind is still on its way
-  if (amount <= 0) return;
-  for (int y = 0; y < WORLD; y++) for (int x = 0; x < WORLD; x++) blendPx(x, y, 10, 12, 28, amount);
+  if (amount <= 0 || !cbuf) return;
+  uint32_t t0 = (uint32_t)micros();
+  uint16_t rT[32], gT[64], bT[32];
+  for (int i = 0; i < 64; i++) {
+    int pg = i << 2; pg += ((12 - pg) * amount) >> 8;
+    uint16_t v = (uint16_t)((pg >> 2) << 5);
+    gT[i] = (uint16_t)((v >> 8) | (v << 8));
+    if (i >= 32) continue;
+    int pr = i << 3; pr += ((10 - pr) * amount) >> 8;
+    int pb = i << 3; pb += ((28 - pb) * amount) >> 8;
+    v = (uint16_t)((pr >> 3) << 11); rT[i] = (uint16_t)((v >> 8) | (v << 8));
+    v = (uint16_t)(pb >> 3);         bT[i] = (uint16_t)((v >> 8) | (v << 8));
+  }
+  uint16_t* end = cbuf + WORLD * WORLD;
+  for (uint16_t* p = cbuf; p < end; p++) {
+    uint16_t s = *p;                                     // as kept: the low eight bits are RRRRRGGG, the high eight GGGBBBBB
+    *p = (uint16_t)(rT[(s >> 3) & 31] | gT[((s & 7) << 3) | (s >> 13)] | bT[(s >> 8) & 31]);
+  }
+  paceDimUs += (uint32_t)micros() - t0;                  // (timed by itself for the bench's stopwatch)
 }
 void drawHeart(float x, float y, float s, Col c) {
   fCirc(x - s * 0.5f, y - s * 0.25f, s * 0.6f, c);
@@ -4949,7 +4993,8 @@ void drawStatus() {
 // Only the pictures change: ui, what a tap does and when a card closes are exactly as they were.
 #define SLIDE_MS 150
 #define SLIDE_HEAD_MS 30               // the first picture of a slide already shows the card one step along
-bool slideOn = true;                   // (the desktop rig switches this off for checks that measure a settled screen)
+bool slideOn = false;                  // (v0.11.13) off: a board draws 6 to 12 pictures a second, so a 150 ms slide was one extra
+                                       // picture that delayed every card and showed no movement. The checks of the slide switch it on.
 uint8_t slideShown = UI_WORLD;         // the screen the last picture showed
 uint8_t slideFrom = UI_WORLD;          // while a card moves: the screen it rises over, or the one that is leaving
 bool slideRising = false;
@@ -4997,23 +5042,48 @@ void drawCards(unsigned long now) {
 // (v0.11.12) How long the pictures take, for the bench. For each screen, and for pictures in which a card was moving:
 // how many were drawn, the time they took in all, and the slowest (the work of one loop, without the pause that paces
 // them to 30 a second). Serial key P prints the figures and starts them over. Nothing else reads them.
+// (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
+// printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
 #define PACE_SLOTS 9                   // the eight screens, and "a card moving"
-struct Pace { uint32_t n, sum; uint16_t worst; };
+struct Pace { uint32_t n, sum; uint16_t worst; uint64_t part[PP_COUNT]; };
 Pace pace[PACE_SLOTS];
+bool paceSkip = false;                 // this picture is not to be counted
+static const char* const SCREEN_NAME[8] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send" };
+// (v0.11.13) The bench's touch tally: what the touch chip said and what was made of it, counted since P was last
+// pressed; and, with serial key 3, every touch printed as it happens. These only count and print: nothing is
+// decided by them. A finished touch is exactly one of a tap, a swipe, a long press or petting.
+struct TouchTally { uint32_t downs, taps, swipes, holds, rubs, quick, lifts, timeouts, silent, gapMax; };
+TouchTally touchTally;
+bool touchLogOn = false;               // (off after every restart)
 void paceNote(int slot, unsigned long ms) {
   if (slot < 0 || slot >= PACE_SLOTS) return;
-  if (pace[slot].sum > 4000000000UL) { pace[slot].n = 0; pace[slot].sum = 0; }   // (weeks of counting: start over before it wraps)
+  if (pace[slot].sum > 4000000000UL) memset(&pace[slot], 0, sizeof(Pace));       // (weeks of counting: start over before it wraps)
   pace[slot].n++; pace[slot].sum += (uint32_t)ms;
   if (ms > pace[slot].worst) pace[slot].worst = ms > 65535UL ? 65535 : (uint16_t)ms;
+  for (int i = 0; i < PP_COUNT; i++) pace[slot].part[i] += paceLap[i];
 }
+void paceReset() { memset(pace, 0, sizeof(pace)); memset(&touchTally, 0, sizeof(touchTally)); paceSkip = true; }
 void pacePrint() {
-  static const char* const NAME[PACE_SLOTS] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send", "a card moving" };
-  Serial.println("How long a picture takes (the pause that paces them to 30 a second is not counted):");
+  static const char* const PART[PP_COUNT] = { "keys and network", "microphone", "touch", "other sensors", "the world's rules", "scenery", "creature and things", "foreground", "cards", "dimming", "stretching", "sending", "the rest" };
+  Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s.\n", stripsOn ? "in strips (the trial way)" : "the usual way");
   for (int i = 0; i < PACE_SLOTS; i++) {
     if (!pace[i].n) continue;
-    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures\n", NAME[i], (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures\n", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+    Serial.print("      of that:");
+    for (int k = 0; k < PP_COUNT; k++) {
+      unsigned long us = (unsigned long)(pace[i].part[k] / pace[i].n);
+      Serial.printf("%s %s %lu.%lu", k ? "," : "", PART[k], us / 1000UL, (us % 1000UL) / 100UL);
+    }
+    Serial.println();
   }
-  memset(pace, 0, sizeof(pace));
+  const TouchTally& t = touchTally;
+  if (t.downs || t.quick) {
+    Serial.printf("Touches: %lu fingers down, which made %lu taps, %lu swipes, %lu long presses and %lu pettings; %lu more taps were so quick that only the lift was seen.\n",
+                  (unsigned long)t.downs, (unsigned long)t.taps, (unsigned long)t.swipes, (unsigned long)t.holds, (unsigned long)t.rubs, (unsigned long)t.quick);
+    Serial.printf("  A finger was taken as gone %lu times on the touch chip's word and %lu times after 150 ms without word. %lu readings gave nothing while a finger was down. The longest wait between two readings of a finger was %lu ms.\n",
+                  (unsigned long)t.lifts, (unsigned long)t.timeouts, (unsigned long)t.silent, (unsigned long)t.gapMax);
+  }
+  paceReset();
   Serial.println("Counting starts over now.");
 }
 
@@ -5208,8 +5278,11 @@ void updateTouch(unsigned long now) {
   }
   if (r == 1) {
     friendTrySoon(now, true);
+    if (tp.down && now - tp.lastSeen > touchTally.gapMax) touchTally.gapMax = (uint32_t)(now - tp.lastSeen);
     tp.lastSeen = now; lastTouchAt = now;
     if (!tp.down) {
+      touchTally.downs++;
+      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui & 7]);
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
       tp.onPet = onCreature(wx, wy, 40);
@@ -5235,27 +5308,44 @@ void updateTouch(unsigned long now) {
     bool still = hypotf(wx - tp.x0, wy - tp.y0) < TAP_STILL_PX;
     if (tp.secret && !tp.longFired && !tp.stroked && now - tp.t0 > 550 && still) {
       tp.longFired = true;                            // (so it does not open the menu as well)
+      if (touchLogOn) Serial.println("Touch: tap, tap, hold on the creature: its secret trick");
       doSecret(now);
     }
     if (!tp.longFired && !tp.stroked && now - tp.t0 > HOLD_MS && still) {
       tp.longFired = true;
+      if (touchLogOn) Serial.printf("Touch: held still for %lu ms at %d,%d: a long press\n", (unsigned long)(now - tp.t0), (int)tp.x0, (int)tp.y0);
       onLongPress(now);
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
+    touchTally.quick++;
+    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui & 7]);
     friendTrySoon(now, true);
     lastTouchAt = now;
     if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
     if (gameOn) gameJump(); else onTap(wx, wy, now);
     return;
   }
+  if (tp.down && r == 0) touchTally.silent++;
   if (tp.down && (r == -1 || now - tp.lastSeen > 150)) {   // finger is up: decide what it was
     tp.down = false;
-    if (tp.longFired || tp.stroked) return;
+    if (r == -1) touchTally.lifts++; else touchTally.timeouts++;
+    if (touchLogOn) Serial.printf("Touch: finger gone after %lu ms (%s): ", (unsigned long)(tp.lastSeen - tp.t0), r == -1 ? "the chip said so" : "no word from the chip for 150 ms");
+    if (tp.longFired || tp.stroked) {
+      if (tp.longFired) touchTally.holds++; else touchTally.rubs++;
+      if (touchLogOn) Serial.println(tp.longFired ? "the long press, already done" : "petting, already done");
+      return;
+    }
     // Every touch that gets this far does something (before v0.11 a press of 0.6 to 0.9 s, a tap that slid a few
     // millimetres, and a slow swipe all did nothing):
     float dx = tp.x - tp.x0, dy = tp.y - tp.y0, dist = hypotf(dx, dy);
     unsigned long held = tp.lastSeen - tp.t0;
     bool rubbed = (ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX;
+    if (dist >= SWIPE_MIN_PX) touchTally.swipes++; else if (rubbed) touchTally.rubs++; else touchTally.taps++;
+    if (touchLogOn) {
+      if (dist >= SWIPE_MIN_PX) Serial.printf("a swipe of %d,%d from %d,%d\n", (int)dx, (int)dy, (int)tp.x0, (int)tp.y0);
+      else if (rubbed) Serial.println("petting");
+      else Serial.printf("a tap at %d,%d\n", (int)tp.x0, (int)tp.y0);
+    }
     if (dist >= SWIPE_MIN_PX) onSwipe(dx, dy, held, now);          // it ended somewhere else: a swipe, fast or slow
     else if (rubbed) {                                             // a quick little rub on the creature: petting, never a poke
       if (ui == UI_HOUSE) roomPet(now); else doPet(now);
@@ -5772,8 +5862,50 @@ void buildMap() {
   }
 }
 
+// (v0.11.13) A second way to send the picture, as a trial for the bench (serial key 2; key 1 goes back). The usual
+// way below builds the whole 412x412 picture in the big, slow memory and hands it over in one go, where the screen
+// library copies it out again piece by piece. This way builds STRIP_ROWS screen rows at a time in the fast memory,
+// already in the order the screen wants its bytes, and sends each strip as it is: nothing is copied twice. The
+// window is opened once for the whole picture and each strip carries on where the last one ended, which is how the
+// library itself sends a long picture. The picture on the glass is the same, dot for dot.
+#define STRIP_ROWS 4
+alignas(16) uint16_t stripBuf[STRIP_ROWS * OUT_PX];      // 3.3 KB of the fast memory
+void presentStrips() {
+  tft->startWrite();
+  tft->writeAddrWindow(0, 0, OUT_PX, OUT_PX);
+  int prevSy = -1;
+  const uint16_t* prevRow = nullptr;                     // (the last row built; in the strip before, when this is a strip's first row)
+  for (int dy = 0; dy < OUT_PX; ) {
+    int rows = OUT_PX - dy < STRIP_ROWS ? OUT_PX - dy : STRIP_ROWS;
+    for (int r = 0; r < rows; r++, dy++) {
+      uint16_t* row = stripBuf + r * OUT_PX;
+      int sy = mapXY[dy];
+      if (sy == prevSy) { if (row != prevRow) memcpy(row, prevRow, OUT_PX * 2); }
+      else {
+        const uint16_t* src = cbuf + sy * WORLD;
+        for (int dx = 0; dx < OUT_PX; dx++) {
+#if SWAP_RED_BLUE
+          uint16_t v = src[mapXY[dx]];
+          v = (uint16_t)((v >> 8) | (v << 8));
+          v = (uint16_t)((v << 11) | (v & 0x07E0) | (v >> 11));
+          row[dx] = (uint16_t)((v >> 8) | (v << 8));
+#else
+          row[dx] = src[mapXY[dx]];                      // the canvas keeps the high byte first, which is what the screen wants
+#endif
+        }
+      }
+      prevSy = sy; prevRow = row;
+    }
+    paceMark(PP_STRETCH);
+    tft->writeBytes((uint8_t*)stripBuf, (uint32_t)rows * OUT_PX * 2);
+    paceMark(PP_SEND);
+  }
+  tft->endWrite();
+}
+
 void presentFrame() {
   if (!cbuf || !outBuf) return;
+  if (stripsOn) { presentStrips(); return; }
   int prevSy = -1;
   uint16_t* prevRow = nullptr;
   for (int dy = 0; dy < OUT_PX; dy++) {
@@ -5793,7 +5925,9 @@ void presentFrame() {
     }
     prevSy = sy; prevRow = row;
   }
+  paceMark(PP_STRETCH);
   panel->draw16bitRGBBitmap(0, 0, outBuf, OUT_PX, OUT_PX);
+  paceMark(PP_SEND);
 }
 
 // ---------- WiFi, clock, and weather ----------
@@ -6728,7 +6862,11 @@ void handleInput(unsigned long now) {
                   else Serial.println("No line of its own fits just now (or talking is off, or today's allowance is used up)."); }
                 break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
-      case 'P': pacePrint(); break;                          // how long the pictures take, screen by screen
+      case 'P': pacePrint(); break;                          // how long the pictures take, screen by screen, and where the time goes
+      case '3': touchLogOn = !touchLogOn;                    // (v0.11.13) every touch printed as it happens
+                Serial.println(touchLogOn ? "Touch log on: every touch is printed as the toy sees it, in world dots (0 to 239 across and down). Key 3 again, or a restart, switches it off." : "Touch log off."); break;
+      case '1': case '2': stripsOn = (ch == '2'); paceReset();   // (v0.11.13) a trial for the bench: the picture sent in strips, or the usual way
+                Serial.printf("The picture is now sent %s. Counting starts over now.\n", stripsOn ? "in strips (the trial way; key 1 or a restart goes back)" : "the usual way (all at once)"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -6784,6 +6922,8 @@ void setup() {
   prefs.begin("world", false);
   viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
   buildMap();
+  stripsOn = STRIPS_DEFAULT;               // (v0.11.13) the strips trial never outlasts a restart
+  touchLogOn = false;                      // nor does the touch log
   canvas.fillScreen(TFT_BLACK);
   presentFrame();
 
@@ -6901,6 +7041,7 @@ void setup() {
 void loop() {
   if (napping) { napStep(); return; }
   unsigned long now = millis();
+  memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
   float dt = (now - lastFrame) / 1000.0f;
   if (dt > 0.1f) dt = 0.1f;
   lastFrame = now;
@@ -6919,11 +7060,15 @@ void loop() {
     return;
   }
   netTick(now);
+  paceMark(PP_NET);
   updateMic(now);
+  paceMark(PP_MIC);
   updateTouch(now);
+  paceMark(PP_TOUCH);
   updateMotion(now);
   updatePower(now);
   otaTick(now);
+  paceMark(PP_SENSE);
   if (ui != UI_WORLD && now > uiUntil) ui = UI_WORLD;   // cards close by themselves
 
   if (demoMode || !timeOK) {
@@ -6953,8 +7098,9 @@ void loop() {
   diaryTick(now);
   hintTick(now);
   logTick(now);
+  paceMark(PP_RULES);
 
-  if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); }
+  if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); paceMark(PP_SCENE); }
   else {
   drawSky(now);
   sceneBack();
@@ -6962,6 +7108,7 @@ void loop() {
   drawLightning(now);
   drawGround();
   sceneProps();
+  paceMark(PP_SCENE);
   drawObstacles();
   drawTreat();
   drawPet(now);
@@ -6969,13 +7116,18 @@ void loop() {
   drawWavePlane();
   drawSay(now);
   drawBall();
+  paceMark(PP_ACTORS);
   sceneFront();
   drawParticles(dt);
   updateFx(dt);
+  paceMark(PP_FRONT);
   drawGameHud(now);
   drawCards(now);
   }
   drawLabel(now);
+  paceMark(PP_CARDS);
+  { uint32_t d = paceDimUs < paceLap[PP_CARDS] ? paceDimUs : paceLap[PP_CARDS];        // the dimming, which has its own stopwatch,
+    paceLap[PP_CARDS] -= d; paceLap[PP_DIM] += d; }                                    // is taken out of the cards' time
   presentFrame();
   otaConfirmTick();
   if (petAsleep() != (asleepSince != 0)) {
@@ -6988,8 +7140,10 @@ void loop() {
   if (napWanted(now)) { napBegin(now); return; }
 
   // About 30 pictures a second; 10 while it sleeps, to save the battery
+  paceMark(PP_AFTER);
   unsigned long budget = (petAsleep() && now - lastTouchAt > 12000 && !slideAt) ? 100 : 33;
   unsigned long spent = millis() - now;
-  paceNote(ui != UI_HOUSE && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);
+  if (paceSkip) paceSkip = false;
+  else paceNote(ui != UI_HOUSE && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);
   if (spent < budget) delay(budget - spent);
 }

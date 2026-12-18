@@ -11,6 +11,8 @@ extern "C" {                                        // the certificate bundle th
 #define RELAY_URL ""   // friends off unless a test turns them on (relayOn)
 #include <set>
 #include SKETCH
+// What the sketch itself starts with, read before any boot() changes them for the checks
+static const bool slideOnAsShipped = slideOn, stripsOnAsShipped = stripsOn;
 
 static int g_checks = 0, g_fails = 0;
 static bool halted = false;
@@ -1775,10 +1777,11 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP123";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
   ownTricksOn = true;                                  // and so are tricks of its own
-  slideOn = true;                                      // and cards rise and leave, as on a unit
+  slideOn = getenv("SOAK_SLIDES") ? true : slideOnAsShipped;   // cards as on a unit (at once, since v0.11.13); SOAK_SLIDES=1: rising and leaving
+  sim::glassFaults = 0; sim::glassWhy.clear();
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -1853,6 +1856,8 @@ static void t_soak() {
   CHECK(!(bad & 128), "friends, inbox and outbox stayed in range");
   CHECK(!(bad & 256), "the diary, what just happened and its own lines stayed within their limits");
   CHECK(!(bad & 512), "nothing was written in the diary before it was set up");
+  if (sim::glassFaults) printf("    the screen was sent something out of turn %ld times, first: %s\n", sim::glassFaults, sim::glassWhy.c_str());
+  CHECK(sim::glassFaults == 0, "every picture went to the screen whole and in order, whichever way it was sent");
   { int own = 0; for (int i = 0; i < OWN_N; i++) if (ownSaid[i]) own++;
     int kindsSeen = 0; for (int k = 1; k < EV_KINDS; k++) if (dCore.first[k]) kindsSeen++;
     bool sorted = true; for (int i = 1; i < dDays.n; i++) if (dDays.d[i].day < dDays.d[i - 1].day) sorted = false;
@@ -5117,6 +5122,284 @@ static void t_v1112_stack() {
   goTo(UI_WORLD); slideOn = false; run(200);
 }
 
+// ---------- v0.11.13: quicker pictures ----------
+static void paceClear() { memset(pace, 0, sizeof(pace)); paceSkip = false; }
+static void pictures(int n) { for (int i = 0; i < n; i++) run(1); }               // exactly n loops, one picture each
+static void t_v1113_instant() {
+  CHECK(!slideOnAsShipped, "as the sketch is built, cards do not slide (a board draws too few pictures a second for 150 ms of movement to show)");
+  slideBoot(3); slideOn = slideOnAsShipped;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000);
+  run(100); paceClear();
+  // every card, opened and closed: whole in the very next picture, with nothing in between
+  const UiMode path[] = { UI_MENU, UI_FRIENDS, UI_THREAD, UI_SEND, UI_THREAD, UI_FRIENDS, UI_MENU, UI_WORLD, UI_STATUS, UI_WORLD, UI_LOOK, UI_WORLD };
+  int moved = 0, late = 0, wrong = 0;
+  for (UiMode m : path) {
+    goTo(m); Slide s = watchSlide(m);
+    if (!s.ys.empty() || s.worldShifted || slideY != 0) moved++;
+    if (s.ms != 0) late++;
+    if (ui != m) wrong++;
+    if (m != UI_WORLD) { Shot first = s.rest; pictures(6); if (rigidFaults(shot(), first, 0, m) != 0) moved++; }   // and it is where it stays
+  }
+  CHECK(wrong == 0, "(the menu, Friends, the mail, the things to send, the status card and Character were all reached)");
+  CHECK(moved == 0 && late == 0, "each of them is there whole in the next picture, where it stays, and is gone again in one");
+  CHECK(pace[PACE_SLOTS - 1].n == 0 && pace[UI_MENU].n > 0, "no picture had a card on the move");
+  // opened the real ways: a hold, and the PWR button
+  touchAt(120, 60); Slide up = watchSlide(UI_MENU); lift(); run(60);
+  CHECK(ui == UI_MENU && up.ys.empty() && up.ms == 0, "a hold opens the menu in one picture");
+  sim::pwrKey = true; run(150); sim::pwrKey = false; Slide down = watchSlide(UI_WORLD);
+  CHECK(ui == UI_WORLD && down.ys.empty() && down.ms == 0, "and PWR closes it in one");
+  // the slide itself is still there for the day a board can show it
+  slideOn = true; goTo(UI_MENU); Slide s = watchSlide(UI_MENU);
+  CHECK(inTime(s) && falling(s.ys), "switched on, a card still rises over 3 to 5 pictures as in v0.11.12");
+  slideOn = false; goTo(UI_WORLD); run(200);
+}
+
+static void t_v1113_dim() {
+  bootLive(12); run(500);
+  const size_t BYTES = 240 * 240 * 2;
+  std::vector<uint16_t> in(240 * 240), ref(240 * 240);
+  // every color a dot can have, at every strength: the tables against the dot-by-dot arithmetic they replace
+  long bad = 0; int badAt = -1;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < 240 * 240; i++) in[i] = (uint16_t)(pass ? 65535 - i : i);   // 0 to 57,599, then 65,535 down to 7,936: all 65,536 between them
+    for (int amount = 1; amount <= 255; amount++) {
+      memcpy(cbuf, in.data(), BYTES);
+      for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, amount);
+      memcpy(ref.data(), cbuf, BYTES);
+      memcpy(cbuf, in.data(), BYTES);
+      slideY = 0; dimWorld(amount);
+      if (memcmp(cbuf, ref.data(), BYTES) != 0) { for (int i = 0; i < 240 * 240; i++) if (cbuf[i] != ref[i]) bad++; if (badAt < 0) badAt = amount; }
+    }
+  }
+  if (bad) printf("      %ld dots differ, the first at strength %d\n", bad, badAt);
+  CHECK(bad == 0, "all 65,536 colors a dot can have, at every strength from 1 to 255: the tables give exactly what the dot-by-dot arithmetic gave");
+  for (int i = 0; i < 240 * 240; i++) in[i] = (uint16_t)(i * 40503u + 977u);
+  memcpy(cbuf, in.data(), BYTES); dimWorld(0); dimWorld(-20);
+  CHECK(memcmp(cbuf, in.data(), BYTES) == 0, "at strength 0 or less the picture is left alone");
+  // while a card is still on its way (v0.11.12), the dim is lighter in proportion
+  memcpy(cbuf, in.data(), BYTES);
+  for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, 175 * 120 / 240);
+  memcpy(ref.data(), cbuf, BYTES);
+  memcpy(cbuf, in.data(), BYTES); slideY = 120; dimWorld(175); slideY = 0;
+  CHECK(memcmp(cbuf, ref.data(), BYTES) == 0, "behind a card that is half-way up, half the strength, as before");
+  memcpy(cbuf, in.data(), BYTES); slideY = 240; dimWorld(175); slideY = 0;
+  CHECK(memcmp(cbuf, in.data(), BYTES) == 0, "and none at all behind one that has not started");
+  // on the real screens: the world behind the menu and the status card is the world, dimmed at strength 175
+  slideBoot(3); slideOn = false;
+  for (UiMode m : { UI_MENU, UI_STATUS }) {
+    goTo(UI_WORLD); run(100); pet.nextAt = millis() + 600000;
+    Shot world = shot();                                              // (clear sky, creature parked: the top of the sky does not move)
+    goTo(m); run(100); Shot card = shot();
+    memcpy(cbuf, world.data(), BYTES);
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, 175);
+    int same = 0, n = 0;                                                // the sky above the menu's tiles; round the status card, which is a disc, the rim of sky it leaves
+    for (int y = 4; y < 60; y++) for (int x = 0; x < 240; x++) {
+      if (m == UI_MENU ? (y >= 22 || x < 90 || x >= 150) : onStatusCard(x, y) || onStatusCard(x + 2, y + 2) || onStatusCard(x - 2, y + 2)) continue;
+      n++; if (card[y * 240 + x] == cbuf[y * 240 + x]) same++;
+    }
+    CHECK(n > 1000 && same == n, m == UI_MENU ? "behind the menu the sky is the sky of the world, dimmed at 175, dot for dot" : "and the same round the status card");
+  }
+  goTo(UI_WORLD); run(100);
+}
+
+static void t_v1113_stopwatch() {
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000);
+  run(100);
+  const int MARKED[] = { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_STRETCH, PP_SEND, PP_AFTER };
+  // The rig's microsecond clock moves 100 µs at every reading, so a piece's time is 100 µs for each reading in it
+  sim::usPerCall = 100;
+  goTo(UI_WORLD); run(100); paceClear(); pictures(10);
+  { bool each = true; for (int k : MARKED) if (pace[UI_WORLD].part[k] != 10 * 100) each = false;
+    CHECK(pace[UI_WORLD].n == 10 && each && pace[UI_WORLD].part[PP_DIM] == 0, "the world: each of the twelve pieces of a picture is timed once per picture, and no dimming"); }
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 330, "the pictures are paced exactly as before: 33 ms apart"); }
+  for (UiMode m : { UI_MENU, UI_STATUS }) {
+    goTo(m); run(100); paceClear(); pictures(10);
+    bool each = true; for (int k : MARKED) if (k != PP_CARDS && pace[m].part[k] != 10 * 100) each = false;
+    CHECK(pace[m].n == 10 && each && pace[m].part[PP_DIM] == 10 * 100 && pace[m].part[PP_CARDS] == 10 * 200,
+          m == UI_MENU ? "the menu: the dimming is timed by itself and taken out of the cards' time" : "the status card: the same");
+  }
+  for (UiMode m : { UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+    goTo(m); run(100); paceClear(); pictures(10);
+    bool each = true; for (int k : MARKED) if (pace[m].part[k] != 10 * 100) each = false;
+    CHECK(ui == m && pace[m].n == 10 && each && pace[m].part[PP_DIM] == 0,
+          m == UI_LOOK ? "Character: twelve pieces, no dimming" : m == UI_FRIENDS ? "Friends: the same" : m == UI_THREAD ? "the mail: the same" : "the things to send: the same");
+  }
+  goTo(UI_WORLD); run(100); enterHouse(millis()); run(100); paceClear(); pictures(10);
+  CHECK(ui == UI_HOUSE && pace[UI_HOUSE].n == 10 && pace[UI_HOUSE].part[PP_SCENE] == 10 * 100 && pace[UI_HOUSE].part[PP_ACTORS] == 0 && pace[UI_HOUSE].part[PP_FRONT] == 0
+        && pace[UI_HOUSE].part[PP_CARDS] == 10 * 100 && pace[UI_HOUSE].part[PP_SEND] == 10 * 100, "inside the house: the room counts as the scenery, and there is no creature-and-things or foreground piece");
+  // a slow piece shows in its own time, and in the picture's
+  goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10);
+  CHECK(pace[UI_WORLD].part[PP_MIC] == 10 * 7100 && pace[UI_WORLD].part[PP_NET] == 10 * 100 && pace[UI_WORLD].part[PP_TOUCH] == 10 * 100, "a microphone that takes 7 ms to answer: 7.1 ms under microphone, nothing more under its neighbours");
+  CHECK(pace[UI_WORLD].sum == 10 * 7 && pace[UI_WORLD].worst == 7, "and the whole picture is 7 ms");
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 330, "(still 33 ms apart: the pause makes up the rest)"); }
+  sim::micWaitMs = 40; paceClear();
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 400 && pace[UI_WORLD].sum == 400 && pace[UI_WORLD].part[PP_MIC] == 10 * 40100, "a picture that takes 40 ms is followed at once by the next: no pause, and all of it counted"); }
+  sim::micWaitMs = 0;
+  // the microsecond clock starts over every 71.6 minutes on a board: no piece gets a giant time from that
+  { uint32_t nowUs = (uint32_t)(sim::ms * 1000UL + sim::usExtra);
+    sim::usExtra += (unsigned long)(uint32_t)(0u - nowUs) - 450;         // 450 µs before it starts over: that falls inside the next picture
+    paceClear(); pictures(3);
+    uint32_t after = (uint32_t)(sim::ms * 1000UL + sim::usExtra);
+    bool each = true; for (int k : MARKED) if (pace[UI_WORLD].part[k] != 3 * 100) each = false;
+    CHECK(after < 1000000u && each, "across the start-over of the microsecond clock every piece still gets its 100 µs"); }
+  // serial key P: the figures, the pieces, and a fresh start
+  goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10); sim::serialOut.clear();
+  key('P');
+  CHECK(said("The picture is sent the usual way.") && said("the world: 7 ms on average, 7 at most, over 10 pictures"), "serial key P: how the picture is sent, and each screen's pictures as before");
+  CHECK(said("of that: keys and network 0.1, microphone 7.1, touch 0.1, other sensors 0.1, the world's rules 0.1, scenery 0.1, creature and things 0.1, foreground 0.1, cards 0.1, dimming 0.0, stretching 0.1, sending 0.1, the rest 0.1"),
+        "and under it where the time went, piece by piece, in milliseconds and tenths");
+  CHECK(said("Counting starts over now.") && pace[UI_WORLD].n == 1, "counting starts over, and the picture in which it was printed is left out (two loops since: one counted)");
+  sim::micWaitMs = 0;
+  goTo(UI_MENU); run(100); paceClear(); pictures(5); sim::serialOut.clear(); key('P');
+  CHECK(said("the menu:") && said("cards 0.2, dimming 0.1,") && !said("the world:"), "on the menu the dimming has a figure of its own");
+  // keys 2 and 1: the picture in strips, and back
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); key('2');
+  CHECK(stripsOn && said("The picture is now sent in strips") && said("Counting starts over now.") && pace[UI_WORLD].n == 1, "serial key 2: the picture goes in strips, and counting starts over");
+  paceClear(); pictures(10);
+  CHECK(pace[UI_WORLD].part[PP_STRETCH] == 10 * 103 * 100 && pace[UI_WORLD].part[PP_SEND] == 10 * 103 * 100 && sim::gwCalls == 103, "in strips: 103 strips a picture, each built and then sent, each timed");
+  sim::serialOut.clear(); key('P');
+  CHECK(said("The picture is sent in strips (the trial way).") && said("stretching 10.3, sending 10.3,"), "and P says which way the figures were taken");
+  sim::serialOut.clear(); key('1');
+  CHECK(!stripsOn && said("The picture is now sent the usual way") && pace[UI_WORLD].n == 1, "serial key 1: the usual way again, counting from zero");
+  pictures(3); CHECK(sim::gwCalls == 1, "(one send a picture)");
+  key('2'); CHECK(stripsOn, "(strips on)");
+  sim::usPerCall = 0;
+  boot(); run(300);
+  CHECK(!stripsOn && !stripsOnAsShipped, "a restart always begins the usual way: the trial never outlasts one");
+}
+
+static void t_v1113_touchlog() {
+  slideBoot(3); slideOn = false;
+  CHECK(!touchLogOn, "as the sketch is built, touches are not printed");
+  run(100); paceReset(); paceSkip = false; sim::serialOut.clear();
+  const TouchTally& t = touchTally;
+  // a tap, ended by the chip's word
+  tap(200, 40);
+  CHECK(t.downs == 1 && t.taps == 1 && t.lifts == 1 && t.timeouts == 0 && t.quick == 0 && t.swipes == 0 && t.holds == 0 && t.rubs == 0, "a tap: one finger down, one tap, gone on the chip's word");
+  CHECK(!said("Touch:"), "and nothing is printed about it while the log is off");
+  // the same touch with the log on
+  key('3');
+  CHECK(touchLogOn && said("Touch log on"), "serial key 3 switches the touch log on");
+  sim::serialOut.clear(); tap(200, 40);
+  CHECK(said("Touch: finger down at 200,40 (the world)") && said("(the chip said so): a tap at 200,40"), "a tap is printed as it lands and as it ends: where, on which screen, and what it was taken for");
+  CHECK(t.downs == 2 && t.taps == 2 && t.lifts == 2, "(and counted)");
+  // a finger that goes without the chip saying so: taken as gone after 150 ms of silence
+  sim::serialOut.clear(); touchAt(200, 40); run(70); sim::tDown = false; run(400);
+  CHECK(t.downs == 3 && t.taps == 3 && t.timeouts == 1 && t.lifts == 2 && said("(no word from the chip for 150 ms): a tap at 200,40"), "a finger the chip never reports as gone: a tap after 150 ms without word, and counted as such");
+  CHECK(t.silent >= 4, "the readings that gave nothing while it was still taken as down are counted");
+  // a tap so quick that only the lift is seen
+  sim::serialOut.clear(); sim::tX = scr(200); sim::tY = scr(40); sim::tLift = true; run(100);
+  CHECK(t.quick == 1 && t.downs == 3 && said("Touch: a tap at 200,40 so quick that only the lift was seen (the world)"), "a tap between two readings: counted and printed as seen only by its lift");
+  // a swipe, a long press, petting
+  sim::serialOut.clear(); goTo(UI_FRIENDS); run(100); swipe(160, 120, 60, 120, 200);
+  CHECK(t.swipes == 1 && said("Touch: finger down at 160,120 (Friends)") && said("a swipe of -100,0 from 160,120"), "a swipe: how far, from where, on which screen");
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); holdAt(200, 40, 1100);
+  CHECK(ui == UI_MENU && t.holds == 1 && said(": a long press") && said("the long press, already done"), "a long press: printed when it fires (the menu opens), and when the finger goes");
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); rub(1500);
+  CHECK(t.rubs == 1 && said("petting"), "petting is counted once for the touch, however many strokes it had");
+  CHECK(t.downs == t.taps + t.swipes + t.holds + t.rubs && t.downs == 6, "every finished touch is exactly one of a tap, a swipe, a long press or petting");
+  // the longest wait between two readings of a finger: the pictures are 33 ms apart here; one slow picture shows
+  CHECK(t.gapMax == 33, "the longest wait between two readings of a finger: 33 ms, the time between pictures");
+  touchAt(200, 40); run(70); sim::micWaitMs = 120; run(1); sim::micWaitMs = 0; run(70); lift(); run(130);
+  CHECK(t.gapMax == 120, "one slow picture while a finger is down: the wait is 120 ms, and says so");
+  // one reading that gives nothing in the middle of a touch does not end it when pictures come every 33 ms
+  { uint32_t taps0 = t.taps, downs0 = t.downs, silent0 = t.silent;
+    touchAt(200, 40); run(70); sim::tMute = 1; run(70); lift(); run(130);
+    CHECK(t.downs == downs0 + 1 && t.taps == taps0 + 1 && t.silent == silent0 + 1, "a single reading with no word in mid-touch: counted, and the touch is still one tap"); }
+  // P prints the tally and starts it over
+  sim::serialOut.clear(); key('P');
+  CHECK(said("Touches: 8 fingers down, which made 5 taps, 1 swipes, 1 long presses and 1 pettings; 1 more taps were so quick that only the lift was seen."), "serial key P prints the tally: fingers down, and what they were taken for");
+  CHECK(said("A finger was taken as gone 7 times on the touch chip's word and 1 times after 150 ms without word.") && said("The longest wait between two readings of a finger was 120 ms."), "and how the fingers were seen to go, and the longest wait");
+  CHECK(t.downs == 0 && t.taps == 0 && t.gapMax == 0, "then it starts over");
+  sim::serialOut.clear(); key('P');
+  CHECK(!said("Touches:"), "with no touches since, P says nothing about them");
+  // off again
+  sim::serialOut.clear(); key('3');
+  CHECK(!touchLogOn && said("Touch log off."), "key 3 again switches the log off");
+  sim::serialOut.clear(); tap(200, 40); CHECK(!said("Touch:") && t.taps == 1, "(nothing printed; still counted)");
+  key('3'); boot(); run(300);
+  CHECK(!touchLogOn, "and a restart switches it off too");
+}
+
+// What the glass must show for the canvas as it stands: each of its 412x412 dots is the canvas dot the map names
+static std::vector<uint16_t> glassWanted() {
+  std::vector<uint16_t> g(412 * 412);
+  for (int y = 0; y < 412; y++) for (int x = 0; x < 412; x++) { uint16_t v = cbuf[mapXY[y] * 240 + mapXY[x]]; g[y * 412 + x] = (uint16_t)((v >> 8) | (v << 8)); }
+  return g;
+}
+static long glassWrong(const std::vector<uint16_t>& want) { long n = 0; for (size_t i = 0; i < want.size(); i++) if (sim::glass[i] != want[i]) n++; return n; }
+static void t_v1113_strips() {
+  CHECK(!stripsOnAsShipped, "as the sketch is built the picture is sent the usual way: strips are a trial, switched on from the bench");
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
+  // the canvas as it stands, sent both ways without drawing anything in between
+  long usualWrong = 0, stripWrong = 0, frameFaults = 0; int shown = 0;
+  auto bothWays = [&]() {
+    for (int zoom = 0; zoom < 2; zoom++) {
+      viewZoom = zoom; buildMap();
+      std::vector<uint16_t> want = glassWanted();
+      stripsOn = false; std::fill(sim::glass.begin(), sim::glass.end(), (uint16_t)0xDEAD);
+      long f0 = sim::frames; presentFrame();
+      usualWrong += glassWrong(want); if (sim::frames != f0 + 1 || sim::gwCalls != 1) frameFaults++;
+      uint32_t sumUsual = sim::frameSum;
+      stripsOn = true; std::fill(sim::glass.begin(), sim::glass.end(), (uint16_t)0xDEAD);
+      f0 = sim::frames; presentFrame();
+      stripWrong += glassWrong(want); if (sim::frames != f0 + 1 || sim::gwCalls != 103 || sim::frameSum != sumUsual) frameFaults++;
+      stripsOn = false;
+    }
+    viewZoom = false; buildMap(); shown++;
+  };
+  for (int sc = 0; sc < SC_COUNT; sc++) for (Weather w : { W_CLEAR, W_RAIN, W_SNOW }) { goTo(UI_WORLD); setScene(sc); setWeather(w); labelUntil = 0; run(400); bothWays(); }
+  setScene(0); setWeather(W_CLEAR);
+  for (UiMode m : { UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) { goTo(m); run(100); if (ui == m) bothWays(); }
+  goTo(UI_WORLD); run(100); enterHouse(millis()); run(100); if (ui == UI_HOUSE) bothWays();
+  goTo(UI_WORLD); run(100);
+  for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 40503u + 977u);   // and a canvas on which no two neighbours are alike
+  bothWays();
+  for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(((i / 240) << 8) | (i % 240));   // and one where every dot names its own row and column
+  bothWays();
+  CHECK(shown == SC_COUNT * 3 + 6 + 1 + 2, "(twelve views of the world, the six cards, the house and two test patterns were sent)");
+  CHECK(usualWrong == 0, "(the usual way puts each canvas dot where the map says, whole and zoomed: the check's own idea of the glass holds)");
+  if (stripWrong) printf("      %ld dots of the glass differ when sent in strips\n", stripWrong);
+  CHECK(stripWrong == 0, "sent in strips, every one of the glass's 169,744 dots is the same as the usual way, for all of them, whole and zoomed");
+  CHECK(frameFaults == 0, "each is one whole picture: one send the usual way, 103 strips the other");
+  CHECK(sim::glassFaults == 0, "and nothing went to the screen out of turn");
+  // left on while it plays: one whole, right picture per loop
+  stripsOn = true; goTo(UI_WORLD); run(100);
+  { long wrong = 0; int whole = 0;
+    for (int i = 0; i < 150; i++) {
+      if (i == 40) goTo(UI_MENU);
+      if (i == 70) goTo(UI_FRIENDS);
+      if (i == 100) goTo(UI_WORLD);
+      if (i == 120) { viewZoom = true; buildMap(); }
+      long f0 = sim::frames; run(1);
+      if (sim::frames == f0 + 1 && sim::gwCalls == 103) whole++;
+      wrong += glassWrong(glassWanted());
+    }
+    viewZoom = false; buildMap();
+    CHECK(whole == 150 && wrong == 0 && sim::glassFaults == 0, "left on through the world, the menu, Friends and the zoomed view: 150 loops, 150 whole pictures, every dot right"); }
+  stripsOn = false; run(100);
+  // (the rig does notice the screen being told things out of turn)
+  { sim::glassFaults = 0;
+    uint8_t two[4] = { 1, 2, 3, 4 };
+    tft->writeBytes(two, 4);                                             // dots with no window open
+    long a = sim::glassFaults;
+    tft->startWrite(); tft->writeAddrWindow(0, 0, OUT_PX, OUT_PX); tft->writeBytes(two, 4); tft->endWrite();   // a picture cut short
+    long b = sim::glassFaults;
+    tft->startWrite(); tft->writeAddrWindow(2, 0, 8, 1); tft->writeBytes(two, 3); tft->endWrite();            // columns not in fours, half a dot, and short
+    CHECK(a == 1 && b == 2 && sim::glassFaults >= 5, "(the rig counts dots sent with no window, a picture cut short, columns not in fours and half a dot)");
+    sim::glassFaults = 0; sim::glassWhy.clear(); }
+  run(100);
+  CHECK(sim::glassFaults == 0, "(and the next pictures go out cleanly)");
+  sim::glassOn = false;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -5257,6 +5540,11 @@ static std::vector<Test> tests = {
   { "v0.11.11: Friends, the things to send", { t_v1111_send } },
   { "v0.11.12: cards rise", { t_v1112_rise } },
   { "v0.11.12: cards leave, and lie on each other", { t_v1112_stack } },
+  { "v0.11.13: cards appear at once", { t_v1113_instant } },
+  { "v0.11.13: the dimming, from tables", { t_v1113_dim } },
+  { "v0.11.13: the stopwatch says where the time goes", { t_v1113_stopwatch } },
+  { "v0.11.13: the picture sent in strips", { t_v1113_strips } },
+  { "v0.11.13: the touch tally and log", { t_v1113_touchlog } },
 };
 
 int main(int argc, char** argv) {

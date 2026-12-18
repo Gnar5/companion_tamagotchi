@@ -65,10 +65,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.11.10 | The Character screen shows what there is to choose: a swatch for each color combo in its own colors, and a wardrobe of hats. What is not earned yet is greyed with the level that unlocks it (Sparkle colors at level 8, the hats at levels 2 to 5). Two tabs under a live preview, with the one in use ringed in honey; everything tapped is 44 canvas pixels or more. For the first week the colors tab also has a cell that turns it into the next kind of creature. |
 | v0.11.11 | Friends is a mailbox. A friend's page shows their creature, their name between two arrows, and two big buttons, Mail and Send (unread mail is a count on Mail). The mail is three large cards at a time, newest at the bottom: theirs in cream on the left, yours in blue on the right, each with a big picture of what was sent; one still waiting to go is darker with "...", one the relay refused has a red "!". The things to send are seven pictures in 44-pixel cells, the ones not earned yet greyed with their level. The way back is an arrow, and what it has to say ("Sent!", "No WiFi yet") shows on the top line. With this, all eight screens keep to the round-screen rules. |
 | v0.11.12 | Cards rise and leave. The menu, the status card, Character, Friends, the mail and the things to send come up from the bottom of the glass in about 150 ms and go back down the same way. Cards lie on each other: one opened from another rises over it, and going back uncovers it. The world keeps moving behind, and dims as the menu or the status card comes up. Only the pictures in between change: what a tap does and when a card closes are as before. Serial key `P` prints how long the pictures take, screen by screen. |
+| v0.11.13 | Quicker pictures. Measured on a board, v0.11.12 drew 12 pictures a second in the world and 6 to 8 on the cards, not the 30 its pacing aims for, and a touch is only looked for once per picture. So cards appear at once again (a 150 ms slide was a single extra picture that showed no movement; the slide's code stays, switched off), and the dimming behind the menu and the status card is worked out from three short tables instead of dot by dot, with the same result. For the bench: serial key `P` also says where a picture's time goes, piece by piece, and keys `2` and `1` switch to sending the picture to the screen in strips and back (a trial; a restart always begins the usual way). |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.12, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.13, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -209,7 +210,8 @@ J hum now (if a hum has come in)
 D print the diary
 A start the hints over (and bring the menu nub back)
 V travel naps on/off: when on, it naps 10 minutes after the last touch even while it is being carried
-P how long the pictures take: milliseconds for each screen, and for pictures in which a card is sliding; then starts counting over
+P how long the pictures take: milliseconds for each screen, and under each where that time goes, piece by piece; then starts counting over
+2 send the picture to the screen in strips (a trial, to compare with P)   1 the usual way again (so does a restart)
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```

@@ -52,6 +52,7 @@ namespace sim {
   // touch
   inline bool tDown = false, tLift = false;
   inline bool tpIntStuck = false;             // the touch pin held low with nothing to report
+  inline int tMute = 0;                       // the touch chip has nothing to say for this many readings, finger or no finger
   inline int tX = 0, tY = 0;
   // motion and sound
   inline float accelG = 1.0f;
@@ -73,6 +74,21 @@ namespace sim {
   inline std::vector<std::string> urls;
   // screen
   inline long frames = 0; inline uint32_t frameSum = 0;
+  // (v0.11.13) What the screen is told, call by call, as the real driver would see it: a window is opened, the dots
+  // go into it in order (in one go or in several), and the write is ended. Anything out of turn is counted as a
+  // fault. With glassOn, every dot is also kept as the glass would show it (412x412, plain RGB565), for the checks
+  // that compare whole pictures; without it only every seventh dot is read, as before, to keep long runs quick.
+  inline bool glassOn = false;
+  inline std::vector<uint16_t> glass;
+  inline long glassFaults = 0; inline std::string glassWhy;
+  inline int gwX = 0, gwY = 0, gwW = 0, gwH = 0;
+  inline long gwAt = -1;                      // dots in the open window so far (-1: no window open)
+  inline bool gwWriting = false; inline uint32_t gwSum = 0;
+  inline long gwCalls = 0;                    // how many separate sends the last whole picture took
+  inline long gwCallsNow = 0;
+  // the microsecond clock: the millisecond clock times a thousand, plus what the checks add at every reading
+  inline unsigned long usExtra = 0, usPerCall = 0;
+  inline unsigned long micWaitMs = 0;         // the microphone takes this long to answer (one slow piece of the loop)
   inline uint64_t mac = 0x0000A1B2C3D4E5F6ULL;
   inline std::string serialOut;
   inline bool serialEcho = false;
@@ -104,6 +120,8 @@ inline long long sim_time_now() { return sim::clockSet ? sim::epochAtBoot + (lon
 inline unsigned long millis() { return sim::ms; }
 inline void delay(unsigned long d) { sim::ms += d; }
 inline void delayMicroseconds(unsigned long) {}
+// 32 bits wide, as on the board, where it starts over every 71.6 minutes
+inline unsigned long micros() { sim::usExtra += sim::usPerCall; return (unsigned long)(uint32_t)(sim::ms * 1000UL + sim::usExtra); }
 inline long random(long n) { return n <= 0 ? 0 : rand() % n; }
 inline long random(long a, long b) { return b <= a ? a : a + rand() % (b - a); }
 inline void randomSeed(unsigned long) {}
@@ -300,6 +318,7 @@ struct TwoWire {
       }
     } else if (a == 0x53) {
       bool event = sim::tDown || sim::tLift;
+      if (tpReg == 0x2000 && sim::tMute > 0) { sim::tMute--; event = false; }
       if (tpReg == 0x2000 && n >= 4) { d[0] = event ? 0x01 : 0x00; d[1] = 0x08; d[2] = event ? 10 : 0; d[3] = 0; }
       else if (tpReg == 0x0003 && n >= 10) {
         d[4] = 1; d[5] = (uint8_t)(sim::tX & 0xFF); d[6] = (uint8_t)(sim::tY & 0xFF);
@@ -590,6 +609,7 @@ class I2SClass {
   void setPins(int, int, int, int = -1) {}
   bool begin(int, int, int, int) { return true; }
   size_t readBytes(char* buf, size_t n) {
+    if (sim::micWaitMs) delay(sim::micWaitMs);
     int32_t* p = (int32_t*)buf; size_t cnt = n / 4;
     float rms = sim::micLevel <= 0 ? 0 : powf(10.0f, (sim::micLevel * 55.0f + 30.0f) / 20.0f) - 1.0f;
     for (size_t i = 0; i < cnt; i++) { int32_t v = (int32_t)rms << 14; p[i] = ((i / 2) % 2) ? v : -v; }
@@ -602,18 +622,56 @@ class I2SClass {
 #define GFX_NOT_DEFINED -1
 class Arduino_DataBus { public: virtual ~Arduino_DataBus() {} };
 class Arduino_ESP32QSPI : public Arduino_DataBus { public: Arduino_ESP32QSPI(int, int, int, int, int, int) {} };
+namespace sim {
+  inline void glassFault(const char* why) { glassFaults++; if (glassWhy.empty()) glassWhy = why; }
+  // n dots into the open window, handed over either as numbers (host) or as the bytes that go down the wire, high byte first
+  inline void glassRun(uint32_t n, const uint16_t* host, const uint8_t* wire) {
+    gwCallsNow++;
+    if (gwAt < 0) { glassFault("dots sent with no window open"); return; }
+    long room = (long)gwW * gwH - gwAt;
+    if ((long)n > room) { glassFault("more dots sent than the window holds"); n = (uint32_t)room; }
+    auto at = [&](uint32_t i) -> uint16_t { return host ? host[i] : (uint16_t)((wire[2 * i] << 8) | wire[2 * i + 1]); };
+    for (uint32_t i = (uint32_t)((7 - gwAt % 7) % 7); i < n; i += 7) gwSum += at(i);   // every seventh dot of the picture: touches the whole of what was handed over, so a bad buffer is caught
+    if (n) { (void)at(0); (void)at(n - 1); }
+    if (glassOn) {
+      if (glass.size() != 412u * 412u) glass.assign(412u * 412u, 0);
+      for (uint32_t i = 0; i < n; i++) { long k = gwAt + (long)i; glass[(size_t)(gwY + k / gwW) * 412u + (size_t)(gwX + k % gwW)] = at(i); }
+    }
+    gwAt += (long)n;
+  }
+}
 class Arduino_GFX {
  public:
   virtual ~Arduino_GFX() {}
   bool begin(int32_t = 0) { return true; }
   void invertDisplay(bool) {}
-  void draw16bitRGBBitmap(int, int, uint16_t* buf, int w, int h) {
-    uint32_t sum = 0;
-    for (int i = 0; i < w * h; i += 7) sum += buf[i];      // touch the whole frame so a bad buffer is caught
-    sim::frameSum = sum; sim::frames++;
+  virtual void startWrite() { if (sim::gwWriting) sim::glassFault("a write started before the last was ended"); sim::gwWriting = true; sim::gwCallsNow = 0; }
+  virtual void endWrite() {
+    if (!sim::gwWriting) sim::glassFault("a write ended that was never started");
+    if (sim::gwAt >= 0) {
+      if (sim::gwAt != (long)sim::gwW * sim::gwH) sim::glassFault("a window left before it was full");
+      else if (sim::gwW == 412 && sim::gwH == 412) { sim::frameSum = sim::gwSum; sim::frames++; sim::gwCalls = sim::gwCallsNow; }
+    }
+    sim::gwAt = -1; sim::gwWriting = false;
+  }
+  virtual void draw16bitRGBBitmap(int, int, uint16_t*, int, int) {}
+};
+class Arduino_TFT : public Arduino_GFX {
+ public:
+  void writeAddrWindow(int16_t x, int16_t y, uint16_t w, uint16_t h) {
+    if (!sim::gwWriting) sim::glassFault("a window opened outside a write");
+    if (sim::gwAt >= 0 && sim::gwAt != (long)sim::gwW * sim::gwH) sim::glassFault("a new window before the last was full");
+    if (x < 0 || y < 0 || w == 0 || h == 0 || x + w > 412 || y + h > 412) { sim::glassFault("a window that is not on the glass"); sim::gwAt = -1; return; }
+    if (x % 4 || (x + w) % 4) sim::glassFault("this screen takes its columns in fours");
+    sim::gwX = x; sim::gwY = y; sim::gwW = w; sim::gwH = h; sim::gwAt = 0; sim::gwSum = 0;
+  }
+  void writePixels(uint16_t* data, uint32_t n) { sim::glassRun(n, data, nullptr); }
+  void writeBytes(uint8_t* data, uint32_t n) { if (n & 1) sim::glassFault("half a dot sent"); sim::glassRun(n / 2, nullptr, data); }
+  void draw16bitRGBBitmap(int x, int y, uint16_t* buf, int w, int h) override {
+    startWrite(); writeAddrWindow((int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h); writePixels(buf, (uint32_t)w * (uint32_t)h); endWrite();
   }
 };
-class Arduino_SPD2010 : public Arduino_GFX { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
+class Arduino_SPD2010 : public Arduino_TFT { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
 
 // ---------- The in-memory canvas (a small software renderer standing in for LovyanGFX) ----------
 // Text is the exception: it is drawn with the library's own letters. real_fonts.h holds the five fonts the
