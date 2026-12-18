@@ -1,8 +1,8 @@
 {
-  "version": "0.11.11",
-  "bin": "firmware-0.11.11.bin",
-  "size": 1672176,
-  "md5": "63ec19ec0cdb4b15c293e87f5f83a495",
+  "version": "0.11.12",
+  "bin": "firmware-0.11.12.bin",
+  "size": 1673280,
+  "md5": "86b105b9236e719c58864c894a1d57d5",
   "units": "774924,D0C258,7743A0,7743E0",
-  "notes": "My mail has pictures now. Take a look!"
+  "notes": "My menu slides up now. Smooth, huh?"
 }
