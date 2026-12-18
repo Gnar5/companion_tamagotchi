@@ -9,6 +9,12 @@
 namespace lgfx {
   struct Glyph { int8_t width, adv, xoff, bx, by, bw, bh; uint16_t row; };   // row: where its rows start in the font's rows[]
   struct IFont { const char* name; int h; const Glyph* g; const uint32_t* rows; };
+  // The library's fonts are of different types, and the compiler for the board minds: for one, it will not
+  // take cond ? &fonts::FreeSansBold9pt7b : &fonts::Font2. The same types here, so the rig will not either.
+  struct GLCDfont : IFont { constexpr GLCDfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };
+  struct BMPfont : IFont { constexpr BMPfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };
+  struct RLEfont : BMPfont { constexpr RLEfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : BMPfont(n, hh, gg, rr) {} };
+  struct GFXfont : IFont { constexpr GFXfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };
 }
 namespace realfont {
   inline const uint32_t Font0_rows[] = {
@@ -465,9 +471,9 @@ namespace realfont {
   };
 }
 namespace fonts {
-  inline const lgfx::IFont Font0 = { "Font0", 8, realfont::Font0_glyphs, realfont::Font0_rows };
-  inline const lgfx::IFont Font2 = { "Font2", 16, realfont::Font2_glyphs, realfont::Font2_rows };
-  inline const lgfx::IFont Font4 = { "Font4", 26, realfont::Font4_glyphs, realfont::Font4_rows };
-  inline const lgfx::IFont FreeSansBold9pt7b = { "FreeSansBold9pt7b", 18, realfont::FreeSansBold9pt7b_glyphs, realfont::FreeSansBold9pt7b_rows };
-  inline const lgfx::IFont FreeSansBold12pt7b = { "FreeSansBold12pt7b", 23, realfont::FreeSansBold12pt7b_glyphs, realfont::FreeSansBold12pt7b_rows };
+  inline const lgfx::GLCDfont Font0 = { "Font0", 8, realfont::Font0_glyphs, realfont::Font0_rows };
+  inline const lgfx::BMPfont Font2 = { "Font2", 16, realfont::Font2_glyphs, realfont::Font2_rows };
+  inline const lgfx::RLEfont Font4 = { "Font4", 26, realfont::Font4_glyphs, realfont::Font4_rows };
+  inline const lgfx::GFXfont FreeSansBold9pt7b = { "FreeSansBold9pt7b", 18, realfont::FreeSansBold9pt7b_glyphs, realfont::FreeSansBold9pt7b_rows };
+  inline const lgfx::GFXfont FreeSansBold12pt7b = { "FreeSansBold12pt7b", 23, realfont::FreeSansBold12pt7b_glyphs, realfont::FreeSansBold12pt7b_rows };
 }

@@ -26,6 +26,12 @@ out.append("#include <stdint.h>")
 out.append("namespace lgfx {")
 out.append("  struct Glyph { int8_t width, adv, xoff, bx, by, bw, bh; uint16_t row; };   // row: where its rows start in the font's rows[]")
 out.append("  struct IFont { const char* name; int h; const Glyph* g; const uint32_t* rows; };")
+out.append("  // The library's fonts are of different types, and the compiler for the board minds: for one, it will not")
+out.append("  // take cond ? &fonts::FreeSansBold9pt7b : &fonts::Font2. The same types here, so the rig will not either.")
+out.append("  struct GLCDfont : IFont { constexpr GLCDfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };")
+out.append("  struct BMPfont : IFont { constexpr BMPfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };")
+out.append("  struct RLEfont : BMPfont { constexpr RLEfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : BMPfont(n, hh, gg, rr) {} };")
+out.append("  struct GFXfont : IFont { constexpr GFXfont(const char* n, int hh, const Glyph* gg, const uint32_t* rr) : IFont{ n, hh, gg, rr } {} };")
 out.append("}")
 out.append("namespace realfont {")
 for f in fonts:
@@ -46,6 +52,7 @@ for f in fonts:
 out.append("}")
 out.append("namespace fonts {")
 for f in fonts:
-    out.append("  inline const lgfx::IFont %s = { \"%s\", %d, realfont::%s_glyphs, realfont::%s_rows };" % (f["name"], f["name"], f["h"], f["name"], f["name"]))
+    kind = {"Font0": "GLCDfont", "Font2": "BMPfont", "Font4": "RLEfont"}.get(f["name"], "GFXfont")   # as in lgfx_fonts.hpp
+    out.append("  inline const lgfx::%s %s = { \"%s\", %d, realfont::%s_glyphs, realfont::%s_rows };" % (kind, f["name"], f["name"], f["h"], f["name"], f["name"]))
 out.append("}")
 print("\n".join(out))

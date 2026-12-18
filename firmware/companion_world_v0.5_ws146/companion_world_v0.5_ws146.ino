@@ -4712,7 +4712,8 @@ void drawStatus() {
         if (form == 0 && ownerName.length()) snprintf(line, sizeof(line), "%s's %s", ownerName.c_str(), PET_NAME[petKind]);
         else snprintf(line, sizeof(line), "Your %s", PET_NAME[petKind]);
       }
-      canvas.setFont(tryN < 2 ? &fonts::FreeSansBold9pt7b : &fonts::Font2);
+      if (tryN < 2) canvas.setFont(&fonts::FreeSansBold9pt7b);   // (two statements: the two fonts are of different types)
+      else canvas.setFont(&fonts::Font2);
       fits = canvas.textWidth(line) <= 186;                 // (at this height the text circle is 190 pixels across)
     }
     if (!fits) canvas.setFont(&fonts::Font0);               // (the smallest print always fits)
