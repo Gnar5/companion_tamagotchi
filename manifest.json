@@ -1,8 +1,8 @@
 {
-  "version": "0.11.6",
-  "bin": "firmware-0.11.6.bin",
-  "size": 1667264,
-  "md5": "6036f4c083d47a0a03156da4fa8ad2c3",
+  "version": "0.11.7",
+  "bin": "firmware-0.11.7.bin",
+  "size": 1667424,
+  "md5": "a31596d2d92a61999ff6e5480272be28",
   "units": "774924,D0C258,7743A0,7743E0",
-  "notes": "After a week I stay who I am."
+  "notes": "More room on my Character screen."
 }
