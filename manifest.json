@@ -1,8 +1,8 @@
 {
-  "version": "0.11.10",
-  "bin": "firmware-0.11.10.bin",
-  "size": 1671040,
-  "md5": "1f27823cfb918a70c769aea80519141c",
+  "version": "0.11.11",
+  "bin": "firmware-0.11.11.bin",
+  "size": 1672176,
+  "md5": "63ec19ec0cdb4b15c293e87f5f83a495",
   "units": "774924,D0C258,7743A0,7743E0",
-  "notes": "See my colors and hats before you pick!"
+  "notes": "My mail has pictures now. Take a look!"
 }
