@@ -58,6 +58,13 @@ static int scr(float w) { int v = (int)lroundf(w); if (v < 0) v = 0; if (v > 239
 static void touchAt(float wx, float wy) { sim::tDown = true; sim::tX = scr(wx); sim::tY = scr(wy); }
 static void lift() { sim::tDown = false; sim::tLift = true; }
 static void tap(float wx, float wy) { touchAt(wx, wy); run(70); lift(); run(130); }
+// Taps the middle of something on the menu (a tile, the cog, a settings row), found in the list the menu itself
+// keeps of what can be tapped. False when the menu has no such thing on the page that is showing.
+static bool menuPick(int id) {
+  menuLayout();
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
 static void holdAt(float wx, float wy, unsigned long ms) { touchAt(wx, wy); run(ms); lift(); run(130); }
 static void swipe(float x0, float y0, float x1, float y1, int ms) {
   int steps = ms / 33; if (steps < 3) steps = 3;
@@ -855,11 +862,11 @@ static void t_regress_touch() {
   holdAt(120, 60, 1100);
   CHECK(ui == UI_MENU && menuPage == 0, "hold: menu");
   needFood = 50;
-  tap(120, 70);
+  menuPick(MI_SNACK);
   CHECK(ui == UI_WORLD && treat.on, "Snack button drops a cookie");
   run(9000);
   CHECK(needFood > 60, "and it eats it");
-  holdAt(120, 60, 1100); tap(120, 116); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_PLAY); run(300);
   CHECK(gameOn, "Play starts the hop game");
   int jumps = 0;
   for (int i = 0; i < 400 && gameOn; i++) {
@@ -872,9 +879,7 @@ static void t_regress_touch() {
   if (gameOn) { key('g'); run(200); }
   CHECK(bestScore > 0, "best score is kept");
   // Character screen
-  holdAt(120, 60, 1100); tap(100, 162); run(200);
-  CHECK(menuPage == 1, "More turns the page");
-  tap(120, 70); run(200);
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); run(200);
   CHECK(ui == UI_LOOK, "Character screen opens");
   int pk = petKind; tap(185, lookRowY(0)); run(100);
   CHECK(petKind == (pk + 1) % PK_COUNT, "arrows change the creature");
@@ -1348,7 +1353,7 @@ static void t_friends() {
   // The Friends screen
   holdAt(120, 60, 1100); CHECK(ui == UI_MENU, "menu");
   dumpFrame("menu_friends");
-  tap(162, 162); run(200);
+  menuPick(MI_FRIENDS); run(200);
   CHECK(ui == UI_FRIENDS, "Menu > Friends opens the Friends screen");
   dumpFrame("friends_screen");
   CHECK(friendSel == 0, "the first friend is picked");
@@ -1469,7 +1474,7 @@ static void t_friends_nap() {
 static void t_friends_off() {
   bootLive(12); run(2000);
   CHECK(sim::relayPosts.empty() && !friendsOn(), "no relay set: friends are off, no requests");
-  holdAt(120, 60, 1100); tap(162, 162); run(200);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(200);
   CHECK(ui == UI_FRIENDS, "the Friends screen still opens");
   dumpFrame("friends_soon");
   tap(159, 155); CHECK(outboxN == 0 && ui == UI_FRIENDS, "and sends nothing");
@@ -1482,7 +1487,7 @@ static void t_messages() {
   relayOn();
   bootLive(12); run(2000);
   CHECK(level < 2, "starts at level 1");
-  holdAt(120, 60, 1100); tap(162, 162); tap(159, 155);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(159, 155);
   CHECK(ui == UI_SEND, "Send grid");
   sendKind(MK_FLOWERS);
   CHECK(outboxN == 0 && strstr(friendNote, "unlocks at level 2"), "flowers are locked at level 1, and it says when they unlock");
@@ -1793,7 +1798,7 @@ static void t_soak() {
     else if (friendsSoak && a < 97) {                                  // friends: waves in, the Friends screen, a moody relay
       int f = rand() % 4;
       if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
-      else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
+      else if (f == 1) { holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
       else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; g_relay.talk = rand() % 2; if (rand() % 3 == 0) key('Y'); }
       else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
     }
@@ -1923,7 +1928,7 @@ static void t_v11_touch() {
   // Buttons forgive a finger that slides
   grumpyUntil = 0; parkPet(150); holdAt(120, 60, 1000);
   CHECK(ui == UI_MENU, "menu open");
-  touchAt(108, 114); run(70); touchAt(132, 118); run(60); lift(); run(130);
+  touchAt(146, 72); run(70); touchAt(170, 76); run(60); lift(); run(130);   // (across the Play tile, top right since v0.11.8)
   CHECK(gameOn, "a menu button pressed with a sliding finger still works (Play)");
   endGame(millis());
   // The menu stays open 20 seconds
@@ -1992,7 +1997,7 @@ static void t_v11_status() {
 static void t_v11_wait1() {
   relayOn();
   bootLive(12); run(2000);
-  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(4000);                       // Menu > Friends
   CHECK(friendN == 2, "roster in");
   sim::wifiInRange = false; WiFi.mode(WIFI_OFF);                         // the WiFi goes away
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
@@ -2008,7 +2013,7 @@ static void t_v11_wait2() {
   run(60000);
   CHECK(g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:1", "and it goes out once WiFi is back, exactly once");
   CHECK(outboxN == 0 && !(msgLog[0].flags & MSG_PENDING), "then it is no longer waiting");
-  holdAt(120, 60, 1100); tap(162, 162); run(1500); tap(81, 155); run(300); drawNow();
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(1500); tap(81, 155); run(300); drawNow();
   CHECK(ui == UI_THREAD && !drew("...") && !drew("!"), "and the thread shows it like any other");
   // The relay says no: "!" beside it, and it keeps trying
   g_relay.status = 403; g_relay.why = "not in the group";
@@ -2054,7 +2059,7 @@ static void t_v11_backoff() {
   // Back in range: opening Friends tries at once, and the waits start over
   sim::wifiInRange = true;
   size_t posts = sim::relayPosts.size();
-  holdAt(120, 60, 1100); tap(162, 162); run(6000);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(6000);
   CHECK(relayPostsSince(posts) >= 1 && friendFails == 0, "back in range: opening Friends tries at once, and the waits start over");
   ui = UI_WORLD; posts = sim::relayPosts.size();
   for (int i = 0; i < 1900; i++) { lastMotionAt = millis(); run(100); }
@@ -2064,7 +2069,7 @@ static void t_v11_backoff() {
   for (int i = 0; i < 9000; i++) { lastMotionAt = millis(); run(100); }   // 15 minutes away
   CHECK(friendFails >= 3, "away again");
   sim::wifiInRange = true; posts = sim::relayPosts.size();
-  holdAt(120, 60, 1100); tap(162, 162); run(300); ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
   CHECK(g_relay.received.size() == 1, "sending something tries at once");
 }
 
@@ -2225,7 +2230,7 @@ static void t_pictures_v11() {
   charging = true; runMin = 623; lastRunMin = 623; card(1, "v11_status_2_charging");   // (the fake board starts on USB power)
   batPresent = false; charging = false; runMin = 0; lastRunMin = 0; bestScore = 0; card(1, "v11_status_2_no_battery");
   // The thread: one that went out, one still waiting, and what a refusal looks like
-  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(4000);                       // Menu > Friends
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
   sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
@@ -2411,7 +2416,7 @@ static void t_v111_reach_send() {
   noNaps = true;
   awayUntilBackedOff();
   // Away, and it sends something: a try at once (as before), and the message waits
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   CHECK(ui == UI_FRIENDS, "the Friends screen");
   for (int i = 0; i < 25; i++) { uiUntil = millis() + 60000; run(1000); }      // (opening Friends tried at once; that try fails)
   CHECK(!WiFi.on && ui == UI_FRIENDS, "(the try that opening Friends made has failed)");
@@ -2422,7 +2427,7 @@ static void t_v111_reach_send() {
   CHECK(outboxN == 1 && friendFails == fails0 + 1 && !WiFi.on, "no WiFi: the message waits");
   // Sent while a try was already under way: that try was not for it, so it gets one of its own
   ui = UI_WORLD; run(1000);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);           // (opening Friends starts a try)
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);           // (opening Friends starts a try)
   CHECK(ui == UI_FRIENDS && WiFi.on && netFriendsOnly, "(a try is under way)");
   { int tries = 0; bool was = WiFi.on; unsigned long t0 = millis();
     sendKind(MK_HEART);
@@ -2434,7 +2439,7 @@ static void t_v111_reach_send() {
   { for (int i = 0; i < 300 && WiFi.on; i++) run(100);
     fetchNow = true; run(2000);
     CHECK(WiFi.on && !netFriendsOnly, "(the weather is looking for WiFi)");
-    holdAt(120, 60, 1100); tap(162, 162); run(300);
+    holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
     int tries = 0; bool was = WiFi.on; unsigned long t0 = millis();
     while (millis() - t0 < 50000UL && !halted) { uiUntil = millis() + 60000; run(100); if (WiFi.on && !was) tries++; was = WiFi.on; }
     CHECK(ui == UI_FRIENDS && tries == 1, "Friends opened while the weather was looking: its own look follows at once, not ten minutes later"); }
@@ -2442,7 +2447,7 @@ static void t_v111_reach_send() {
   sim::wifiInRange = true;
   size_t got = g_relay.received.size();
   ui = UI_WORLD; run(500);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   sendKind(MK_FART); run(8000);
   CHECK(outboxN == 0 && g_relay.received.size() == got + 3 && friendFails == 0, "home again: sending looks at once and everything that waited goes out");
 }
@@ -2559,7 +2564,7 @@ static void t_v111_events() {
   g_relay.waiting.push_back("w BBBBBB 1 10");
   for (int i = 0; i < 4 * 60 * 10 && !dCore.count[EV_MSG_IN] && !halted; i++) { lastMotionAt = millis(); run(100); }
   run(6000);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   sendKind(MK_FLOWERS); run(300);
   CHECK(outboxN == 0 || level < 2, "(flowers need level 2)");
   sendKind(MK_WAVE); run(6000);
@@ -3518,7 +3523,7 @@ static void t_v111_hints() {
   sim::serialOut.clear(); key('A');
   CHECK(hintDone == 0 && hintSeen == 0 && menuHolds == 0 && said("Hints start over") && sim::nvs["hdone"] == "0", "key A starts the hints over");
   hintDone = (uint16_t)~(1 << H_SEND);
-  holdAt(120, 60, 1100); tap(162, 162); run(300); sendKind(MK_WAVE); run(500);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); sendKind(MK_WAVE); run(500);
   CHECK(hintDone == 0xFFFF, "sending something ends the last one");
   ui = UI_WORLD; run(300);
   // Hints wait their turn: not over the menu, a game, a bubble, another label, or at night
@@ -4232,6 +4237,120 @@ static void t_v116_kind_demo() {
   timeOK = false;
 }
 
+// ---------- v0.11.8: the menu: four illustrated tiles and a cog ----------
+static const Target* menuTarget(int id) { menuLayout(); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void t_v118_menu_layout() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0;
+  holdAt(120, 60, 1100); drawNow();
+  CHECK(ui == UI_MENU && menuPage == 0, "the hold opens the menu at its tiles");
+  CHECK(drew("Snack") && drew("Play") && drew("Friends") && drew("Style"), "four tiles: Snack, Play, Friends, Style");
+  CHECK(!drew("More") && !drew("Character") && !drew("Setup") && !drew("Back"), "one page: no More, and nothing that belongs behind the cog");
+  CHECK(targetN == 5, "five things can be tapped: the four tiles and the cog");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: every label inside 83%, every target at least 44 pixels and inside 90%, none overlapping");
+  { const Target* a = menuTarget(MI_SNACK); const Target* b = menuTarget(MI_PLAY); const Target* c = menuTarget(MI_FRIENDS); const Target* d = menuTarget(MI_STYLE); const Target* g = menuTarget(MI_COG);
+    CHECK(a && b && c && d && g && a->y == b->y && c->y == d->y && a->x == c->x && b->x == d->x && a->x < b->x && a->y < c->y, "a 2x2: Snack and Play above, Friends and Style below");
+    CHECK(a->w == 72 && a->h == 62 && a->w * 1.72f / 10 > 11, "tiles 72 by 62 pixels (12.4 by 10.7 mm on the glass)");
+    CHECK(g->w == TARGET_MIN && g->h == TARGET_MIN && g->y > c->y + c->h, "the cog sits under them and takes a fingertip (44 by 44), small as it looks");
+    for (auto& t : sim::texts) for (const Target* k : { a, b, c, d }) if (t.t == TILE_NAME[k->id - MI_SNACK] && (t.ix0 < k->x + 2 || t.ix1 > k->x + k->w - 3 || t.iy0 < k->y + 40 || t.iy1 > k->y + k->h - 3)) { printf("      \"%s\" lights %d..%d, %d..%d; its tile is %d..%d, %d..%d\n", t.t.c_str(), t.ix0, t.ix1, t.iy0, t.iy1, k->x, k->x + k->w - 1, k->y, k->y + k->h - 1); CHECK(false, "a tile's name leaves its tile"); }
+    for (auto& t : sim::texts) if (std::string(t.font) != "FreeSansBold9pt7b") CHECK(false, "a tile's name is not in the bold body font"); }
+  dumpFrame("v118_menu");
+  // every creature, with and without a hat, draws on its tile without trouble
+  for (int k = 0; k < PK_COUNT; k++) for (int h = 0; h < 2; h++) { setPet(k); noHat = h == 0; hatSel = HAT_CROWN; level = 6; drawNow(); }
+  CHECK(ui == UI_MENU && roundFaults().total() == 0, "all four creatures, hat or no hat, sit on the Style tile");
+  setPet(3); noHat = false; hatSel = 0;
+  // unread messages: a count on the Friends tile
+  ui = UI_WORLD; run(200);
+  for (auto l : { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30" }) g_relay.waiting.push_back(l);
+  for (int i = 0; i < 3000 && unreadCount(nullptr) < 3; i++) { lastMotionAt = millis(); run(100); }
+  run(8000); ui = UI_WORLD; labelUntil = 0; unsay();
+  holdAt(120, 60, 1100); drawNow();
+  { const Target* c = menuTarget(MI_FRIENDS); bool onTile = false;
+    for (auto& t : sim::texts) if (t.t == "3" && std::string(t.font) == "Font0" && t.ix0 > c->x + c->w - 20 && t.ix1 < c->x + c->w && t.iy0 >= c->y && t.iy1 < c->y + 20) onTile = true;
+    CHECK(unreadCount(nullptr) == 3 && onTile, "three unread messages: a 3 on the corner of the Friends tile");
+    CHECK(drew("Friends") && !drew("Friends 3"), "the count is a badge, not part of the name");
+    CHECK(roundFaults(true).total() == 0, "still inside the rules"); }
+  dumpFrame("v118_menu_unread");
+  // the settings, behind the cog
+  CHECK(menuPick(MI_COG), "(the cog)"); drawNow();
+  CHECK(ui == UI_MENU && menuPage == 1, "the cog opens the settings");
+  CHECK(drew("Settings") && drew("Sound") && drew("Setup") && drew("Back") && drew("Off"), "Sound (off, as it ships), Setup and Back");
+  CHECK(!drew("Snack") && targetN == 3, "three things to tap there, and no tiles");
+  CHECK(roundFaults(true).total() == 0, "the settings keep to the same rules");
+  dumpFrame("v118_settings");
+  ui = UI_WORLD;
+}
+static void t_v118_menu_does() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  auto open = [] { ui = UI_WORLD; labelUntil = 0; run(300); holdAt(120, 60, 1100); };
+  open(); needFood = 50; menuPick(MI_SNACK);
+  CHECK(ui == UI_WORLD && treat.on, "Snack drops a cookie and closes the menu");
+  run(9000);
+  open(); needFood = 100; treat.on = false; menuPick(MI_SNACK); drawNow();
+  CHECK(ui == UI_WORLD && !treat.on && drew("Not hungry"), "full: no cookie, and it says so");
+  open(); menuPick(MI_PLAY); run(300);
+  CHECK(gameOn && ui == UI_WORLD, "Play starts the hop game");
+  key('g'); run(300);
+  open(); menuPick(MI_FRIENDS); run(200);
+  CHECK(ui == UI_FRIENDS, "Friends opens Friends");
+  open(); menuPick(MI_STYLE); run(200);
+  CHECK(ui == UI_LOOK, "Style opens the Character screen");
+  // behind the cog
+  open(); menuPick(MI_COG);
+  CHECK(ui == UI_MENU && menuPage == 1, "the cog: the settings");
+  bool s0 = soundOn; menuPick(MI_SOUND);
+  CHECK(soundOn != s0 && ui == UI_MENU && menuPage == 1 && sim::nvs["sound"] == (soundOn ? "1" : "0"), "Sound flips, is saved, and the settings stay open");
+  drawNow(); CHECK(drew(soundOn ? "On" : "Off"), "and the switch shows it");
+  menuPick(MI_SOUND);
+  CHECK(soundOn == s0 && sim::nvs["sound"] == (soundOn ? "1" : "0"), "and flips back");
+  CHECK(!menuPick(MI_SNACK), "(no tiles on the settings page)");
+  menuPick(MI_BACK);
+  CHECK(ui == UI_MENU && menuPage == 0, "Back returns to the tiles");
+  menuPick(MI_COG);
+  { const Target* t = menuTarget(MI_SETUP); menuTap(t->x + t->w / 2.0f, t->y + t->h / 2.0f, millis());
+    CHECK(wantPortal && ui == UI_WORLD, "Setup closes the menu and asks for the setup page");
+    wantPortal = false; }
+  // where a finger lands
+  open(); tap(16, 120);
+  CHECK(ui == UI_WORLD && !treat.on && !gameOn, "a tap beside everything closes the menu and does nothing else");
+  open(); needFood = 50; treat.on = false; tap(118, 75);
+  CHECK(treat.on, "a tap in the gap, nearer Snack, is Snack");
+  run(9000);
+  open(); tap(122, 75); run(300);
+  CHECK(gameOn, "a tap in the gap, nearer Play, is Play");
+  key('g'); run(300);
+  open(); tap(120, 180);
+  CHECK(ui == UI_MENU && menuPage == 1, "a tap just above the cog is the cog");
+  // it closes by itself, and always opens at the tiles
+  run(19000);
+  CHECK(ui == UI_MENU, "the settings are still open 19 seconds after the last tap");
+  run(2500);
+  CHECK(ui == UI_WORLD, "and closed by 21.5");
+  holdAt(120, 60, 1100);
+  CHECK(ui == UI_MENU && menuPage == 0, "opened again, it starts at the tiles");
+  menuPick(MI_COG); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR goes home from the settings");
+  pwrPress(150);
+  CHECK(ui == UI_MENU && menuPage == 0, "and PWR opens the menu at the tiles");
+  swipe(60, 120, 180, 120, 150);
+  CHECK(ui == UI_MENU && menuPage == 0, "a sideways swipe turns no page now (there is one)");
+  menuPick(MI_COG); swipe(180, 120, 60, 120, 150);
+  CHECK(ui == UI_MENU && menuPage == 1, "nor on the settings");
+  swipe(120, 80, 120, 170, 150);
+  CHECK(ui == UI_WORLD, "a swipe down closes it");
+  // a label that was showing does not sit on top of the menu
+  run(500); showLabelFor("12:30", 8000); drawNow();
+  CHECK(drew("12:30"), "(a label in the world)");
+  holdAt(120, 60, 1100); drawNow();
+  CHECK(ui == UI_MENU && !drew("12:30"), "the menu opens clean: no label over the tiles");
+  menuPick(MI_COG); drawNow();
+  CHECK(!drew("12:30"), "nor over the settings");
+  ui = UI_WORLD;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4361,6 +4480,8 @@ static std::vector<Test> tests = {
   { "v0.11.6: Setup can still change its kind; a new owner gets a week", { t_v116_kind_setup, t_v116_kind_setup_b } },
   { "v0.11.6: its kind, on a unit updated from v0.11.4", { t_v116_kind_update } },
   { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
+  { "v0.11.8: the menu, laid out", { t_v118_menu_layout } },
+  { "v0.11.8: the menu, what each thing does", { t_v118_menu_does } },
 };
 
 int main(int argc, char** argv) {

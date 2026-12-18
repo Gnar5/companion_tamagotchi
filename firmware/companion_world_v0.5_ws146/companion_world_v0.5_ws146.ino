@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.7)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.8)
+// (v0.11.8: the menu is one page of four illustrated tiles (Snack, Play, Friends, Style) with a small cog under
+//           them for the settings (Sound, Setup). It is the first screen laid out by the round-screen rules: it
+//           lists what can be tapped, draws exactly that, and matches taps against it. A weather or time label
+//           no longer sits on top of the menu.)
 // (v0.11.7: once its kind is settled the Character screen no longer shows it at all (v0.11.6 showed it greyed with
 //           a note). The colors row and the hat row share the room, each half as tall again.)
 // (v0.11.6: which creature it is can be changed on the Character screen for the first week after setup. After
@@ -186,7 +190,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.7"
+#define FW_VERSION      "0.11.8"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -412,8 +416,6 @@ const Pal PALS[PK_COUNT][PAL_COUNT] = {
     { "Sparkle",  { 226, 206, 250 }, { 186, 160, 230 }, { 255, 170, 200 }, { 255, 204, 64 },  { 30, 24, 34 } } },
 };
 
-const Btn MENU_BTN[4] = { { 45, 50, 150, 40 }, { 45, 96, 150, 40 },      // two wide buttons
-                          { 38, 142, 79, 40 }, { 123, 142, 79, 40 } };   // and two half-width ones
 // XP needed for level 1, 2, 3 ... 20. About 3 months to level 20 for someone who plays most days (~20 XP a day).
 const uint16_t LEVEL_XP[] = { 0, 10, 35, 90, 200, 400, 480, 560, 650, 740, 840, 940, 1050, 1160, 1280, 1400, 1520, 1650, 1780, 1900 };
 // What each level brings (shown on level-up and as "Next" on the status card). Levels past 8 arrive in later updates.
@@ -692,7 +694,7 @@ unsigned long spinUntil = 0, trickBusyUntil = 0;
 float gotoX = 120;
 unsigned long pokeAt[5] = { 0, 0, 0, 0, 0 };
 UiMode ui = UI_WORLD;
-int menuPage = 0;                  // the menu has two pages
+int menuPage = 0;                  // the menu: 0 the four tiles, 1 the settings behind the cog
 unsigned long uiUntil = 0;
 
 // ---------- State: the hop game ----------
@@ -1328,7 +1330,7 @@ void showLabelFor(const char* text, unsigned long ms) {
 void showLabel(const char* text) { showLabelFor(text, 2200); }
 
 void drawLabel(unsigned long now) {
-  if (now > labelUntil || !labelBuf[0] || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;       // the Character screen has no room for it
+  if (now > labelUntil || !labelBuf[0] || ui == UI_MENU || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;   // no room for it over the menu or these screens
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
@@ -3049,67 +3051,157 @@ void textAt(const char* s, int x, int y, Col c) {
   canvas.drawString(s, x, y);
 }
 
-// Menu labels are big and bold so they read at arm's length. Page 1: Snack, Play, More, Close.
-// Page 2: Character, Sound, Back, Setup.
-void menuLabel(int slot, char* out, size_t n) {
+// ---------- The menu (v0.11.8): four illustrated tiles, and a small cog for the settings ----------
+// Laid out by the round-screen rules. The 2x2 of tiles is the biggest that fits inside 90% of the radius above
+// the cog; every label is inside 83%; everything that can be tapped is at least 44 pixels on its short side.
+// menuLayout() lists what can be tapped. drawMenu() draws that list and menuTap() matches the finger against
+// it, so the picture and the touch cannot drift apart (and the desktop rig checks every frame against the rules).
+enum MenuItem { MI_SNACK = 1, MI_PLAY, MI_FRIENDS, MI_STYLE, MI_COG, MI_SOUND, MI_SETUP, MI_BACK };
+#define TILE_W    72
+#define TILE_H    62
+#define TILE_GAP   8
+#define TILE_X0   44               // the grid's left and top edges
+#define TILE_Y0   44
+const char* const TILE_NAME[4] = { "Snack", "Play", "Friends", "Style" };
+const Col C_CREAM = { 250, 246, 236 }, C_HONEY = { 255, 194, 77 }, C_MINT = { 96, 196, 120 }, C_BERRY = { 236, 64, 100 };
+const Col C_SLATE = { 96, 100, 122 }, C_DUSK = { 150, 152, 170 }, C_ALERT = { 232, 70, 80 }, C_STAGE = { 48, 54, 92 };
+
+void menuLayout() {
+  targetsClear();
   if (menuPage == 0) {
-    const char* names[4] = { "Snack", "Play", "More", "Friends" };
-    int unread = slot == 3 ? unreadCount(nullptr) : 0;
-    if (unread) snprintf(out, n, "%s %d", names[slot], unread);
-    else snprintf(out, n, "%s", names[slot]);
-  } else if (slot == 0) snprintf(out, n, "Character");
-  else if (slot == 1) snprintf(out, n, "Sound: %s", soundOn ? "on" : "off");
-  else snprintf(out, n, "%s", slot == 2 ? "Back" : "Setup");
+    for (int i = 0; i < 4; i++) targetAdd(MI_SNACK + i, TILE_X0 + (i % 2) * (TILE_W + TILE_GAP), TILE_Y0 + (i / 2) * (TILE_H + TILE_GAP), TILE_W, TILE_H);
+    targetAdd(MI_COG, 98, 182, TARGET_MIN, TARGET_MIN);        // small to look at, a fingertip to tap
+  } else {
+    targetAdd(MI_SOUND, 36, 62, 168, 44);
+    targetAdd(MI_SETUP, 36, 114, 168, 44);
+    targetAdd(MI_BACK, 70, 170, 100, 44);
+  }
+}
+
+void drawCog(float x, float y, float r, Col c, Col hole) {
+  for (int i = 0; i < 8; i++) {                                        // eight square teeth round a wheel
+    float a = i * 0.785398f, ux = cosf(a), uy = sinf(a), nx = -uy, ny = ux;
+    float r0 = r * 0.6f, r1 = r * 1.2f, hw = r * 0.21f;
+    float ax = x + ux * r0, ay = y + uy * r0, bx = x + ux * r1, by = y + uy * r1;
+    fTri(ax - nx * hw, ay - ny * hw, bx - nx * hw, by - ny * hw, bx + nx * hw, by + ny * hw, c);
+    fTri(ax - nx * hw, ay - ny * hw, bx + nx * hw, by + ny * hw, ax + nx * hw, ay + ny * hw, c);
+  }
+  fCirc(x, y, r * 0.78f, c);
+  fCirc(x, y, r * 0.36f, hole);
+}
+
+// One tile: a cream card, a colored picture, a name under it
+void drawTile(const Target& t) {
+  static const Col PANEL[4] = { C_HONEY, C_MINT, C_BERRY, C_STAGE };
+  int k = t.id - MI_SNACK;
+  fRR(t.x, t.y + 3, t.w, t.h, 12, { 14, 16, 34 });                    // its shadow
+  fRR(t.x, t.y, t.w, t.h, 12, C_CREAM);
+  float px = t.x + 5, py = t.y + 5, pw = t.w - 10, ph = 34;
+  fRR(px, py, pw, ph, 8, PANEL[k]);
+  float cx = t.x + t.w / 2.0f, cy = py + ph / 2.0f;
+  if (t.id == MI_SNACK) {                                             // a big cookie with a bite out of it
+    scaleOn(cx, cy, 2.6f); drawCookie(cx, cy, 5); scaleOff();
+    fCirc(cx + 11, cy - 9, 5.5f, C_HONEY);
+    fCirc(cx + 19, cy + 6, 1.5f, { 196, 138, 78 }); fCirc(cx - 20, cy + 9, 1.5f, { 196, 138, 78 });   // crumbs
+  } else if (t.id == MI_PLAY) {                                       // its ball, on the grass
+    fEll(cx, cy + 13, 12, 2.5f, { 66, 152, 90 });
+    fCirc(cx, cy - 1, 12, { 240, 70, 70 });
+    float ux = 0.906f, uy = -0.423f, nx = 0.423f, ny = 0.906f;         // a white stripe across it, tilted
+    float ax = cx - ux * 11, ay = cy - 1 - uy * 11, bx = cx + ux * 11, by = cy - 1 + uy * 11;
+    fTri(ax - nx * 2.5f, ay - ny * 2.5f, bx - nx * 2.5f, by - ny * 2.5f, bx + nx * 2.5f, by + ny * 2.5f, C_WHITE);
+    fTri(ax - nx * 2.5f, ay - ny * 2.5f, bx + nx * 2.5f, by + ny * 2.5f, ax + nx * 2.5f, ay + ny * 2.5f, C_WHITE);
+    fCirc(cx - 5, cy - 7, 2, { 255, 200, 200 });                      // and a shine
+  } else if (t.id == MI_FRIENDS) {                                    // a letter, sealed with a heart
+    fRR(cx - 17, cy - 11, 34, 23, 3, C_CREAM);
+    fTri(cx - 17, cy - 10, cx + 17, cy - 10, cx, cy + 3, { 224, 216, 198 });
+    drawHeart(cx, cy + 1, 3.2f, C_BERRY);
+    int n = unreadCount(nullptr);
+    if (n) {                                                          // unread: a red dot with the count, on the tile's corner
+      float bx = t.x + t.w - 9, by = t.y + 9;
+      fCirc(bx, by, 9, C_ALERT);
+      char num[8]; snprintf(num, sizeof(num), n > 9 ? "9+" : "%d", n);
+      canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center); canvas.setTextColor(TFT_WHITE);
+      canvas.drawString(num, ri(bx), ri(by));
+    }
+  } else {                                                            // itself, hat and all, on a little stage
+    fEll(cx, py + ph - 5, 22, 3.5f, { 74, 82, 128 });
+    float keepDay = dayAmt; Weather keepWx = weather;
+    dayAmt = 1; weather = W_CLEAR;
+    Pose P;
+    P.cx = cx; P.gy = py + ph - 5; P.d = 1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = 0; P.f1 = 0; P.f2 = 0;
+    P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
+    scaleOn(P.cx, P.gy, 0.8f);
+    Anchor A = drawCreature(P);
+    drawHat(A, 1, hatNow());
+    scaleOff();
+    dayAmt = keepDay; weather = keepWx;
+  }
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  textAt(TILE_NAME[k], ri(cx), t.y + 50, C_INK);
 }
 
 void drawMenu() {
   dimWorld(175);
-  char label[24];
-  for (int i = 0; i < 4; i++) {
-    const Btn& b = MENU_BTN[i];
-    bool quiet = menuPage == 1 && i == 2;                                  // Back is the gray one
-    fRR(b.x, b.y, b.w, b.h, 12, quiet ? Col{ 96, 100, 122 } : Col{ 250, 246, 236 });
-    menuLabel(i, label, sizeof(label));
-    canvas.setFont(&fonts::FreeSansBold12pt7b);
-    if (canvas.textWidth(label) > b.w - 8) canvas.setFont(&fonts::FreeSansBold9pt7b);
-    textAt(label, b.x + b.w / 2, b.y + b.h / 2, quiet ? C_WHITE : C_INK);
+  menuLayout();
+  if (menuPage == 0) {
+    for (int i = 0; i < targetN; i++) {
+      const Target& t = targets[i];
+      if (t.id == MI_COG) {
+        float x = t.x + t.w / 2.0f, y = t.y + t.h / 2.0f;
+        fCirc(x, y, 17, { 40, 44, 76 });
+        drawCog(x, y, 10, C_CREAM, { 40, 44, 76 });
+      } else drawTile(t);
+    }
+    return;
   }
-  for (int i = 0; i < 2; i++) fCirc(113 + i * 14, 192, 3, i == menuPage ? C_WHITE : Col{ 110, 114, 136 });   // page dots
+  canvas.setFont(&fonts::FreeSansBold9pt7b);                            // the settings
+  textAt("Settings", 120, 42, C_WHITE);
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    int mid = t.y + t.h / 2;
+    if (t.id == MI_BACK) {
+      fRR(t.x, t.y, t.w, t.h, 22, C_SLATE);
+      canvas.setFont(&fonts::FreeSansBold12pt7b);
+      textAt("Back", t.x + t.w / 2, mid, C_WHITE);
+      continue;
+    }
+    fRR(t.x, t.y, t.w, t.h, 14, C_CREAM);
+    canvas.setFont(&fonts::FreeSansBold12pt7b);
+    canvas.setTextDatum(middle_left); canvas.setTextColor(c565(C_INK));
+    canvas.drawString(t.id == MI_SOUND ? "Sound" : "Setup", t.x + 16, mid);
+    if (t.id == MI_SOUND) {                                            // on or off, as a little switch
+      fRR(t.x + t.w - 62, t.y + 8, 52, 28, 14, soundOn ? C_MINT : C_DUSK);
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      textAt(soundOn ? "On" : "Off", t.x + t.w - 36, mid, soundOn ? C_INK : C_WHITE);
+    } else fTri(t.x + t.w - 30, mid - 8, t.x + t.w - 30, mid + 8, t.x + t.w - 18, mid, C_INK);   // Setup leads somewhere else
+  }
 }
 
 void menuTap(float x, float y, unsigned long now) {
-  int hit = -1;
-  for (int i = 0; i < 4; i++) {
-    const Btn& b = MENU_BTN[i];
-    if (x >= b.x - 3 && x <= b.x + b.w + 3 && y >= b.y - 3 && y <= b.y + b.h + 3) hit = i;
-  }
+  menuLayout();
+  int hit = targetAt(x, y);
   uiUntil = now + MENU_OPEN_MS;
-  if (hit < 0) { ui = UI_WORLD; return; }                              // a tap beside the buttons closes the menu
-  if (menuPage == 0) {
-    switch (hit) {
-      case 0:
-        ui = UI_WORLD;
-        if (needFood > 96) showLabel("Not hungry");
-        else dropTreat(false, now);
-        break;
-      case 1: startGame(now); break;
-      case 2: menuPage = 1; break;
-      default:                                                         // Friends
-        ui = UI_FRIENDS; uiUntil = now + 60000;
-        if (friendsOn() && now - friendNextAt > 60000UL) { friendNextAt = now; friendAskAt = now ? now : 1; }   // fetch the latest roster
-        break;
-    }
-  } else {
-    switch (hit) {
-      case 0: ui = UI_LOOK; uiUntil = now + 60000; break;               // the Character screen
-      case 1:
-        soundOn = !soundOn;
-        prefs.putBool("sound", soundOn);
-        if (soundOn) sfxJingle();
-        break;
-      case 2: menuPage = 0; break;
-      default: ui = UI_WORLD; wantPortal = true; break;
-    }
+  switch (hit) {
+    case MI_SNACK:
+      ui = UI_WORLD;
+      if (needFood > 96) showLabel("Not hungry");
+      else dropTreat(false, now);
+      break;
+    case MI_PLAY: startGame(now); break;
+    case MI_FRIENDS:
+      ui = UI_FRIENDS; uiUntil = now + 60000;
+      if (friendsOn() && now - friendNextAt > 60000UL) { friendNextAt = now; friendAskAt = now ? now : 1; }   // fetch the latest roster
+      break;
+    case MI_STYLE: ui = UI_LOOK; uiUntil = now + 60000; break;          // the Character screen
+    case MI_COG: menuPage = 1; break;
+    case MI_SOUND:
+      soundOn = !soundOn;
+      prefs.putBool("sound", soundOn);
+      if (soundOn) sfxJingle();
+      break;
+    case MI_SETUP: ui = UI_WORLD; wantPortal = true; break;
+    case MI_BACK: menuPage = 0; break;
+    default: ui = UI_WORLD; break;                                     // a tap beside everything closes the menu
   }
 }
 
@@ -4722,7 +4814,7 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
   }
   if (ui == UI_STATUS && fabsf(dx) > fabsf(dy)) { statusTurnPage(now); return; }   // the status card: turn the page
   if (fabsf(dx) > fabsf(dy)) {                                         // sideways: throw the ball
-    if (ui == UI_MENU) { menuPage = 1 - menuPage; uiUntil = now + MENU_OPEN_MS; return; }   // in the menu: turn the page
+    if (ui == UI_MENU) { uiUntil = now + MENU_OPEN_MS; return; }       // in the menu: nothing (it had two pages to turn until v0.11.8)
     if (ui != UI_WORLD || petAsleep()) return;
     float secs = fmaxf(held / 1000.0f, 0.08f);
     throwBall(tp.x0, tp.y0, clampf(dx / secs * 0.55f, -190, 190), clampf(dy / secs * 0.55f, -170, 60), now);
