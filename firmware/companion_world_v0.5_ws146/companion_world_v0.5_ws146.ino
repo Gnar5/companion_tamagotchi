@@ -1,5 +1,7 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.6)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.7)
+// (v0.11.7: once its kind is settled the Character screen no longer shows it at all (v0.11.6 showed it greyed with
+//           a note). The colors row and the hat row share the room, each half as tall again.)
 // (v0.11.6: which creature it is can be changed on the Character screen for the first week after setup. After
 //           that it is who it is: the Character screen shows its kind greyed with a note, and only the Setup page
 //           can change it. Colors and hats stay free.)
@@ -184,7 +186,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.6"
+#define FW_VERSION      "0.11.7"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -3112,7 +3114,6 @@ void menuTap(float x, float y, unsigned long now) {
 }
 
 // ---------- Character screen: pick the creature, its colors, and its hat, with a live preview ----------
-int lookRowY(int row) { return 118 + row * 28; }
 
 // Which creature it is stays open for the first week after setup, then it is settled (v0.11.6). After that the
 // Setup page can still change it; the Character screen cannot. Once the week is seen to be over it is written
@@ -3127,6 +3128,14 @@ bool kindLocked() {
   kindSettled = true;
   prefs.putBool("klock", true);
   return true;
+}
+// The rows of the Character screen: 0 the creature, 1 its colors, 2 its hat. While the creature can still be
+// changed there are three, 24 pixels tall. Once it is settled its row is gone (v0.11.7) and the other two share
+// the room, 34 pixels tall.
+int lookRowH() { return kindLocked() ? 34 : 24; }
+int lookRowY(int row) {
+  if (!kindLocked()) return 118 + row * 28;
+  return row == 0 ? -100 : (row == 1 ? 128 : 168);     // (no creature row: nowhere a finger can reach)
 }
 int hatsUnlocked() { return level < HAT_COUNT ? level : HAT_COUNT; }    // "Holidays" plus one hat a level from 2 to 5
 // The hat row, left to right: No hat, Holidays, then the hats unlocked so far
@@ -3147,26 +3156,18 @@ void drawLook() {
   scaleOff();
   dayAmt = keepDay; weather = keepWx;
 
+  int rowH = lookRowH();
   for (int row = 0; row < 3; row++) {
-    int y = lookRowY(row);
-    bool locked = false;
+    if (row == 0 && kindLocked()) continue;            // settled: the Setup page is where its kind can still be changed
+    int y = lookRowY(row), arrow = rowH >= 30 ? 8 : 6;
     const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (noHat ? "No hat" : HAT_LABEL[hatSel]));
-    if (row == 0 && kindLocked()) {                    // settled: its kind as a greyed caption with a note, not a control
-      Col dusk = { 150, 152, 170 };
-      canvas.setFont(&fonts::FreeSansBold9pt7b);
-      textAt(label, 120, y - 8, dusk);                 // (the two lines sit between the stage and the colors row)
-      canvas.setFont(&fonts::Font2);
-      textAt("Change it in Setup", 120, y + 7, dusk);
-      continue;
-    }
-    fRR(45, y - 12, 150, 24, 9, locked ? Col{ 150, 152, 170 } : Col{ 250, 246, 236 });
-    if (!locked) {                                     // arrows; for hats they grey out at the first and the newest
-      Col grey = { 200, 198, 206 };
-      bool leftEnd = row == 2 && hatPos() == 0, rightEnd = row == 2 && hatPos() >= hatPosMax();
-      fTri(53, y, 62, y - 6, 62, y + 6, leftEnd ? grey : C_INK);
-      fTri(187, y, 178, y - 6, 178, y + 6, rightEnd ? grey : C_INK);
-    }
-    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    fRR(45, y - rowH / 2, 150, rowH, rowH >= 30 ? 12 : 9, { 250, 246, 236 });
+    Col grey = { 200, 198, 206 };                      // arrows; for hats they grey out at the first and the newest
+    bool leftEnd = row == 2 && hatPos() == 0, rightEnd = row == 2 && hatPos() >= hatPosMax();
+    fTri(53, y, 53 + arrow * 1.5f, y - arrow, 53 + arrow * 1.5f, y + arrow, leftEnd ? grey : C_INK);
+    fTri(187, y, 187 - arrow * 1.5f, y - arrow, 187 - arrow * 1.5f, y + arrow, rightEnd ? grey : C_INK);
+    canvas.setFont(rowH >= 30 ? &fonts::FreeSansBold12pt7b : &fonts::FreeSansBold9pt7b);   // a taller row takes the bigger letters,
+    if (canvas.textWidth(label) > 150 - 2 * (arrow * 1.5f + 11)) canvas.setFont(&fonts::FreeSansBold9pt7b);   // when the name fits between the arrows (every name does today)
     textAt(label, 120, y, C_INK);
   }
   fRR(84, 192, 72, 22, 9, { 96, 196, 120 });
@@ -3180,11 +3181,9 @@ void lookTap(float x, float y, unsigned long now) {
   if (x < 40 || x > 200) return;
   int step = x < 120 ? -1 : 1;
   for (int row = 0; row < 3; row++) {
-    if (fabsf(y - lookRowY(row)) > 13) continue;
-    if (row == 0) {
-      if (kindLocked()) return;                                          // settled after the first week: the Setup page can change it
-      petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind);
-    }
+    if (row == 0 && kindLocked()) continue;                              // settled after the first week: no such row (the Setup page can change it)
+    if (fabsf(y - lookRowY(row)) > lookRowH() / 2 + 1) continue;
+    if (row == 0) { petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
     else if (row == 1) {
       int pals = level >= LV_SPARKLE ? PAL_COUNT : PAL_FREE;                // Sparkle at level 8
       petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);

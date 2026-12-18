@@ -4135,22 +4135,36 @@ static void t_v116_kind_week() {
   sim::epochAtBoot += 2 * 3600LL;                             // past the week
   run(1000); lookOpen();
   CHECK(kindLocked() && sim::nvs.count("klock"), "after seven days it is settled, and that is written down");
-  CHECK(drew("Kitten") && drew("Change it in Setup"), "the Character screen shows its kind with a note");
+  CHECK(!drew("Kitten") && !drew("Change it in Setup"), "the Character screen no longer shows its kind at all (v0.11.7; v0.11.6 showed it greyed with a note)");
   CHECK(roundFaults(true).textOut == 0, "all of the screen's text is inside 83% of the radius");
-  { int noteBottom = 0, nameBottom = 0, noteTop = 999;
-    for (auto& d : sim::texts) { if (d.t == "Change it in Setup") { noteBottom = d.iy1; noteTop = d.iy0; } if (d.t == "Kitten") nameBottom = d.iy1; }
-    CHECK(noteBottom && noteBottom < lookRowY(1) - 12 && nameBottom < noteTop, "the note clears the colors row below it and the name above it"); }
-  for (int k = 0; k < PK_COUNT; k++) {                        // every creature's name, descenders and all
-    setPet(k); drawNow();
-    int nameBottom = 0, noteTop = 999;
-    for (auto& d : sim::texts) { if (d.t == "Change it in Setup") noteTop = d.iy0; else if (d.t == PET_LABEL[k]) nameBottom = d.iy1; }
-    if (!(nameBottom && nameBottom < noteTop)) { printf("      %s: its name reaches row %d, the note starts at %d\n", PET_LABEL[k], nameBottom, noteTop); CHECK(false, "a creature's name runs into the note"); }
-  }
-  setPet(3); drawNow();
-  dumpFrame("v116_kind_settled");
+  { int h = lookRowH(), y1 = lookRowY(1), y2 = lookRowY(2);
+    CHECK(h == 34 && y1 - h / 2 > 106 && y1 + h / 2 < y2 - h / 2 && y2 + h / 2 < 192, "the colors row and the hat row share the room: 34 pixels tall each (they were 24), clear of the stage, of each other and of OK"); }
+  { int tight = 0, seen = 0;                                  // every colors name and every hat name, for every creature, sits between the arrows of its row
+    auto fits = [&](const char* label, int row) {
+      drawNow();
+      for (auto& d : sim::texts) if (d.t == label) {
+        seen++;
+        if (d.ix0 < 68 || d.ix1 > 172 || d.iy0 < lookRowY(row) - lookRowH() / 2 + 2 || d.iy1 > lookRowY(row) + lookRowH() / 2 - 2) { tight++; printf("      \"%s\" (%s) lights %d..%d across, %d..%d down\n", label, d.font, d.ix0, d.ix1, d.iy0, d.iy1); }
+        return;
+      }
+      tight++; printf("      \"%s\" was not drawn\n", label);
+    };
+    level = 20;
+    for (int k = 0; k < PK_COUNT; k++) for (int p = 0; p < PAL_COUNT; p++) { setPet(k); petPal = (uint8_t)p; noHat = true; fits(PALS[k][p].name, 1); }
+    fits("No hat", 2);
+    for (int h = 0; h < HAT_COUNT; h++) { noHat = false; hatSel = (uint8_t)h; fits(HAT_LABEL[h], 2); }
+    CHECK(tight == 0 && seen > 20, "every color name and hat name fits its row, between the arrows");
+    int small = 0;
+    for (int k = 0; k < PK_COUNT; k++) for (int p = 0; p < PAL_COUNT; p++) { setPet(k); petPal = (uint8_t)p; drawNow(); for (auto& d : sim::texts) if (d.t == PALS[k][p].name && std::string(d.font) != "FreeSansBold12pt7b") small++; }
+    for (int h = 0; h < HAT_COUNT; h++) { noHat = false; hatSel = (uint8_t)h; drawNow(); for (auto& d : sim::texts) if (d.t == HAT_LABEL[h] && std::string(d.font) != "FreeSansBold12pt7b") small++; }
+    CHECK(small == 0, "and all of them are in the same, bigger letters (no row drops to the small font beside the other)"); }
+  setPet(3); petPal = 0; noHat = false; hatSel = 0; level = 1; drawNow();
+  dumpFrame("v117_kind_settled");
   int k0 = petKind;
-  for (float x : { 50.0f, 190.0f, 120.0f }) lookTap(x, lookRowY(0), millis());
-  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "taps where the arrows were change nothing");
+  for (float x : { 50.0f, 190.0f, 120.0f }) { lookTap(x, 118, millis()); lookTap(x, lookRowY(0), millis()); }
+  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "a tap where the creature row used to be cannot change the creature");
+  CHECK(lookRowY(0) < 0, "(there is no creature row to tap)");
+  petPal = 0; prefs.putUChar("pal", 0);
   uint8_t pal0 = petPal; lookTap(190, lookRowY(1), millis());
   CHECK(petPal != pal0, "colors are still free");
   level = 5; noHat = true; lookTap(190, lookRowY(2), millis());
@@ -4162,7 +4176,7 @@ static void t_v116_kind_week() {
   boot(); run(3000);
   CHECK(demoMode && kindLocked(), "started up away from its WiFi: still settled");
   lookOpen();
-  CHECK(drew("Change it in Setup"), "and the screen says so");
+  CHECK(lookRowH() == 34 && !drew(PET_LABEL[petKind]), "and the screen has its two rows");
   ui = UI_WORLD;
 }
 // The Setup page can still change it, and the gift-wrap reset gives the new owner a week of their own
@@ -4343,7 +4357,7 @@ static std::vector<Test> tests = {
   { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
   { "v0.11.5: tricks of its own", { t_v115_own_tricks } },
   { "v0.11.5: no tricks of its own before setup", { t_v115_own_tricks_demo } },
-  { "v0.11.6: its kind settles after a week", { t_v116_kind_week } },
+  { "v0.11.6: its kind settles after a week (v0.11.7: and its row goes)", { t_v116_kind_week } },
   { "v0.11.6: Setup can still change its kind; a new owner gets a week", { t_v116_kind_setup, t_v116_kind_setup_b } },
   { "v0.11.6: its kind, on a unit updated from v0.11.4", { t_v116_kind_update } },
   { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
