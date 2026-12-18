@@ -1,5 +1,10 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.11)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.12)
+// (v0.11.12: cards rise and leave. The menu, the status card, Character, Friends, the mail and the things to send
+//            come up from the bottom of the glass in 150 ms and go back down the same way; a card opened from
+//            another rises over it, and going back uncovers it. The world keeps moving behind. Nothing about
+//            what a tap does, or when a card closes, is changed: only the pictures in between.
+//            For the bench: serial key P prints how long the pictures take, screen by screen.)
 // (v0.11.11: Friends is a mailbox, laid out by the round-screen rules. A friend's page has Mail and Send as big
 //            buttons; the mail is three large cards at a time, each with a big picture of what was sent (darker
 //            while it waits to go, "!" if the relay said no); the things to send are pictures in 44-pixel cells,
@@ -201,7 +206,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.11"
+#define FW_VERSION      "0.11.12"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -814,40 +819,44 @@ static inline void scaleOff() { xfOn = false; }
 static inline float wX(float x) { return xfOn ? xfX + (x - xfX) * xfS : x; }
 static inline float wY(float y) { return xfOn ? xfY + (y - xfY) * xfS : y; }
 static inline float wS(float v) { return xfOn ? v * xfS : v; }
+// (v0.11.12) A card on its way in or out is drawn shifted down by slideY whole pixels. It is zero at every other
+// time. It is added after rounding, so everything on the card moves by exactly the same amount.
+int slideY = 0;
+static inline int rY(float y) { return ri(wY(y)) + slideY; }
 
 static inline void fRect(float x, float y, float w, float h, Col c) {
   if (w < 0) { x += w; w = -w; }
-  if (!xfOn) { canvas.fillRect(ri(x), ri(y), atLeast1(w), atLeast1(h), c565(c)); return; }
-  int x0 = ri(wX(x)), y0 = ri(wY(y)), x1 = ri(wX(x + w)), y1 = ri(wY(y + h));   // edges, so neighbors still meet
+  if (!xfOn) { canvas.fillRect(ri(x), ri(y) + slideY, atLeast1(w), atLeast1(h), c565(c)); return; }
+  int x0 = ri(wX(x)), y0 = rY(y), x1 = ri(wX(x + w)), y1 = rY(y + h);   // edges, so neighbors still meet
   canvas.fillRect(x0, y0, x1 > x0 ? x1 - x0 : 1, y1 > y0 ? y1 - y0 : 1, c565(c));
 }
-static inline void fCirc(float x, float y, float r, Col c) { canvas.fillCircle(ri(wX(x)), ri(wY(y)), atLeast1(wS(r)), c565(c)); }
-static inline void oCirc(float x, float y, float r, Col c) { canvas.drawCircle(ri(wX(x)), ri(wY(y)), atLeast1(wS(r)), c565(c)); }
-static inline void fEll(float x, float y, float rx, float ry, Col c) { canvas.fillEllipse(ri(wX(x)), ri(wY(y)), atLeast1(wS(rx)), atLeast1(wS(ry)), c565(c)); }
+static inline void fCirc(float x, float y, float r, Col c) { canvas.fillCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
+static inline void oCirc(float x, float y, float r, Col c) { canvas.drawCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
+static inline void fEll(float x, float y, float rx, float ry, Col c) { canvas.fillEllipse(ri(wX(x)), rY(y), atLeast1(wS(rx)), atLeast1(wS(ry)), c565(c)); }
 static inline void fRR(float x, float y, float w, float h, float r, Col c) {
-  if (!xfOn) { canvas.fillRoundRect(ri(x), ri(y), atLeast1(w), atLeast1(h), atLeast1(r), c565(c)); return; }
-  int x0 = ri(wX(x)), y0 = ri(wY(y)), x1 = ri(wX(x + w)), y1 = ri(wY(y + h));
+  if (!xfOn) { canvas.fillRoundRect(ri(x), ri(y) + slideY, atLeast1(w), atLeast1(h), atLeast1(r), c565(c)); return; }
+  int x0 = ri(wX(x)), y0 = rY(y), x1 = ri(wX(x + w)), y1 = rY(y + h);
   int rw = x1 > x0 ? x1 - x0 : 1, rh = y1 > y0 ? y1 - y0 : 1, rr = atLeast1(wS(r));
   if (rr > rw / 2) rr = rw / 2;
   if (rr > rh / 2) rr = rh / 2;
   canvas.fillRoundRect(x0, y0, rw, rh, rr, c565(c));
 }
 static inline void fTri(float x1, float y1, float x2, float y2, float x3, float y3, Col c) {
-  canvas.fillTriangle(ri(wX(x1)), ri(wY(y1)), ri(wX(x2)), ri(wY(y2)), ri(wX(x3)), ri(wY(y3)), c565(c));
+  canvas.fillTriangle(ri(wX(x1)), rY(y1), ri(wX(x2)), rY(y2), ri(wX(x3)), rY(y3), c565(c));
 }
 static inline void fArc(float x, float y, float r0, float r1, float a0, float a1, Col c) {
-  canvas.fillArc(ri(wX(x)), ri(wY(y)), ri(wS(r0)), ri(wS(r1)), a0, a1, c565(c));
+  canvas.fillArc(ri(wX(x)), rY(y), ri(wS(r0)), ri(wS(r1)), a0, a1, c565(c));
 }
 static inline void dot(float x, float y, Col c) { fRect(ri(x), ri(y), 1, 1, c); }             // one art pixel
 static inline void ln(float x1, float y1, float x2, float y2, Col c) {
   uint16_t k = c565(c);
-  int ax = ri(wX(x1)), ay = ri(wY(y1)), bx = ri(wX(x2)), by = ri(wY(y2));
+  int ax = ri(wX(x1)), ay = rY(y1), bx = ri(wX(x2)), by = rY(y2);
   canvas.drawLine(ax, ay, bx, by, k);
   if (xfOn && xfS >= 1.3f) canvas.drawLine(ax, ay + 1, bx, by + 1, k);                        // keep thin lines visible when enlarged
 }
 static inline void lnThick(float x1, float y1, float x2, float y2, Col c) {
   uint16_t k = c565(c);
-  int ax = ri(wX(x1)), ay = ri(wY(y1)), bx = ri(wX(x2)), by = ri(wY(y2));
+  int ax = ri(wX(x1)), ay = rY(y1), bx = ri(wX(x2)), by = rY(y2);
   int extra = xfOn ? ri(xfS) : 1;
   canvas.drawLine(ax, ay, bx, by, k);
   for (int o = 1; o <= extra; o++) {
@@ -883,6 +892,8 @@ static inline void blendPx(int x, int y, int r, int g, int b, int amount) {
   *p = (uint16_t)((v >> 8) | (v << 8));
 }
 void dimWorld(int amount) {
+  amount = amount * (WORLD - slideY) / WORLD;            // (v0.11.12) lighter while the card it is behind is still on its way
+  if (amount <= 0) return;
   for (int y = 0; y < WORLD; y++) for (int x = 0; x < WORLD; x++) blendPx(x, y, 10, 12, 28, amount);
 }
 void drawHeart(float x, float y, float s, Col c) {
@@ -3056,10 +3067,18 @@ bool greet() {
 }
 
 // ---------- Menu and status card ----------
+// The backdrop of a card that fills the screen (Character, Friends, the mail, the things to send). At rest it is
+// the whole canvas; on its way in or out it is a sheet with round shoulders and a lighter rim along its top, so it
+// reads as a card even when the one under it is the same color.
+void cardSheet(Col c) {
+  if (!slideY) { canvas.fillScreen(c565(c)); return; }
+  fRR(0, 0, WORLD, WORLD + 60, 36, { 74, 82, 128 });
+  fRR(0, 2, WORLD, WORLD + 60, 36, c);
+}
 void textAt(const char* s, int x, int y, Col c) {
   canvas.setTextDatum(middle_center);
   canvas.setTextColor(c565(c));
-  canvas.drawString(s, x, y);
+  canvas.drawString(s, x, y + slideY);
 }
 
 // ---------- The menu (v0.11.8): four illustrated tiles, and a small cog for the settings ----------
@@ -3146,7 +3165,7 @@ void drawTile(const Target& t) {
       fCirc(bx, by, 9, C_ALERT);
       char num[8]; snprintf(num, sizeof(num), n > 9 ? "9+" : "%d", n);
       canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center); canvas.setTextColor(TFT_WHITE);
-      canvas.drawString(num, ri(bx), ri(by));
+      canvas.drawString(num, ri(bx), ri(by) + slideY);
     }
   } else {                                                            // itself, hat and all, on a little stage
     fEll(cx, py + ph - 5, 22, 3.5f, { 74, 82, 128 });
@@ -3184,7 +3203,7 @@ void drawMenu() {
     fRR(t.x, t.y, t.w, t.h, 14, C_CREAM);
     canvas.setFont(&fonts::FreeSansBold12pt7b);
     canvas.setTextDatum(middle_left); canvas.setTextColor(c565(C_INK));
-    canvas.drawString(t.id == MI_SOUND ? "Sound" : "Setup", t.x + 16, mid);
+    canvas.drawString(t.id == MI_SOUND ? "Sound" : "Setup", t.x + 16, mid + slideY);
     if (t.id == MI_SOUND) {                                            // on or off, as a little switch
       fRR(t.x + t.w - 62, t.y + 8, 52, 28, 14, soundOn ? C_MINT : C_DUSK);
       canvas.setFont(&fonts::FreeSansBold9pt7b);
@@ -3292,12 +3311,12 @@ void greyOut(int x, int y, int w, int h, int r) {      // what is not earned yet
   for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++) {
     int cx = xx < r ? r : (xx >= w - r ? w - 1 - r : xx), cy = yy < r ? r : (yy >= h - r ? h - 1 - r : yy);   // (keep to the rounded corners)
     if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) > r * r) continue;
-    blendPx(x + xx, y + yy, 150, 152, 170, 185);
+    blendPx(x + xx, y + yy + slideY, 150, 152, 170, 185);
   }
 }
 
 void drawLook() {
-  canvas.fillScreen(c565({ 30, 34, 60 }));            // plain backdrop so the colors read true
+  cardSheet({ 30, 34, 60 });                          // plain backdrop so the colors read true
   fEll(120, 67, 40, 6, C_STAGE);                      // a little stage, and itself on it as it will look
   drawPortrait(120, 66, 1.15f);
   lookLayout();
@@ -4613,7 +4632,7 @@ void drawPaperPlane(float px, float py) {
 }
 
 void drawFriends(unsigned long now) {
-  canvas.fillScreen(c565({ 30, 34, 60 }));
+  cardSheet({ 30, 34, 60 });
   friendsLayout(UI_FRIENDS);
   if (!relayUrl[0] || !friendN) {
     canvas.setFont(&fonts::FreeSansBold9pt7b);
@@ -4650,7 +4669,7 @@ void drawFriends(unsigned long now) {
       fCirc(m->x + m->w - 5, m->y + 5, 9, C_ALERT);
       char num[8]; snprintf(num, sizeof(num), n > 9 ? "9+" : "%d", n);
       canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center); canvas.setTextColor(TFT_WHITE);
-      canvas.drawString(num, m->x + m->w - 5, m->y + 5);
+      canvas.drawString(num, m->x + m->w - 5, m->y + 5 + slideY);
     }
     fRR(sd->x, sd->y, sd->w, sd->h, 14, C_MINT);
     drawPaperPlane(sd->x + 21, sd->y + 22);
@@ -4692,11 +4711,11 @@ int threadCount(const char* who) {
   return n;
 }
 void drawThread(unsigned long now) {
-  canvas.fillScreen(c565({ 30, 34, 60 }));
-  if (!friendN) { ui = UI_FRIENDS; return; }
+  cardSheet({ 30, 34, 60 });
+  if (!friendN) { if (ui == UI_THREAD) ui = UI_FRIENDS; return; }   // (it is also drawn while it leaves, when ui has moved on)
   friendsLayout(UI_THREAD);
   const Friend& f = friends[friendSel % friendN];
-  if (unreadCount(f.id)) markRead(f.id);                 // anything that came in while it is open is read
+  if (ui == UI_THREAD && unreadCount(f.id)) markRead(f.id);         // anything that came in while it is open is read
   char who[28], name[17];
   friendLabel(f.id, who, sizeof(who));
   friendShort(f.id, name, sizeof(name));
@@ -4728,7 +4747,7 @@ void drawThread(unsigned long now) {
     canvas.setFont(&fonts::FreeSansBold9pt7b);
     canvas.setTextDatum(middle_left);
     canvas.setTextColor(c565(mine ? C_WHITE : C_INK));
-    canvas.drawString(MSG_LABEL[kind], x + 38, mid);
+    canvas.drawString(MSG_LABEL[kind], x + 38, mid + slideY);
     char age[8]; ageText(m.when, age, sizeof(age));
     if (refused) {                                       // the relay said no: a red "!" (it keeps trying)
       fCirc(x + 134, mid, 8, C_ALERT);
@@ -4739,7 +4758,7 @@ void drawThread(unsigned long now) {
       if (waiting) canvas.setFont(&fonts::FreeSansBold9pt7b); else canvas.setFont(&fonts::Font2);
       canvas.setTextDatum(middle_right);
       canvas.setTextColor(c565(mine ? Col{ 200, 210, 236 } : Col{ 110, 106, 120 }));
-      canvas.drawString(age, x + 141, mid);
+      canvas.drawString(age, x + 141, mid + slideY);
     }
     row++;
   }
@@ -4765,8 +4784,8 @@ void threadScrollBy(int lines) {                         // + = older (swipe dow
 
 // ---------- The things to send ----------
 void drawSend(unsigned long now) {
-  canvas.fillScreen(c565({ 30, 34, 60 }));
-  if (!friendN) { ui = UI_FRIENDS; return; }
+  cardSheet({ 30, 34, 60 });
+  if (!friendN) { if (ui == UI_SEND) ui = UI_FRIENDS; return; }
   friendsLayout(UI_SEND);
   char name[17], title[32];
   friendShort(friends[friendSel % friendN].id, name, sizeof(name));
@@ -4864,7 +4883,7 @@ void drawStatus() {
     snprintf(line, sizeof(line), "Lv %d", level);
     canvas.setFont(&fonts::FreeSansBold9pt7b);
     canvas.setTextDatum(middle_left); canvas.setTextColor(c565(C_INK));
-    canvas.drawString(line, 46, 130);
+    canvas.drawString(line, 46, 130 + slideY);
     int lx = 46 + canvas.textWidth(line) + 6, lw = 196 - lx;
     float from = level >= 1 ? LEVEL_XP[level - 1] : 0, to = level < LEVEL_N ? LEVEL_XP[level] : 0;
     float part = to > from ? clamp01((xpF - from) / (to - from)) : 1;      // (at the top level the bar is full)
@@ -4920,6 +4939,82 @@ void drawStatus() {
     cardLine(line, 183, C_INK);
   }
   for (int i = 0; i < 2; i++) fCirc(114 + i * 12, 206, 2, i == statusPage ? Col{ 120, 116, 130 } : Col{ 214, 208, 196 });   // page dots
+}
+
+// ---------- Cards rise and leave (v0.11.12) ----------
+// A card that opens comes up from the bottom of the glass (6 o'clock) and one that closes goes back down, in
+// SLIDE_MS. Cards stack: the menu and the status card lie on the world, Character and Friends on those, the mail on
+// Friends, the things to send on the mail. Going deeper, the new card rises over the one before; going back, the
+// card leaves and uncovers what is under it. The world is drawn in every picture anyway, so it keeps moving.
+// Only the pictures change: ui, what a tap does and when a card closes are exactly as they were.
+#define SLIDE_MS 150
+#define SLIDE_HEAD_MS 30               // the first picture of a slide already shows the card one step along
+bool slideOn = true;                   // (the desktop rig switches this off for checks that measure a settled screen)
+uint8_t slideShown = UI_WORLD;         // the screen the last picture showed
+uint8_t slideFrom = UI_WORLD;          // while a card moves: the screen it rises over, or the one that is leaving
+bool slideRising = false;
+unsigned long slideAt = 0;             // when the card set off (0: nothing is moving)
+unsigned long slideSeenAt = 0;         // when the cards were last drawn
+int slideWas = 0;                      // how far down the moving card was in the last picture (0: at rest)
+
+int cardDepth(int screen) {
+  return screen == UI_MENU || screen == UI_STATUS ? 1 : screen == UI_LOOK || screen == UI_FRIENDS ? 2 : screen == UI_THREAD ? 3 : screen == UI_SEND ? 4 : 0;
+}
+void drawScreen(int screen, unsigned long now) {       // one screen, drawn slideY pixels down
+  if (screen == UI_MENU) drawMenu();
+  else if (screen == UI_STATUS) drawStatus();
+  else if (screen == UI_LOOK) drawLook();
+  else if (screen == UI_FRIENDS) drawFriends(now);
+  else if (screen == UI_THREAD) drawThread(now);
+  else if (screen == UI_SEND) drawSend(now);
+  else { drawBadge(); drawNub(); }                     // the world: its envelope and the menu nub
+}
+void drawCards(unsigned long now) {
+  if (ui != slideShown) {                              // the screen has changed since the last picture
+    int was = cardDepth(slideShown), is = cardDepth(ui);
+    slideFrom = slideShown; slideShown = ui; slideRising = is > was;
+    slideAt = (slideOn && is != was && now - slideSeenAt < 400) ? now - SLIDE_HEAD_MS : 0;   // (not after a nap, or the house)
+  }
+  slideSeenAt = now;
+  if (slideAt && now - slideAt >= SLIDE_MS) slideAt = 0;
+  slideWas = 0;
+  if (!slideAt) { drawScreen(ui, now); return; }
+  float t = (now - slideAt) / (float)SLIDE_MS;
+  if (slideRising) {                                   // quick at first, settling into place
+    if (cardDepth(slideFrom)) drawScreen(slideFrom, now);   // the card it rises over (over the world, the envelope and the nub go at once)
+    slideY = ri((1 - t) * (1 - t) * (1 - t) * WORLD);
+    slideWas = slideY;
+    drawScreen(ui, now);
+  } else {                                             // slow at first, then away
+    drawScreen(ui, now);                               // what it uncovers
+    slideY = ri(t * t * WORLD);
+    slideWas = slideY;
+    drawScreen(slideFrom, now);
+  }
+  slideY = 0;
+}
+
+// (v0.11.12) How long the pictures take, for the bench. For each screen, and for pictures in which a card was moving:
+// how many were drawn, the time they took in all, and the slowest (the work of one loop, without the pause that paces
+// them to 30 a second). Serial key P prints the figures and starts them over. Nothing else reads them.
+#define PACE_SLOTS 9                   // the eight screens, and "a card moving"
+struct Pace { uint32_t n, sum; uint16_t worst; };
+Pace pace[PACE_SLOTS];
+void paceNote(int slot, unsigned long ms) {
+  if (slot < 0 || slot >= PACE_SLOTS) return;
+  if (pace[slot].sum > 4000000000UL) { pace[slot].n = 0; pace[slot].sum = 0; }   // (weeks of counting: start over before it wraps)
+  pace[slot].n++; pace[slot].sum += (uint32_t)ms;
+  if (ms > pace[slot].worst) pace[slot].worst = ms > 65535UL ? 65535 : (uint16_t)ms;
+}
+void pacePrint() {
+  static const char* const NAME[PACE_SLOTS] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send", "a card moving" };
+  Serial.println("How long a picture takes (the pause that paces them to 30 a second is not counted):");
+  for (int i = 0; i < PACE_SLOTS; i++) {
+    if (!pace[i].n) continue;
+    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures\n", NAME[i], (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+  }
+  memset(pace, 0, sizeof(pace));
+  Serial.println("Counting starts over now.");
 }
 
 // ---------- Touch gestures ----------
@@ -6633,6 +6728,7 @@ void handleInput(unsigned long now) {
                   else Serial.println("No line of its own fits just now (or talking is off, or today's allowance is used up)."); }
                 break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
+      case 'P': pacePrint(); break;                          // how long the pictures take, screen by screen
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -6877,13 +6973,7 @@ void loop() {
   drawParticles(dt);
   updateFx(dt);
   drawGameHud(now);
-  if (ui == UI_MENU) drawMenu();
-  else if (ui == UI_STATUS) drawStatus();
-  else if (ui == UI_LOOK) drawLook();
-  else if (ui == UI_FRIENDS) drawFriends(now);
-  else if (ui == UI_THREAD) drawThread(now);
-  else if (ui == UI_SEND) drawSend(now);
-  else { drawBadge(); drawNub(); }
+  drawCards(now);
   }
   drawLabel(now);
   presentFrame();
@@ -6898,7 +6988,8 @@ void loop() {
   if (napWanted(now)) { napBegin(now); return; }
 
   // About 30 pictures a second; 10 while it sleeps, to save the battery
-  unsigned long budget = (petAsleep() && now - lastTouchAt > 12000) ? 100 : 33;
+  unsigned long budget = (petAsleep() && now - lastTouchAt > 12000 && !slideAt) ? 100 : 33;
   unsigned long spent = millis() - now;
+  paceNote(ui != UI_HOUSE && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);
   if (spent < budget) delay(budget - spent);
 }

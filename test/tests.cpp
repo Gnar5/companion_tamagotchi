@@ -48,7 +48,8 @@ static void boot() {
   // which switch them back on with theirOwn())
   ownLinesOn = false; hintDone = 0xFFFF; menuHolds = 255;
   ownTricksOn = false;                                   // nor tricks of its own (v0.11.5), which have checks of their own
-}
+  slideOn = false;                                       // and cards appear at once (v0.11.12 slides them in over 150 ms; those have their own
+}                                                        // checks too): what a check measures after a tap is the settled screen
 static void theirOwn() { ownLinesOn = true; hintsLoad(); }
 static void makeSetUp() { sim::nvsLoad(); sim::wifiSaved = true; sim::nvs["setupDone"] = "1"; sim::nvsSave(); }
 static bool nearly(float a, float b) { return fabsf(a - b) < 0.02f; }
@@ -1774,9 +1775,10 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAK";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
   ownTricksOn = true;                                  // and so are tricks of its own
+  slideOn = true;                                      // and cards rise and leave, as on a unit
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -4850,6 +4852,271 @@ static void t_v1111_send() {
   ui = UI_WORLD;
 }
 
+// ---------- v0.11.12: cards rise and leave ----------
+typedef std::vector<uint16_t> Shot;
+static Shot shot() { return Shot(cbuf, cbuf + 240 * 240); }
+static void dumpShot(const Shot& f, const char* name) { Shot keep = shot(); memcpy(cbuf, f.data(), 240 * 240 * 2); dumpFrame(name); memcpy(cbuf, keep.data(), 240 * 240 * 2); }
+static const Col SHEET = { 30, 34, 60 }, RIM = { 74, 82, 128 };
+// The pictures drawn while a card is on its way, one loop at a time: how far down the card was in each, the
+// pictures themselves, and the first one in which it had come to rest
+struct Slide { std::vector<int> ys; std::vector<Shot> frames; Shot rest; unsigned long ms = 0; bool worldShifted = false; };
+// Steps one loop at a time until the screen is the one wanted (the loop in which it changes already draws the first
+// picture of the slide), then on until the card is at rest
+static Slide watchSlide(UiMode want) {
+  Slide s; unsigned long first = 0; bool changed = false;
+  for (int i = 0; i < 90; i++) {
+    run(1);
+    if (slideY != 0) s.worldShifted = true;                    // (it must be back at zero once the picture is done)
+    if (!changed) { if (ui != want) continue; changed = true; }
+    if (!slideWas) { s.rest = shot(); s.ms = first ? millis() - first : 0; return s; }
+    if (!first) first = millis();
+    s.ys.push_back(slideWas); s.frames.push_back(shot());
+  }
+  s.rest = shot(); s.ms = 999999;
+  return s;
+}
+static void goTo(UiMode m) { ui = m; uiUntil = millis() + 600000UL; labelUntil = 0; }
+// One screen settled with nothing moving, then a change to another, watched. "before" is the first screen at rest.
+static Slide slideBetween(UiMode from, UiMode to, Shot* before = nullptr) {
+  slideOn = false; goTo(from); run(100);
+  if (before) *before = shot();
+  slideOn = true; goTo(to);
+  return watchSlide(to);
+}
+// The parts of each card where nothing moves by itself (no creature, no weather showing through), as they lie at rest
+struct Box { int x0, y0, x1, y1; };
+static std::vector<Box> cardBoxes(UiMode m) {
+  std::vector<Box> v;
+  if (m == UI_STATUS) v.push_back({ 60, 100, 180, 200 });
+  else if (m == UI_LOOK) v.push_back({ 0, 74, 239, 239 });
+  else if (m == UI_FRIENDS) v.push_back({ 0, 84, 239, 239 });
+  else if (m == UI_THREAD || m == UI_SEND) v.push_back({ 0, 40, 239, 239 });
+  else if (m == UI_MENU) {
+    menuLayout();
+    for (int i = 0; i < targetN; i++) { const Target& t = targets[i];
+      if (t.id == MI_STYLE) continue;                          // (its tile has the creature on it, which breathes)
+      v.push_back({ t.x + 14, t.y + 14, t.x + t.w - 15, t.y + t.h - 15 });
+      if (t.id == MI_FRIENDS && unreadCount(nullptr)) v.push_back({ t.x + t.w - 14, t.y + 4, t.x + t.w - 4, t.y + 14 }); }   // the count on its corner
+  }
+  return v;
+}
+// Is a moving card, in those parts, the card at rest moved down by y pixels? (Dots that would be off the canvas are skipped.)
+static int rigidFaults(const Shot& moving, const Shot& rest, int y, UiMode card) {
+  int bad = 0;
+  for (const Box& b : cardBoxes(card)) for (int yy = b.y0; yy <= b.y1 && yy + y < 240; yy++) for (int xx = b.x0; xx <= b.x1; xx++) if (moving[(yy + y) * 240 + xx] != rest[yy * 240 + xx]) bad++;
+  return bad;
+}
+static bool falling(const std::vector<int>& v) { for (size_t i = 1; i < v.size(); i++) if (v[i] >= v[i - 1]) return false; return !v.empty(); }
+static bool climbing(const std::vector<int>& v) { for (size_t i = 1; i < v.size(); i++) if (v[i] <= v[i - 1]) return false; return !v.empty(); }
+static bool inTime(const Slide& s) { return s.ys.size() >= 3 && s.ys.size() <= 5 && s.ms >= 120 && s.ms <= 180 && !s.worldShifted; }
+static void slideBoot(int lv) {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = (uint8_t)lv; friendNoteUntil = 0; nextHideAt = millis() + 10 * 3600000UL; nextSayAt = millis() + 10 * 3600000UL;
+  noNaps = true; fullNeeds(); unsay(); bubbleUntil = 0;
+  statusPage = 0; menuPage = 0; lookTab = 0; kindSettled = true; friendSel = 0;   // (Character: its colors, one of them greyed, and no cell with a creature in it)
+  run(300);
+  slideOn = true;
+}
+
+static void t_v1112_rise() {
+  slideBoot(3);
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, MSG_UNREAD, epochNow() - 4000);   // two unread, so the counts on the menu and
+  run(100);                                                                                                               // on Mail are there to move too, and the mail has cards with ages
+  CHECK(ui == UI_WORLD && slideWas == 0 && slideY == 0 && unreadCount(nullptr) == 2, "(the world, nothing moving, two unread)");
+  Shot world0 = shot();
+  // the menu, opened the real way: a hold
+  touchAt(120, 60);
+  Slide up = watchSlide(UI_MENU); lift();
+  CHECK(ui == UI_MENU, "(a hold opens the menu)");
+  printf("      the menu rises: %zu pictures on the way, at", up.ys.size()); for (int y : up.ys) printf(" %d", y); printf(" pixels down; %lu ms from the first of them to rest\n", up.ms);
+  CHECK(up.ys.size() >= 3 && up.ys.size() <= 5 && falling(up.ys), "the menu comes up over 3 to 5 pictures, higher in each");
+  CHECK(!up.ys.empty() && up.ys[0] < 200 && up.ys[0] > 60, "the first picture already shows it well on its way (not a blank step)");
+  CHECK(up.ms >= 120 && up.ms <= 180, "and it is at rest 120 to 180 ms after it first shows");
+  CHECK(!up.worldShifted && slideY == 0, "nothing else is shifted: the offset is back at zero after every picture");
+  CHECK(up.ys.size() >= 2 && up.ys[0] - up.ys[1] > up.ys[up.ys.size() - 2] - up.ys.back(), "quick at first, settling at the end");
+  { int bad = 0;
+    for (size_t f = 0; f < up.frames.size(); f++) bad += rigidFaults(up.frames[f], up.rest, up.ys[f], UI_MENU);
+    CHECK(bad == 0 && cardBoxes(UI_MENU).size() == 5, "it moves as one piece: every dot of the tiles, the cog and the unread count is the settled menu, moved down"); }
+  { // behind it the world goes dark step by step
+    auto bright = [](const Shot& f) { long n = 0; for (int y = 4; y < 30; y++) for (int x = 60; x < 180; x++) { uint16_t v = (uint16_t)((f[y * 240 + x] >> 8) | (f[y * 240 + x] << 8)); n += ((v >> 11) << 3) + (((v >> 5) & 63) << 2) + ((v & 31) << 3); } return n; };
+    bool darker = true; long last = bright(world0);
+    for (auto& f : up.frames) { long b = bright(f); if (b > last) darker = false; last = b; }
+    CHECK(darker && !up.frames.empty() && bright(up.frames[0]) < bright(world0) && bright(up.rest) < bright(up.frames[0]) && bright(up.rest) <= last, "the world behind dims as the menu comes up: a little in the first picture, fully once it has settled"); }
+  for (size_t f = 0; f < up.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_menu_up_%zu", f); dumpShot(up.frames[f], n); }
+  dumpShot(up.rest, "v1112_menu_rest");
+  // and it leaves the same way
+  sim::pwrKey = true; run(150); sim::pwrKey = false;                    // (PWR closes it)
+  { Slide down = watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "(PWR closes the menu)");
+    printf("      the menu leaves: at"); for (int y : down.ys) printf(" %d", y); printf(" pixels down; %lu ms\n", down.ms);
+    CHECK(inTime(down) && climbing(down.ys), "closed, it goes back down over 3 to 5 pictures, lower in each, in the same time");
+    CHECK(down.ys.size() >= 2 && down.ys[1] - down.ys[0] < down.ys.back() - down.ys[down.ys.size() - 2], "slow at first, then away");
+    int bad = 0;
+    for (size_t f = 0; f < down.frames.size(); f++) bad += rigidFaults(down.frames[f], up.rest, down.ys[f], UI_MENU);
+    CHECK(bad == 0, "all of a piece on the way down too");
+    int tiles = 0; for (int id : { MI_SNACK, MI_PLAY, MI_FRIENDS, MI_STYLE }) { const Target* t = menuTarget(id); if (down.rest[(t->y + 50) * 240 + t->x + 4] == px565(C_CREAM)) tiles++; }
+    CHECK(tiles == 0 && slideY == 0, "and then it is gone: the world, undimmed"); }
+  run(200);
+
+  // every card, from the world or from the card under it: it rises, all of a piece, and comes to rest exactly where
+  // it is drawn when nothing moves
+  struct Case { const char* name; UiMode from, to; };
+  int bad = 0, cases = 0, wrongWay = 0, notRest = 0;
+  for (Case c : { Case{ "status card", UI_WORLD, UI_STATUS }, Case{ "Character", UI_MENU, UI_LOOK }, Case{ "Friends", UI_MENU, UI_FRIENDS }, Case{ "Friends, from the world", UI_WORLD, UI_FRIENDS },
+                  Case{ "things to send, from a friend's page", UI_FRIENDS, UI_SEND }, Case{ "the mail", UI_FRIENDS, UI_THREAD }, Case{ "things to send", UI_THREAD, UI_SEND } }) {
+    Slide sl = slideBetween(c.from, c.to); cases++;
+    if (!(inTime(sl) && falling(sl.ys))) { wrongWay++; printf("        %s: %zu pictures, %lu ms\n", c.name, sl.ys.size(), sl.ms); }
+    for (size_t f = 0; f < sl.frames.size(); f++) { int n = rigidFaults(sl.frames[f], sl.rest, sl.ys[f], c.to); if (n) { bad++; printf("        %s, %d down: %d dots are not the settled card moved down\n", c.name, sl.ys[f], n); } }
+    slideOn = false; run(1); Shot still = shot(); slideOn = true;          // the same screen, drawn with nothing moving
+    if (rigidFaults(still, sl.rest, 0, c.to)) { notRest++; printf("        %s: at rest it differs from the screen drawn without sliding\n", c.name); }
+    if (c.to == UI_FRIENDS && c.from == UI_MENU) {
+      bool count = false; for (int y = 124; y < 142 && !count; y++) for (int x = 102; x < 120; x++) if (sl.rest[y * 240 + x] == px565(C_ALERT)) { count = true; break; }
+      CHECK(count, "(the friend's page has its unread count on Mail, so that moved too)"); }
+  }
+  CHECK(cases == 7 && wrongWay == 0, "the status card, Character, Friends, the mail and the things to send all rise the same way, in the same time");
+  CHECK(bad == 0, "each moves as one piece: text, pictures, greyed cells and counts all shift together");
+  CHECK(notRest == 0, "and each comes to rest exactly as it is drawn when nothing moves");
+  goTo(UI_WORLD); slideOn = false; run(100);
+}
+
+// Cards leave, cards lie on cards, and what is not a card's coming or going does not slide
+static void t_v1112_stack() {
+  slideBoot(1);
+  msgAdd("BBBBBB", MK_FLOWERS, 0, epochNow() - 8000); msgAdd("BBBBBB", MK_HEART, MSG_MINE, epochNow() - 4000);   // some mail both ways, so its cards (pictures, names,
+  msgAdd("BBBBBB", MK_WAVE, MSG_MINE | MSG_PENDING, epochNow() - 4000);                                            // ages, "...") are there to move
+  // leaving: back down all of a piece, and what was under it is there
+  { struct Case { const char* name; UiMode from, to; int page; };
+    int wrongWay = 0, cases = 0, notRest = 0, bad = 0;
+    for (Case c : { Case{ "status card to the world", UI_STATUS, UI_WORLD, 0 }, Case{ "status card, page 2, to the world", UI_STATUS, UI_WORLD, 1 }, Case{ "Character to the world", UI_LOOK, UI_WORLD, 0 },
+                    Case{ "the wardrobe to the world", UI_LOOK, UI_WORLD, 1 }, Case{ "Friends to the world", UI_FRIENDS, UI_WORLD, 0 }, Case{ "the settings to the world", UI_MENU, UI_WORLD, 1 },
+                    Case{ "the mail to the friend's page", UI_THREAD, UI_FRIENDS, 0 }, Case{ "things to send to the mail", UI_SEND, UI_THREAD, 0 },
+                    Case{ "the mail to the world", UI_THREAD, UI_WORLD, 0 }, Case{ "things to send to the world", UI_SEND, UI_WORLD, 0 } }) {
+      statusPage = (uint8_t)c.page; menuPage = (uint8_t)c.page; lookTab = c.page; level = 1;
+      Shot before; Slide sl = slideBetween(c.from, c.to, &before); cases++;
+      if (!(inTime(sl) && climbing(sl.ys) && slideY == 0)) { wrongWay++; printf("        %s: %zu pictures, %lu ms\n", c.name, sl.ys.size(), sl.ms); }
+      bool wardrobe = c.from == UI_LOOK && c.page == 1;                    // (the spinner hat spins: its cell is left out by looking only at the buttons under the cells)
+      if (c.from == UI_STATUS && c.page == 1) { for (size_t f = 0; f < sl.frames.size(); f++) for (int yy = 60; yy <= 190 && yy + sl.ys[f] < 240; yy++) for (int xx = 70; xx <= 170; xx++) if (sl.frames[f][(yy + sl.ys[f]) * 240 + xx] != before[yy * 240 + xx]) { bad++; xx = 999; yy = 999; } }
+      else if (wardrobe) { for (size_t f = 0; f < sl.frames.size(); f++) for (int yy = 172; yy <= 212 && yy + sl.ys[f] < 240; yy++) for (int xx = 68; xx <= 172; xx++) if (sl.frames[f][(yy + sl.ys[f]) * 240 + xx] != before[yy * 240 + xx]) { bad++; xx = 999; yy = 999; } }
+      else for (size_t f = 0; f < sl.frames.size(); f++) { int n = rigidFaults(sl.frames[f], before, sl.ys[f], c.from); if (n) { bad++; printf("        %s, %d down: %d dots are not the card as it was, moved down\n", c.name, sl.ys[f], n); } }
+      slideOn = false; run(1); Shot still = shot(); slideOn = true;
+      if (c.to != UI_WORLD && rigidFaults(still, sl.rest, 0, c.to)) { notRest++; printf("        %s: what it uncovers is not the screen under it\n", c.name); }
+      if (c.to == UI_WORLD && (sl.rest[120 * 240 + 4] == px565(SHEET) || sl.rest[120 * 240 + 120] == px565(C_CREAM) || ui != UI_WORLD)) { notRest++; printf("        %s: the card is still there\n", c.name); }
+    }
+    statusPage = 0; menuPage = 0; lookTab = 0; level = 3;
+    CHECK(cases == 10 && wrongWay == 0, "every card that closes goes back down the way it came: 3 to 5 pictures, lower in each, 120 to 180 ms");
+    CHECK(bad == 0, "each leaves all of a piece: what moves down is the card exactly as it was");
+    CHECK(notRest == 0, "and what it uncovers is the screen under it, or the world"); }
+  // cards lie on cards: the one underneath stays where it is while another comes up over it or goes
+  { Slide sl = slideBetween(UI_MENU, UI_FRIENDS);
+    const Target* t = menuTarget(MI_SNACK); int px = t->x + 8, py = t->y + 8;      // (a dot of the Snack tile's honey panel)
+    CHECK(!sl.frames.empty() && sl.ys[0] > t->y + t->h && sl.frames[0][py * 240 + px] == px565(C_HONEY), "Friends comes up over the menu: in the first picture the menu's tiles are still there above it");
+    CHECK(sl.rest[py * 240 + px] == px565(SHEET), "and are covered once it is up");
+    for (size_t f = 0; f < sl.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_friends_up_%zu", f); dumpShot(sl.frames[f], n); }
+    dumpShot(sl.rest, "v1112_friends_up_rest"); }
+  { Slide sl = slideBetween(UI_FRIENDS, UI_THREAD);
+    CHECK(!sl.frames.empty() && sl.ys[0] > 100 && sl.frames[0][88 * 240 + 60] == px565(C_CREAM), "the mail comes up over the friend's page: its name pill is still there in the first picture");
+    Slide back = slideBetween(UI_THREAD, UI_FRIENDS);
+    CHECK(!back.frames.empty() && back.frames.back()[88 * 240 + 60] == px565(C_CREAM) && back.rest[88 * 240 + 60] == px565(C_CREAM), "and going back, the mail drops away and the page is there under it");
+    for (size_t f = 0; f < back.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_mail_down_%zu", f); dumpShot(back.frames[f], n); }
+    dumpShot(back.rest, "v1112_mail_down_rest"); }
+  // a card that fills the screen is a sheet with round shoulders while it moves
+  { Slide sl = slideBetween(UI_WORLD, UI_FRIENDS);
+    bool round = !sl.frames.empty();
+    for (size_t f = 0; f < sl.frames.size(); f++) { int k = sl.ys[f]; if (k + 3 > 239) continue;
+      if (sl.frames[f][(k + 3) * 240 + 120] != px565(SHEET) || sl.frames[f][(k + 3) * 240 + 3] == px565(SHEET) || sl.frames[f][(k + 3) * 240 + 236] == px565(SHEET)) round = false;
+      if (sl.frames[f][k * 240 + 120] != px565(RIM) || sl.frames[f][(k + 1) * 240 + 120] != px565(RIM)) round = false; }
+    CHECK(round, "on its way, the top corners of the sheet are round (the world shows there) and its top edge has a lighter rim");
+    CHECK(sl.rest[3 * 240 + 3] == px565(SHEET) && sl.rest[3 * 240 + 236] == px565(SHEET) && sl.rest[120] == px565(SHEET), "at rest it fills the whole canvas, with no rim, as before");
+    for (size_t f = 0; f < sl.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_sheet_up_%zu", f); dumpShot(sl.frames[f], n); } }
+  // the world keeps moving behind a card on its way (rain makes that easy to see)
+  { slideOn = false; goTo(UI_WORLD); setWeather(W_RAIN); run(3000); slideOn = true;
+    float t0 = nowS; goTo(UI_FRIENDS);
+    Slide sl = watchSlide(UI_FRIENDS);
+    int differ = 0, sheet = 0;
+    if (sl.frames.size() >= 2) for (int y = 0; y < sl.ys[1] - 2 && y < sl.ys[0] - 2; y++) for (int x = 60; x < 180; x++) { if (sl.frames[0][y * 240 + x] != sl.frames[1][y * 240 + x]) differ++; if (sl.frames[1][y * 240 + x] == px565(SHEET)) sheet++; }
+    CHECK(sl.frames.size() >= 2 && differ > 20 && sheet == 0 && nowS > t0, "above the rising card the world is drawn and has moved on from one picture to the next");
+    slideOn = false; goTo(UI_WORLD); setWeather(W_CLEAR); run(3000); slideOn = true; }
+  // what is not a card coming or going does not slide
+  { int moved = 0;
+    slideOn = false; goTo(UI_MENU); menuPage = 0; run(100); slideOn = true;
+    menuPick(MI_COG); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    CHECK(ui == UI_MENU && menuPage == 1 && moved == 0, "the cog turns the menu to its settings without a slide");
+    menuPick(MI_BACK); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_STATUS); statusPage = 0; run(100); slideOn = true;
+    statusTurnPage(millis()); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_LOOK); run(100); slideOn = true;
+    lookPick(LK_TAB); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_FRIENDS); run(100); slideOn = true;
+    friendsPick(FR_NEXT); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    CHECK(moved == 0, "nor does Back there, the status card's other page, the wardrobe tab or the next friend");
+    friendSel = 0; lookTab = 0; statusPage = 0; menuPage = 0; }
+  // closing by itself: the same slide, and the screen changes at the same moment it always did
+  { slideOn = false; goTo(UI_MENU); run(100); slideOn = true;
+    uiUntil = millis() + 100;
+    unsigned long t0 = millis();
+    Slide sl = watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD && inTime(sl) && climbing(sl.ys), "left alone, the menu closes when its time is up and slides away");
+    CHECK(millis() - t0 <= 100 + 34 + 165, "(on time: the slide starts in the very loop that closes it)"); }
+  // a tap while a card is still coming up lands where the card will be
+  { slideOn = false; goTo(UI_WORLD); run(100); needFood = 50; treat.on = false; slideOn = true;
+    goTo(UI_MENU); menuPage = 0; run(1);
+    CHECK(slideWas > 60, "(the menu is still well below its place)");
+    menuPick(MI_SNACK);
+    CHECK(treat.on && ui == UI_WORLD, "a tap on where Snack will be, while the menu is still rising: a snack");
+    run(9000); }
+  // changing its mind halfway: a card that is still coming up can be sent away again
+  { slideOn = false; goTo(UI_WORLD); run(100); slideOn = true;
+    goTo(UI_STATUS); run(1); int up = slideWas;
+    goTo(UI_WORLD);
+    Slide sl = watchSlide(UI_WORLD);
+    CHECK(up > 0 && !sl.ys.empty() && climbing(sl.ys) && !sl.worldShifted && ui == UI_WORLD && sl.rest[120 * 240 + 120] != px565(C_CREAM), "opened and closed again at once: it goes back down and is gone"); }
+  // after a pause in the pictures (a nap, the house) a card is simply there
+  { slideOn = false; goTo(UI_WORLD); run(100); slideOn = true;
+    slideSeenAt = millis() - 1000; goTo(UI_STATUS); run(1);
+    CHECK(slideWas == 0 && slideAt == 0 && pxAt(120, 170) == px565(C_CREAM), "when no picture has been drawn for a while, a card that is open is drawn in place, not slid in"); }
+  // the rig's switch
+  { slideOn = false; goTo(UI_WORLD); run(100);
+    int moved = 0; goTo(UI_MENU); for (int i = 0; i < 8; i++) { run(1); if (slideWas) moved++; }
+    goTo(UI_WORLD); for (int i = 0; i < 8; i++) { run(1); if (slideWas) moved++; }
+    CHECK(moved == 0, "(switched off, as for the other checks, nothing slides)");
+    slideOn = true; }
+  // the mail, drawn while it leaves, does nothing it should only do while it is open
+  { slideOn = false; goTo(UI_THREAD); friendSel = 0; run(100); slideOn = true;
+    CHECK(unreadCount("BBBBBB") == 0, "(the mail is open; nothing unread)");
+    msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, 0); run(1);
+    CHECK(unreadCount("BBBBBB") == 0, "mail that comes in while it is open is read, as before");
+    msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, 0); goTo(UI_FRIENDS);
+    watchSlide(UI_FRIENDS);
+    CHECK(unreadCount("BBBBBB") == 1, "mail that comes in just as it closes is not marked read by the card sliding away");
+    markRead("BBBBBB");
+    slideOn = false; goTo(UI_THREAD); run(100); slideOn = true;
+    int n0 = friendN; friendN = 0; goTo(UI_WORLD);
+    watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "closed with no friends left, it stays closed (the sliding card does not open Friends again)");
+    friendN = n0; slideOn = false; goTo(UI_SEND); run(100); slideOn = true;
+    friendN = 0; goTo(UI_WORLD);
+    watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "and the same for the things to send");
+    slideOn = false; goTo(UI_THREAD); run(100);
+    CHECK(ui == UI_FRIENDS, "open with no friends left, it still turns to the Friends screen, as before");
+    goTo(UI_SEND); run(100);
+    CHECK(ui == UI_FRIENDS, "and so do the things to send");
+    friendN = n0; slideOn = true; }
+  // the bench's stopwatch: serial key P says how long the pictures took, screen by screen, and starts over
+  { slideOn = false; goTo(UI_WORLD); run(300); slideOn = true; key('P'); run(100); sim::serialOut.clear();
+    run(500); goTo(UI_MENU); run(500); goTo(UI_FRIENDS); run(300); goTo(UI_WORLD); run(300);
+    key('P'); run(100);
+    CHECK(said("the world:") && said("the menu:") && said("Friends:") && said("a card moving:") && !said("the mail:") && !said("Character:"), "serial key P lists the screens that were drawn since it was last asked, and the pictures in which a card was moving");
+    int n = 0; size_t at = sim::serialOut.find("a card moving:");
+    if (at != std::string::npos) { size_t o = sim::serialOut.find("over ", at); if (o != std::string::npos) n = atoi(sim::serialOut.c_str() + o + 5); }
+    CHECK(n == 12, "three slides of four pictures each: twelve moving pictures counted");
+    sim::serialOut.clear(); key('P'); run(100);
+    CHECK(said("the world:") && !said("the menu:") && !said("a card moving:"), "and the count starts over each time"); }
+  goTo(UI_WORLD); slideOn = false; run(200);
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4988,6 +5255,8 @@ static std::vector<Test> tests = {
   { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
   { "v0.11.11: Friends, the mail", { t_v1111_mail } },
   { "v0.11.11: Friends, the things to send", { t_v1111_send } },
+  { "v0.11.12: cards rise", { t_v1112_rise } },
+  { "v0.11.12: cards leave, and lie on each other", { t_v1112_stack } },
 };
 
 int main(int argc, char** argv) {

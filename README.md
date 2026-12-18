@@ -64,10 +64,11 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.11.9 | The status card is a character profile on a round card: its portrait in a round window, its name, what it is like, its level with a bar for the way to the next one, a bar for each need in its own color (honey for food, mint for fun, berry for love), and what the next level brings. A tap turns to the second page (days together, battery, best score, XP in numbers, version, unit ID) and a tap there closes it; a sideways swipe turns the page either way. Laid out by the round-screen rules, and no label sits on top of it. |
 | v0.11.10 | The Character screen shows what there is to choose: a swatch for each color combo in its own colors, and a wardrobe of hats. What is not earned yet is greyed with the level that unlocks it (Sparkle colors at level 8, the hats at levels 2 to 5). Two tabs under a live preview, with the one in use ringed in honey; everything tapped is 44 canvas pixels or more. For the first week the colors tab also has a cell that turns it into the next kind of creature. |
 | v0.11.11 | Friends is a mailbox. A friend's page shows their creature, their name between two arrows, and two big buttons, Mail and Send (unread mail is a count on Mail). The mail is three large cards at a time, newest at the bottom: theirs in cream on the left, yours in blue on the right, each with a big picture of what was sent; one still waiting to go is darker with "...", one the relay refused has a red "!". The things to send are seven pictures in 44-pixel cells, the ones not earned yet greyed with their level. The way back is an arrow, and what it has to say ("Sent!", "No WiFi yet") shows on the top line. With this, all eight screens keep to the round-screen rules. |
+| v0.11.12 | Cards rise and leave. The menu, the status card, Character, Friends, the mail and the things to send come up from the bottom of the glass in about 150 ms and go back down the same way. Cards lie on each other: one opened from another rises over it, and going back uncovers it. The world keeps moving behind, and dims as the menu or the status card comes up. Only the pictures in between change: what a tap does and when a card closes are as before. Serial key `P` prints how long the pictures take, screen by screen. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.11, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.12, released Dec 18 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -208,6 +209,7 @@ J hum now (if a hum has come in)
 D print the diary
 A start the hints over (and bring the menu nub back)
 V travel naps on/off: when on, it naps 10 minutes after the last touch even while it is being carried
+P how long the pictures take: milliseconds for each screen, and for pictures in which a card is sliding; then starts counting over
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
