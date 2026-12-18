@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.10)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.11)
+// (v0.11.11: Friends is a mailbox, laid out by the round-screen rules. A friend's page has Mail and Send as big
+//            buttons; the mail is three large cards at a time, each with a big picture of what was sent (darker
+//            while it waits to go, "!" if the relay said no); the things to send are pictures in 44-pixel cells,
+//            greyed with their level until earned. The top line of each screen doubles as the note line.)
 // (v0.11.10: the Character screen shows what there is to choose instead of naming it: real color swatches, and
 //            a wardrobe of hats in which the ones not earned yet are greyed with the level that unlocks them.
 //            Two tabs (colors, hats) under a live preview; everything tapped is 44 pixels or more.)
@@ -197,7 +201,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.10"
+#define FW_VERSION      "0.11.11"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -3466,7 +3470,7 @@ void friendNoteSet(const char* text, unsigned long ms) {
 
 void queueWave(int kind, unsigned long now) {
   if (!friendN) return;
-  if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down a little!", 2500); return; }
+  if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down!", 2500); return; }
   // Safe even while a request is running: that request only sends what was waiting when it began,
   // and this one goes on the next visit, straight after.
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
@@ -3529,7 +3533,7 @@ void friendResults(unsigned long now) {
     }
     relayRefusedLogged = false;
   } else {
-    if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet; trying again", 4000);
+    if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet", 4000);
     if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
   }
   // It worked: back to every minute (or at once, if more was tapped while that request was running).
@@ -4553,58 +4557,126 @@ void drawFriendCreature(const Friend& f, float cx, float gy, float s) {
   dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
 }
 
+// ---------- Friends (v0.11.11: a mailbox, by the round-screen rules) ----------
+// Three screens: a friend's page (their creature, their name, Mail and Send), the mail with that friend (large
+// cards, newest at the bottom), and the things to send. friendsLayout(screen) lists what can be tapped on the
+// one asked for; each screen draws that list and its taps are matched against it.
+enum FriendsItem { FR_PREV = 1, FR_NEXT, FR_MAIL, FR_SEND, FR_OK, FR_BACK, FR_KIND = 10 };   // FR_KIND + 0..MK_COUNT-1: the things to send
+#define THREAD_ROWS 3
+#define MAIL_CARD_H 32                                   // a card of mail, and the step from one to the next
+#define MAIL_CARD_STEP 35
+#define MAIL_CARD_Y0 61
+void sendCell(int i, int& x, int& y) {                  // the top left corner of a thing to send: 3, 3, then 1 beside Back
+  int row = i / 3, col = i % 3;
+  x = row < 2 ? 48 + col * 50 : 73; y = 58 + row * 48;
+}
+void friendsLayout(int screen) {                        // screen: UI_FRIENDS, UI_THREAD or UI_SEND
+  targetsClear();
+  if (screen == UI_FRIENDS) {
+    bool some = relayUrl[0] && friendN;
+    if (some && friendN > 1) { targetAdd(FR_PREV, 20, 80, 44, 44); targetAdd(FR_NEXT, 176, 80, 44, 44); }
+    if (some) { targetAdd(FR_MAIL, 28, 128, 88, 44); targetAdd(FR_SEND, 124, 128, 88, 44); }
+    targetAdd(FR_OK, 90, 176, 60, 44);
+  } else if (screen == UI_THREAD) {
+    targetAdd(FR_BACK, 66, 170, 44, 44);
+    targetAdd(FR_SEND, 114, 170, 60, 44);
+  } else if (screen == UI_SEND) {
+    for (int i = 0; i < MK_COUNT; i++) { int x, y; sendCell(i, x, y); targetAdd(FR_KIND + i, x, y, 44, 44); }
+    targetAdd(FR_BACK, 123, 154, 44, 44);
+  }
+}
+const Target* friendsTarget(int id) { for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+
+// The top line of a Friends screen: its title, or, while there is something to say ("Sent!"), that instead.
+// The title is shown whole and bold if that fits in the room there is; if not, the mail shows the short form
+// bold (who it is matters most there), the other screens the whole of it in the thinner letters.
+void friendsTopLine(unsigned long now, const char* title, const char* shorter, int y, int room, bool shortFirst, Col c, Col noteC) {
+  if (now < friendNoteUntil) { canvas.setFont(&fonts::Font2); textAt(friendNote, 120, y, noteC); return; }
+  static const uint8_t ORDER[2][4] = { { 0, 2, 1, 3 }, { 0, 1, 2, 3 } };   // 0 bold title, 1 bold short, 2 thin title, 3 thin short
+  for (int k = 0; k < 4; k++) {
+    int tryN = ORDER[shortFirst ? 1 : 0][k];
+    const char* t = tryN % 2 ? shorter : title;
+    if (tryN < 2) canvas.setFont(&fonts::FreeSansBold9pt7b); else canvas.setFont(&fonts::Font2);
+    if (canvas.textWidth(t) <= room) { textAt(t, 120, y, c); return; }
+  }
+  canvas.setFont(&fonts::Font0); textAt(shorter, 120, y, c);
+}
+void drawBackPill(const Target& t) {                    // the way back: a grey pill with an arrow head
+  fRR(t.x, t.y, t.w, t.h, 16, C_DUSK);
+  float cx = t.x + t.w / 2.0f - 1, cy = t.y + t.h / 2.0f;
+  fTri(cx - 7, cy, cx + 5, cy - 10, cx + 5, cy + 10, C_INK);
+  fTri(cx - 2, cy, cx + 10, cy - 10, cx + 10, cy + 10, C_DUSK);
+}
+void drawPaperPlane(float px, float py) {
+  fTri(px - 10, py - 6, px + 11, py, px - 10, py + 6, C_WHITE);
+  fTri(px - 10, py + 1, px + 11, py, px - 4, py + 9, { 196, 204, 222 });
+}
+
 void drawFriends(unsigned long now) {
   canvas.fillScreen(c565({ 30, 34, 60 }));
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  friendsLayout(UI_FRIENDS);
   if (!relayUrl[0] || !friendN) {
-    textAt("Friends", 120, 70, { 255, 194, 77 });
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt("Friends", 120, 70, C_HONEY);
     canvas.setFont(&fonts::Font2);
     if (!relayUrl[0]) textAt("Coming soon!", 120, 110, C_WHITE);
     else if (!haveWifi) { textAt("Friends need WiFi.", 120, 104, C_WHITE); textAt("Set it up first.", 120, 124, C_WHITE); }
     else { textAt("No friends here yet.", 120, 104, C_WHITE); textAt("They show up once", 120, 124, C_WHITE); textAt("they are online.", 120, 142, C_WHITE); }
   } else {
     const Friend& f = friends[friendSel % friendN];
-    fEll(120, 99, 48, 7, { 48, 54, 92 });                             // their creature, on a little stage
-    drawFriendCreature(f, 120, 98, 1.7f);
-    char who[28];
+    fEll(120, 75, 40, 6, C_STAGE);                                    // their creature, on a little stage
+    drawFriendCreature(f, 120, 74, 1.3f);
+    char who[28], name[17];
     friendLabel(f.id, who, sizeof(who));
-    fRR(45, 106, 150, 24, 9, { 250, 246, 236 });
-    if (friendN > 1) { fTri(53, 118, 62, 112, 62, 124, C_INK); fTri(187, 118, 178, 112, 178, 124, C_INK); }
+    friendShort(f.id, name, sizeof(name));
+    fRR(24, 84, 192, 36, 14, C_CREAM);                                 // their name, with the way to the next friend at each end
+    if (friendN > 1) {
+      fTri(34, 102, 46, 94, 46, 110, C_INK); fTri(206, 102, 194, 94, 194, 110, C_INK);
+      for (int i = 0; i < friendN; i++)                                // a dot on the arrow towards anyone else with something unread
+        if (i != friendSel && unreadCount(friends[i].id)) fCirc(i < friendSel ? 33 : 207, 92, 4, C_ALERT);
+    }
+    friendsTopLine(now, who, name, 102, friendN > 1 ? 136 : 170, false, C_INK, { 40, 130, 80 });   // (on cream the note is dark green)
+    const Target* m = friendsTarget(FR_MAIL); const Target* sd = friendsTarget(FR_SEND);
+    fRR(m->x, m->y, m->w, m->h, 14, C_CREAM);
+    { float ix = m->x + 22, iy = m->y + 22;                            // a letter sealed with a heart, as on the menu's tile
+      fRR(ix - 14, iy - 12, 28, 24, 7, C_BERRY);
+      fRR(ix - 10, iy - 7, 20, 14, 2, C_CREAM);
+      fTri(ix - 10, iy - 6, ix + 10, iy - 6, ix, iy + 2, { 224, 216, 198 });
+      drawHeart(ix, iy + 1, 2.0f, C_BERRY); }
     canvas.setFont(&fonts::FreeSansBold9pt7b);
-    if (canvas.textWidth(who) > 112) canvas.setFont(&fonts::Font2);
-    if (canvas.textWidth(who) > 112) canvas.setFont(&fonts::Font0);
-    textAt(who, 120, 118, C_INK);
-    fRR(45, 140, 72, 30, 10, { 250, 246, 236 });
-    fRR(123, 140, 72, 30, 10, { 96, 196, 120 });
-    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt("Mail", m->x + 58, m->y + 22, C_INK);
     int n = unreadCount(f.id);
-    char chat[12];
-    if (n) snprintf(chat, sizeof(chat), "Chat %d", n); else snprintf(chat, sizeof(chat), "Chat");
-    textAt(chat, 81, 155, C_INK);
-    textAt("Send", 159, 155, C_INK);
-    if (n) fCirc(112, 142, 4, { 232, 70, 80 });
-    for (int i = 0; i < friendN && friendN > 1; i++)                   // a dot for anyone else with something unread
-      if (i != friendSel && unreadCount(friends[i].id)) { fCirc(i < friendSel ? 47 : 193, 104, 3, { 232, 70, 80 }); }
-    if (now < friendNoteUntil) { canvas.setFont(&fonts::Font2); textAt(friendNote, 120, 181, { 140, 230, 170 }); }
+    if (n) {                                                           // unread from this friend: a count on the corner
+      fCirc(m->x + m->w - 5, m->y + 5, 9, C_ALERT);
+      char num[8]; snprintf(num, sizeof(num), n > 9 ? "9+" : "%d", n);
+      canvas.setFont(&fonts::Font0); canvas.setTextDatum(middle_center); canvas.setTextColor(TFT_WHITE);
+      canvas.drawString(num, m->x + m->w - 5, m->y + 5);
+    }
+    fRR(sd->x, sd->y, sd->w, sd->h, 14, C_MINT);
+    drawPaperPlane(sd->x + 21, sd->y + 22);
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt("Send", sd->x + 59, sd->y + 22, C_INK);
   }
-  fRR(84, 192, 72, 22, 9, { 150, 152, 170 });
+  const Target* ok = friendsTarget(FR_OK);
+  fRR(ok->x, ok->y, ok->w, ok->h, 16, C_DUSK);
   canvas.setFont(&fonts::FreeSansBold9pt7b);
-  textAt("OK", 120, 203, C_INK);
+  textAt("OK", ok->x + ok->w / 2, ok->y + ok->h / 2, C_INK);
 }
 
 void friendsTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
-  if (y >= 188 && x >= 78 && x <= 162) { ui = UI_WORLD; return; }      // OK
-  if (!relayUrl[0] || !friendN) return;
-  if (fabsf(y - 118) <= 13 && friendN > 1 && (x < 70 || x > 170)) { friendSel = (friendSel + (x < 120 ? -1 : 1) + friendN) % friendN; return; }
-  if (y >= 136 && y <= 174) {
-    if (x >= 41 && x <= 120) openThread(now);
-    else if (x > 120 && x <= 199) { ui = UI_SEND; uiUntil = now + 60000; }
+  friendsLayout(UI_FRIENDS);
+  switch (targetAt(x, y)) {
+    case FR_OK: ui = UI_WORLD; break;
+    case FR_PREV: friendSel = (friendSel - 1 + friendN) % friendN; break;
+    case FR_NEXT: friendSel = (friendSel + 1) % friendN; break;
+    case FR_MAIL: openThread(now); break;
+    case FR_SEND: ui = UI_SEND; uiUntil = now + 60000; break;
+    default: break;
   }
 }
 
-// ---------- The thread with one friend: a ledger, newest at the bottom ----------
-#define THREAD_ROWS 6
+// ---------- The mail with one friend: large cards, newest at the bottom ----------
 void ageText(uint32_t when, char* out, size_t n) {
   uint32_t e = epochNow();
   if (!when || !e) { snprintf(out, n, " "); return; }
@@ -4622,21 +4694,21 @@ int threadCount(const char* who) {
 void drawThread(unsigned long now) {
   canvas.fillScreen(c565({ 30, 34, 60 }));
   if (!friendN) { ui = UI_FRIENDS; return; }
+  friendsLayout(UI_THREAD);
   const Friend& f = friends[friendSel % friendN];
   if (unreadCount(f.id)) markRead(f.id);                 // anything that came in while it is open is read
   char who[28], name[17];
   friendLabel(f.id, who, sizeof(who));
   friendShort(f.id, name, sizeof(name));
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
-  if (canvas.textWidth(who) > 150) canvas.setFont(&fonts::Font2);
-  textAt(who, 120, 36, { 255, 194, 77 });
+  friendsTopLine(now, who, name, 44, 111, true, C_HONEY, { 140, 230, 170 });
   int total = threadCount(f.id);
   if (threadScroll > total - THREAD_ROWS) threadScroll = total - THREAD_ROWS;
   if (threadScroll < 0) threadScroll = 0;
-  int first = total - THREAD_ROWS - threadScroll;        // the index (within this thread) of the top row
+  int first = total - THREAD_ROWS - threadScroll;        // the index (within this thread) of the top card
   if (total == 0) {
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
+    textAt("Nothing yet.", 120, 98, C_WHITE);
     canvas.setFont(&fonts::Font2);
-    textAt("Nothing yet.", 120, 100, C_WHITE);
     textAt("Tap Send to say hi!", 120, 120, C_WHITE);
   }
   int k = 0, row = 0;
@@ -4645,83 +4717,86 @@ void drawThread(unsigned long now) {
     if (k++ < first) continue;
     const MsgLog& m = msgLog[i];
     bool mine = m.flags & MSG_MINE;
-    int y = 64 + (row + (total < THREAD_ROWS ? THREAD_ROWS - total : 0)) * 19;   // a short thread sits at the bottom
-    fRR(30, y - 8, 180, 17, 7, mine ? ((m.flags & MSG_PENDING) ? Col{ 48, 60, 100 } : Col{ 64, 86, 140 }) : Col{ 250, 246, 236 });   // darker while it waits to go
-    drawMsgIcon(m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE, 42, y);
-    char line[32];
-    snprintf(line, sizeof(line), "%s: %s", mine ? "You" : name, MSG_NAME[m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE]);
-    canvas.setFont(&fonts::Font2);
-    if (canvas.textWidth(line) > 118) canvas.setFont(&fonts::Font0);
+    bool waiting = mine && (m.flags & MSG_PENDING);      // not with the relay yet
+    bool refused = waiting && relayRefusedLogged;        // and the relay said no
+    int kind = m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE;
+    int y = MAIL_CARD_Y0 + (row + (total < THREAD_ROWS ? THREAD_ROWS - total : 0)) * MAIL_CARD_STEP;   // a short thread sits at the bottom
+    int x = mine ? 55 : 35, mid = y + MAIL_CARD_H / 2;   // theirs to the left on cream, yours to the right on blue
+    fRR(x, y, 150, MAIL_CARD_H, 12, mine ? (waiting ? Col{ 48, 60, 100 } : Col{ 64, 86, 140 }) : C_CREAM);   // darker while it waits to go
+    fCirc(x + 18, mid, 13, mine ? (waiting ? Col{ 70, 86, 132 } : Col{ 92, 114, 170 }) : Col{ 232, 226, 210 });   // what it was, twice the size it had in the old rows
+    scaleOn(x + 18, mid, 2.0f); drawMsgIcon(kind, x + 18, mid); scaleOff();
+    canvas.setFont(&fonts::FreeSansBold9pt7b);
     canvas.setTextDatum(middle_left);
     canvas.setTextColor(c565(mine ? C_WHITE : C_INK));
-    canvas.drawString(line, 54, y);
+    canvas.drawString(MSG_LABEL[kind], x + 38, mid);
     char age[8]; ageText(m.when, age, sizeof(age));
-    bool waiting = mine && (m.flags & MSG_PENDING);                 // not with the relay yet: "...", or "!" if the relay said no
-    if (waiting) strlcpy(age, relayRefusedLogged ? "!" : "...", sizeof(age));
-    canvas.setFont(&fonts::Font0);
-    canvas.setTextDatum(middle_right);
-    canvas.setTextColor(c565(waiting && relayRefusedLogged ? Col{ 255, 150, 150 } : (mine ? Col{ 190, 200, 230 } : Col{ 120, 116, 130 })));
-    canvas.drawString(age, 204, y);
+    if (refused) {                                       // the relay said no: a red "!" (it keeps trying)
+      fCirc(x + 134, mid, 8, C_ALERT);
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      textAt("!", x + 134, mid, C_WHITE);
+    } else {
+      if (waiting) strlcpy(age, "...", sizeof(age));     // on its way
+      if (waiting) canvas.setFont(&fonts::FreeSansBold9pt7b); else canvas.setFont(&fonts::Font2);
+      canvas.setTextDatum(middle_right);
+      canvas.setTextColor(c565(mine ? Col{ 200, 210, 236 } : Col{ 110, 106, 120 }));
+      canvas.drawString(age, x + 141, mid);
+    }
     row++;
   }
-  if (first > 0) fTri(114, 52, 126, 52, 120, 46, { 180, 186, 210 });          // more above: swipe down
-  if (threadScroll > 0) fTri(114, 172, 126, 172, 120, 178, { 180, 186, 210 });   // more below: swipe up
-  if (now < friendNoteUntil) { canvas.setFont(&fonts::Font0); textAt(friendNote, 120, 181, { 140, 230, 170 }); }
-  fRR(46, 188, 70, 24, 9, { 150, 152, 170 });
-  fRR(124, 188, 70, 24, 9, { 96, 196, 120 });
+  if (first > 0) fTri(113, 59, 127, 59, 120, 54, { 180, 186, 210 });            // more above: swipe down
+  if (threadScroll > 0) fTri(113, 164, 127, 164, 120, 169, { 180, 186, 210 });  // more below: swipe up
+  const Target* bk = friendsTarget(FR_BACK); const Target* sd = friendsTarget(FR_SEND);
+  drawBackPill(*bk);
+  fRR(sd->x, sd->y, sd->w, sd->h, 16, C_MINT);
   canvas.setFont(&fonts::FreeSansBold9pt7b);
-  textAt("Back", 81, 200, C_INK);
-  textAt("Send", 159, 200, C_INK);
+  textAt("Send", sd->x + sd->w / 2, sd->y + sd->h / 2, C_INK);
 }
 void threadTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
-  if (y >= 184) {
-    if (x < 120) ui = UI_FRIENDS;
-    else { ui = UI_SEND; }
-  }
+  friendsLayout(UI_THREAD);
+  int hit = targetAt(x, y);
+  if (hit == FR_BACK) ui = UI_FRIENDS;
+  else if (hit == FR_SEND) ui = UI_SEND;
 }
 void threadScrollBy(int lines) {                         // + = older (swipe down), - = newer (swipe up)
   threadScroll += lines;
   if (threadScroll < 0) threadScroll = 0;
 }
 
-// ---------- The Send grid ----------
-void sendCell(int i, int& x, int& y) { int row = i / 3, col = i % 3; x = row < 2 ? 72 + col * 48 : 120; y = 84 + row * 42; }
+// ---------- The things to send ----------
 void drawSend(unsigned long now) {
   canvas.fillScreen(c565({ 30, 34, 60 }));
   if (!friendN) { ui = UI_FRIENDS; return; }
+  friendsLayout(UI_SEND);
   char name[17], title[32];
   friendShort(friends[friendSel % friendN].id, name, sizeof(name));
   snprintf(title, sizeof(title), "Send to %s", name);
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
-  if (canvas.textWidth(title) > 150) canvas.setFont(&fonts::Font2);
-  textAt(title, 120, 44, { 255, 194, 77 });
-  for (int i = 0; i < MK_COUNT; i++) {
-    int x, y; sendCell(i, x, y);
+  friendsTopLine(now, title, "Send", 44, 111, false, C_HONEY, { 140, 230, 170 });
+  for (int k = 0; k < targetN; k++) {
+    const Target& t = targets[k];
+    if (t.id == FR_BACK) { drawBackPill(t); continue; }
+    int i = t.id - FR_KIND;
     bool locked = level < MSG_LEVEL[i];
-    fRR(x - 22, y - 19, 44, 38, 9, locked ? Col{ 96, 100, 122 } : Col{ 250, 246, 236 });
-    if (!locked) drawMsgIcon(i, x, y - 6);
-    canvas.setFont(&fonts::Font0);
-    char lab[12];
-    if (locked) snprintf(lab, sizeof(lab), "Lv %d", MSG_LEVEL[i]); else snprintf(lab, sizeof(lab), "%s", MSG_LABEL[i]);
-    textAt(lab, x, locked ? y : y + 11, locked ? Col{ 210, 212, 226 } : C_INK);
+    fRR(t.x, t.y, t.w, t.h, 11, C_CREAM);
+    scaleOn(t.x + 22, t.y + 22, 2.0f); drawMsgIcon(i, t.x + 22, t.y + 22); scaleOff();
+    if (locked) {                                        // not earned yet: greyed, with the level that unlocks it
+      greyOut(t.x, t.y, t.w, t.h, 10);
+      char lv[8]; snprintf(lv, sizeof(lv), "Lv %d", MSG_LEVEL[i]);
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      textAt(lv, t.x + 22, t.y + 22, C_INK);
+    }
   }
-  if (now < friendNoteUntil) { canvas.setFont(&fonts::Font0); textAt(friendNote, 120, 184, { 140, 230, 170 }); }
-  fRR(84, 192, 72, 22, 9, { 150, 152, 170 });
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
-  textAt("Back", 120, 203, C_INK);
 }
 void sendTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
-  if (y >= 190 && x >= 78 && x <= 162) { ui = UI_THREAD; return; }
-  for (int i = 0; i < MK_COUNT; i++) {
-    int cx, cy; sendCell(i, cx, cy);
-    if (fabsf(x - cx) > 23 || fabsf(y - cy) > 20) continue;
-    if (level < MSG_LEVEL[i]) { char t[32]; snprintf(t, sizeof(t), "%s unlocks at level %d", MSG_LABEL[i], MSG_LEVEL[i]); friendNoteSet(t, 2500); return; }
-    queueWave(i, now);
-    openThread(now);
-    return;
-  }
+  friendsLayout(UI_SEND);
+  int hit = targetAt(x, y);
+  if (hit == FR_BACK) { ui = UI_THREAD; return; }
+  if (hit < FR_KIND || hit >= FR_KIND + MK_COUNT) return;
+  int i = hit - FR_KIND;
+  if (level < MSG_LEVEL[i]) { char t[32]; snprintf(t, sizeof(t), "Needs level %d", MSG_LEVEL[i]); friendNoteSet(t, 2500); return; }
+  queueWave(i, now);
+  openThread(now);
 }
 
 // One need on the status card: its picture, and a bar in its own color (the colors of the menu's tiles:
@@ -6287,7 +6362,7 @@ void netTick(unsigned long now) {
     wifiOff();
     if (netFriendsOnly) {
       netFriendsOnly = false;
-      if (outboxN) friendNoteSet("No WiFi; trying again", 4000);
+      if (outboxN) friendNoteSet("No WiFi yet", 4000);
       friendFails++;                             // not in range: wait longer each time (1, 2, 5, 10, 20 minutes)
       friendNextAt = now + friendRetryDelay();
       if (friendAskAt && (long)(friendAskAt - wifiStartedAt) > 0) friendNextAt = now + 500;   // sent while this try was under way: it gets its own

@@ -1336,10 +1336,16 @@ static void relayOn() {
 }
 static int relayPostsSince(size_t from) { return (int)(sim::relayPosts.size() - from); }
 // From the Friends screen or a thread: open Send and tap one kind
+// Taps the middle of something on a Friends screen (the friend's page, the mail, or the things to send), found in
+// the list that screen keeps of what can be tapped. False when the screen showing has no such thing.
+static bool friendsPick(int id) {
+  friendsLayout(ui);
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
 static void sendKind(int k) {
-  if (ui == UI_THREAD) tap(159, 200); else if (ui == UI_FRIENDS) tap(159, 155);
-  int row = k / 3, col = k % 3, x = row < 2 ? 72 + col * 48 : 120, y = 84 + row * 42;
-  tap(x, y);
+  if (ui == UI_THREAD || ui == UI_FRIENDS) friendsPick(FR_SEND);
+  friendsPick(FR_KIND + k);
 }
 
 static void t_friends() {
@@ -1364,9 +1370,9 @@ static void t_friends() {
   dumpFrame("friends_screen");
   CHECK(friendSel == 0, "the first friend is picked");
   swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "swipe: next friend");
-  tap(185, 118); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
+  friendsPick(FR_NEXT); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
   size_t p0 = sim::relayPosts.size();
-  tap(159, 155); CHECK(ui == UI_SEND, "Send opens the grid");
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send opens the grid");
   dumpFrame("send_grid");
   sendKind(0);
   CHECK(outboxN == 1 && strcmp(outbox[0].who, "BBBBBB") == 0 && outbox[0].kind == 0, "Wave: queued for Sam");
@@ -1386,8 +1392,8 @@ static void t_friends() {
   run(5000);
   CHECK((int)g_relay.received.size() == sentBefore + 1 && g_relay.received.back() == "BBBBBB:2" && outboxN == 0, "and it goes out straight after");
   CHECK(msgLogN == 3 && (msgLog[0].flags & MSG_MINE) && msgLog[2].kind == MK_FART, "the ledger has all three, as sent by us");
-  tap(81, 200); CHECK(ui == UI_FRIENDS, "Back from the thread");
-  tap(120, 203); run(100);
+  friendsPick(FR_BACK); CHECK(ui == UI_FRIENDS, "Back from the thread");
+  friendsPick(FR_OK); run(100);
   CHECK(ui == UI_WORLD, "OK closes it");
 
   // Waves coming in, while awake: within 5 minutes
@@ -1483,7 +1489,7 @@ static void t_friends_off() {
   holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(200);
   CHECK(ui == UI_FRIENDS, "the Friends screen still opens");
   dumpFrame("friends_soon");
-  tap(159, 155); CHECK(outboxN == 0 && ui == UI_FRIENDS, "and sends nothing");
+  CHECK(!friendsPick(FR_SEND) && outboxN == 0 && ui == UI_FRIENDS, "and sends nothing (there is no Send to tap)");
   run(30 * 60000);
   CHECK(sim::relayPosts.empty(), "not even later");
 }
@@ -1493,10 +1499,10 @@ static void t_messages() {
   relayOn();
   bootLive(12); run(2000);
   CHECK(level < 2, "starts at level 1");
-  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(159, 155);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); friendsPick(FR_SEND);
   CHECK(ui == UI_SEND, "Send grid");
   sendKind(MK_FLOWERS);
-  CHECK(outboxN == 0 && strstr(friendNote, "unlocks at level 2"), "flowers are locked at level 1, and it says when they unlock");
+  CHECK(outboxN == 0 && strstr(friendNote, "Needs level 2"), "flowers are locked at level 1, and it says when they unlock");
   addXp(LEVEL_XP[4] - xpF + 1); run(100);
   CHECK(level == 5, "level 5");
   ui = UI_SEND; uiUntil = millis() + 60000;
@@ -1802,7 +1808,7 @@ static void t_soak() {
     else if (friendsSoak && a < 97) {                                  // friends: waves in, the Friends screen, a moody relay
       int f = rand() % 4;
       if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
-      else if (f == 1) { holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
+      else if (f == 1) { holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(rand() % 240, rand() % 240); friendsPick(rand() % 2 ? FR_MAIL : FR_SEND); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
       else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; g_relay.talk = rand() % 2; if (rand() % 3 == 0) key('Y'); }
       else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
     }
@@ -2017,7 +2023,7 @@ static void t_v11_wait2() {
   run(60000);
   CHECK(g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:1", "and it goes out once WiFi is back, exactly once");
   CHECK(outboxN == 0 && !(msgLog[0].flags & MSG_PENDING), "then it is no longer waiting");
-  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(1500); tap(81, 155); run(300); drawNow();
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(1500); friendsPick(FR_MAIL); run(300); drawNow();
   CHECK(ui == UI_THREAD && !drew("...") && !drew("!"), "and the thread shows it like any other");
   // The relay says no: "!" beside it, and it keeps trying
   g_relay.status = 403; g_relay.why = "not in the group";
@@ -3957,13 +3963,14 @@ static void t_v115_round_checker() {
   CHECK(roundFaults().overlap == 1 && roundFaults().total() == 1, "two targets that overlap: caught");
 }
 
-// Where the screens of v0.11.4 stand against the rules. Not a pass or fail: these screens are replaced one by one
-// (main menu, status card, Character, Friends), and each new one gets a real check. This is the starting line.
+// Where the eight screens stand against the rules. In v0.11.5 this was only a measurement of v0.11.4's screens (three
+// pieces of text past 83%, and no screen listing what could be tapped). They were replaced one by one (menu, status
+// card, Character, Friends); since v0.11.11 all of them are, and this is a check.
 static void t_v115_round_audit() {
   relayOn();
   bootLive(12); run(2500);
   setScene(0); setPet(3); setWeather(W_CLEAR);
-  struct Shot { const char* name; int texts, faults; };
+  struct Shot { const char* name; int texts, faults, targets; };
   std::vector<Shot> shots;
   auto look = [&](const char* name) {
     labelUntil = 0;                                            // no weather or time label left over the screen
@@ -3972,7 +3979,7 @@ static void t_v115_round_audit() {
     RoundFaults f = roundFaults(true);
     int n = 0; std::vector<std::string> seen;
     for (auto& d : sim::texts) if (std::find(seen.begin(), seen.end(), d.t) == seen.end()) { seen.push_back(d.t); n++; }
-    shots.push_back({ name, n, f.textOut });
+    shots.push_back({ name, n, f.total(), targetN });
     char file[48]; snprintf(file, sizeof(file), "v115_now_%s", name); dumpFrame(file);
   };
   unsigned long now = millis();
@@ -3985,9 +3992,12 @@ static void t_v115_round_audit() {
   ui = UI_SEND; uiUntil = millis() + 600000UL; look("send");
   ui = UI_THREAD; uiUntil = millis() + 600000UL; look("thread");
   ui = UI_WORLD; run(200);
-  int total = 0; for (auto& s : shots) total += s.faults;
-  printf("      v0.11.4's screens: %d pieces of text leave 83%% of the radius, over %zu screens (no screen lists its targets yet)\n", total, shots.size());
+  int total = 0, listed = 0;
+  for (auto& s : shots) { total += s.faults; if (s.targets > 0) listed++; }
+  printf("      %d faults over %zu screens; %d of them list what can be tapped\n", total, shots.size(), listed);
   CHECK(shots.size() == 8, "all eight screens were drawn and measured");
+  CHECK(total == 0, "none of the eight breaks a round-screen rule (v0.11.4 had three pieces of text past 83%)");
+  CHECK(listed == 8, "and every one lists what can be tapped (in v0.11.4 none did)");
 }
 
 // ---------- v0.11.5: what it said on its own shrinks to "..." after 45 seconds ----------
@@ -4508,6 +4518,338 @@ static void t_v1110_look_settled() {
   ui = UI_WORLD;
 }
 
+// ---------- v0.11.11: Friends is a mailbox ----------
+static const Target* friendsTargetT(int id) { friendsLayout(ui); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void friendsShow(UiMode m) { ui = m; uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
+static const Col MAIL_BG = { 30, 34, 60 };
+static bool isBold(const sim::Drawn& d) { return std::string(d.font) == "FreeSansBold9pt7b"; }
+// What is written on the top line of a Friends screen: in the name pill of a friend's page, or over the mail or the things to send
+static const sim::Drawn* topText() {
+  int y0 = ui == UI_FRIENDS ? 90 : 34, y1 = ui == UI_FRIENDS ? 114 : 54;
+  for (auto& d : sim::texts) if (d.ix1 >= d.ix0 && d.iy0 >= y0 && d.iy1 <= y1) return &d;
+  return nullptr;
+}
+// The cards of mail on the screen, top to bottom, read back from what was drawn
+struct MailCard { std::string label, right; int y = 0; bool mine = false, bold = false; };
+static std::vector<MailCard> mailCards() {
+  std::vector<MailCard> v;
+  for (auto& d : sim::texts) {
+    bool isLabel = false;
+    for (int k = 0; k < MK_COUNT; k++) if (d.t == MSG_LABEL[k]) isLabel = true;
+    if (!isLabel || d.iy0 < MAIL_CARD_Y0 || d.iy1 >= MAIL_CARD_Y0 + 4 * MAIL_CARD_STEP) continue;
+    int y = MAIL_CARD_Y0 + ((d.iy0 + d.iy1) / 2 - MAIL_CARD_Y0) / MAIL_CARD_STEP * MAIL_CARD_STEP;
+    bool have = false;
+    for (auto& c : v) if (c.y == y) have = true;
+    if (have) continue;
+    MailCard c; c.label = d.t; c.y = y; c.bold = isBold(d);
+    c.mine = pxAt(200, y + MAIL_CARD_H / 2) != px565(MAIL_BG);   // ours reach further right
+    for (auto& e : sim::texts) if (e.iy0 >= y && e.iy1 < y + MAIL_CARD_H && e.ix0 > d.ix1) c.right = e.t;
+    v.push_back(c);
+  }
+  std::sort(v.begin(), v.end(), [](const MailCard& a, const MailCard& b) { return a.y < b.y; });
+  return v;
+}
+static int pixelsOf(Col c, int x0, int y0, int x1, int y1) { int n = 0; for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) if (pxAt(x, y) == px565(c)) n++; return n; }
+static void friendsBoot(int lv) {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = (uint8_t)lv; friendNoteUntil = 0;
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); friendNoteUntil = 0; friendsShow(UI_FRIENDS);
+}
+// Messages come in and have played (so the world is quiet again), still unread
+static void mailArrives(std::initializer_list<const char*> lines) {
+  int want = unreadCount(nullptr) + (int)lines.size();
+  ui = UI_WORLD; run(200);
+  for (auto l : lines) g_relay.waiting.push_back(l);
+  for (int i = 0; i < 3000 && unreadCount(nullptr) < want; i++) { lastMotionAt = millis(); run(100); }
+  run(9000); ui = UI_WORLD; labelUntil = 0; unsay();
+}
+
+// A friend's page
+static void t_v1111_page() {
+  friendsBoot(1);
+  CHECK(ui == UI_FRIENDS && friendN == 2 && targetN == 5, "a friend's page: the two arrows, Mail, Send and OK");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: all text inside 83%, everything tapped at least 44 pixels and inside 90%, nothing overlapping");
+  CHECK(drew("Sam's kitten") && drew("Mail") && drew("Send") && drew("OK") && !drew("Chat"), "whose it is, Mail (it was Chat), Send and OK");
+  { const Target* m = friendsTargetT(FR_MAIL); const Target* sd = friendsTargetT(FR_SEND); const Target* ok = friendsTargetT(FR_OK); const Target* a = friendsTargetT(FR_PREV); const Target* b = friendsTargetT(FR_NEXT);
+    CHECK(m && sd && ok && a && b && m->y == sd->y && m->w == 88 && sd->w == 88 && m->h == TARGET_MIN && m->x + m->w < sd->x && ok->y >= m->y + m->h, "Mail and Send side by side, 88 by 44 pixels each (15 by 7.6 mm on the glass), OK under them");
+    CHECK(a && b && a->x < 70 && b->x > 170 && a->y == b->y && a->w == TARGET_MIN && a->h == TARGET_MIN, "the arrows at either end of the name take a fingertip each");
+    bool allBold = true;
+    for (auto& t : sim::texts) if (!isBold(t)) allBold = false;
+    CHECK(allBold, "everything written on it is in the bold body font");
+    const sim::Drawn* n = topText();
+    CHECK(n && n->t == "Sam's kitten" && n->ix0 > 50 && n->ix1 < 190, "the name sits between the arrows");
+    CHECK(n && m && n->iy1 < m->y - 4 && n->iy0 > 84, "in its pill, clear of the buttons under it"); }
+  CHECK(pxAt(120, 60) != px565(MAIL_BG) && pixelsOf(MAIL_BG, 100, 30, 140, 72) < 41 * 43 - 300, "their creature stands above its name");
+  dumpFrame("v1111_friends");
+  // what each thing does
+  friendsPick(FR_NEXT); CHECK(friendSel == 1, "the right arrow: the next friend");
+  friendsPick(FR_NEXT); CHECK(friendSel == 0, "again: round to the first");
+  friendsPick(FR_PREV); CHECK(friendSel == 1, "the left arrow: round the other way");
+  friendsPick(FR_PREV); CHECK(friendSel == 0, "and back");
+  swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "a sideways swipe still turns to the next friend");
+  friendSel = 0;
+  friendsPick(FR_MAIL); CHECK(ui == UI_THREAD, "Mail opens the mail with that friend");
+  friendsPick(FR_BACK); CHECK(ui == UI_FRIENDS, "the arrow there comes back");
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send opens the things to send");
+  friendsPick(FR_BACK); CHECK(ui == UI_THREAD, "the arrow there goes to the mail (as Back did)");
+  friendsPick(FR_BACK);
+  { int sel = friendSel; friendsTap(120, 50, millis()); friendsTap(10, 120, millis()); friendsTap(120, 232, millis());
+    CHECK(ui == UI_FRIENDS && friendSel == sel, "a tap on the creature or beside everything does nothing"); }
+  { const Target* m = friendsTargetT(FR_MAIL); const Target* sd = friendsTargetT(FR_SEND);
+    friendsTap(m->x + m->w + 2, m->y + 20, millis()); CHECK(ui == UI_THREAD, "a tap in the gap, nearer Mail, is Mail");
+    friendsShow(UI_FRIENDS); friendsTap(sd->x - 2, sd->y + 20, millis()); CHECK(ui == UI_SEND, "nearer Send, Send"); }
+  friendsShow(UI_FRIENDS);
+  friendsPick(FR_OK); CHECK(ui == UI_WORLD, "OK closes it");
+  // one friend only: no arrows, and more room for the name
+  friendsShow(UI_FRIENDS);
+  { int n0 = friendN; friendN = 1; drawNow();
+    CHECK(targetN == 3 && !friendsTargetT(FR_PREV) && !friendsTargetT(FR_NEXT) && roundFaults(true).total() == 0, "with one friend there are no arrows");
+    dumpFrame("v1111_friends_one");
+    friendN = 0; drawNow();
+    CHECK(targetN == 1 && friendsTargetT(FR_OK) && drew("No friends here yet.") && roundFaults(true).total() == 0, "nobody yet: it says so, and only OK can be tapped");
+    friendN = n0; }
+  { const char* url0 = relayUrl; relayUrl = ""; drawNow();
+    CHECK(targetN == 1 && drew("Coming soon!") && roundFaults(true).total() == 0, "no relay: Coming soon!, and only OK");
+    relayUrl = url0; }
+  // names of every length, on all three screens
+  { Friend keep = friends[0]; int bad = 0, nameless = 0;
+    struct N { const char* name; const char* pname; };
+    for (N n : { N{ "Sam", "" }, N{ "Juniper", "" }, N{ "Juniper", "Biscuit" }, N{ "Jo", "Mr Whiskers" }, N{ "Christopher Robi", "Biscuit Three" }, N{ "", "" }, N{ "", "Biscuit Three" }, N{ "WWWWWWWWWWWWWWWW", "WWWWWWWWWWWW" }, N{ "iiiiiiiiiiiiiiii", "llllllllllll" } })
+      for (int many = 0; many < 2; many++) for (UiMode m : { UI_FRIENDS, UI_THREAD, UI_SEND }) {
+        strlcpy(friends[0].name, n.name, sizeof(friends[0].name)); strlcpy(friends[0].pname, n.pname, sizeof(friends[0].pname));
+        int n0 = friendN; if (!many) friendN = 1;
+        friendSel = 0; friendNoteUntil = 0; friendsShow(m);
+        char who[28], shortName[17]; friendLabel("BBBBBB", who, sizeof(who)); friendShort("BBBBBB", shortName, sizeof(shortName));
+        const sim::Drawn* t = topText();
+        if (roundFaults(true).total()) { bad++; printf("        (\"%s\" / \"%s\", screen %d)\n", n.name, n.pname, (int)m); }
+        if (!t || (m != UI_SEND && t->t != who && t->t != shortName) || (m == UI_SEND && t->t != std::string("Send to ") + shortName && t->t != "Send")) { nameless++; printf("        (\"%s\" / \"%s\", screen %d: top line \"%s\")\n", n.name, n.pname, (int)m, t ? t->t.c_str() : "nothing"); }
+        if (m == UI_FRIENDS && many && t && (t->ix0 <= 48 || t->ix1 >= 192)) { bad++; printf("        (\"%s\": the name runs under an arrow)\n", t->t.c_str()); }
+        friendN = n0;
+      }
+    CHECK(bad == 0, "names of every length, with one friend or several: all three screens stay inside the rules");
+    CHECK(nameless == 0, "and the top line is always the whole name or its short form, never a cut one");
+    // which form, in which letters
+    strlcpy(friends[0].name, "Juniper", sizeof(friends[0].name)); strlcpy(friends[0].pname, "Biscuit", sizeof(friends[0].pname));
+    friendsShow(UI_FRIENDS); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper's Biscuit" && std::string(t->font) == "Font2", "a long name on the page: whole, in the thinner letters (its own name is shown nowhere else)"); }
+    dumpFrame("v1111_friends_long");
+    friendsShow(UI_THREAD); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper" && isBold(*t), "over the mail: just whose it is, bold"); }
+    friendsShow(UI_SEND); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send to Juniper" && std::string(t->font) == "Font2", "over the things to send: Send to Juniper, thinner"); }
+    strlcpy(friends[0].name, "Christopher Robi", sizeof(friends[0].name));
+    friendsShow(UI_SEND); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send" && isBold(*t), "and with the longest name of all, just Send"); }
+    strlcpy(friends[0].name, "Juniper", sizeof(friends[0].name)); friends[0].pname[0] = 0;
+    friendsShow(UI_FRIENDS); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper's kitten" && isBold(*t), "Juniper's kitten fits between the arrows in bold (it did not in v0.11.10)"); }
+    friends[0] = keep; }
+  // what it has to say goes on the top line of whichever screen is showing, and fits there
+  { int bad = 0, shown = 0;
+    for (const char* note : { "Sent!", "Sending...", "Slow down!", "The relay said no", "Not sent yet", "No WiFi yet", "Needs level 5" })
+      for (UiMode m : { UI_FRIENDS, UI_THREAD, UI_SEND }) {
+        friendNoteSet(note, 5000); friendsShow(m);
+        const sim::Drawn* t = topText();
+        if (t && t->t == note) shown++;
+        if (roundFaults(true).total()) bad++;
+      }
+    CHECK(shown == 21 && bad == 0, "each of the seven things it can say, on each of the three screens: on the top line, inside 83%");
+    friendNoteSet("Sent!", 5000); friendsShow(UI_THREAD);
+    CHECK(drew("Sent!") && !drew("Sam's kitten"), "while it says something, that takes the title's place");
+    dumpFrame("v1111_mail_note");
+    run(5200); drawNow();
+    CHECK(!drew("Sent!") && drew("Sam's kitten"), "and the title is back when it is done"); }
+  ui = UI_WORLD;
+}
+
+// The mail with one friend
+static void t_v1111_mail() {
+  friendsBoot(5);
+  friendsPick(FR_MAIL); friendNoteUntil = 0; friendsShow(UI_THREAD);
+  CHECK(drew("Nothing yet.") && drew("Tap Send to say hi!") && targetN == 2 && mailCards().empty(), "no mail yet: it says so, with the way back and Send under it");
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Sam's kitten" && isBold(*t), "titled with whose it is, in bold (and now inside 83%: it reached 87%)"); }
+  { const Target* bk = friendsTargetT(FR_BACK); const Target* sd = friendsTargetT(FR_SEND);
+    CHECK(bk && sd && bk->y == sd->y && bk->x + bk->w < sd->x && bk->w == TARGET_MIN && sd->w >= 60 && !drew("Back"), "the way back is an arrow of its own 44 pixels; Send beside it is wider");
+    CHECK(pxAt(bk->x + 4, bk->y + 22) == px565(C_DUSK) && pixelsOf(C_INK, bk->x + 8, bk->y + 8, bk->x + 35, bk->y + 35) >= 40, "drawn as a grey pill with an arrow head"); }
+  dumpFrame("v1111_mail_empty");
+  // two come in from Sam, one from the other friend
+  mailArrives({ "w BBBBBB 3 4000", "w BBBBBB 1 90", "w CCCCCC 0 30" });
+  CHECK(unreadCount("BBBBBB") == 2 && unreadCount("CCCCCC") == 1, "(two from Sam and one from the axolotl, unread)");
+  friendSel = 0; friendsShow(UI_FRIENDS);
+  { const Target* m = friendsTargetT(FR_MAIL); bool badge = false;
+    for (auto& t : sim::texts) if (t.t == "2" && std::string(t.font) == "Font0" && t.ix0 > m->x + m->w - 14 && t.ix1 < m->x + m->w + 4 && t.iy0 >= m->y - 4 && t.iy1 < m->y + 14) badge = true;
+    CHECK(badge && pxAt(m->x + m->w - 5, m->y - 1) == px565(C_ALERT), "unread from this friend: a red 2 on the corner of Mail (theirs, not everyone's 3)");
+    { float gap = 99;
+      for (auto& t : sim::texts) if (t.t == "Mail") gap = std::min(gap, hypotf(std::max(0, (m->x + m->w - 5) - t.ix1), std::max(0, t.iy0 - (m->y + 5))) - 9);
+      CHECK(gap >= 2 && gap < 99, "and the count stands clear of the word (2 pixels or more)"); }
+    CHECK(pxAt(207, 92) == px565(C_ALERT) && pxAt(33, 92) != px565(C_ALERT), "and a dot on the arrow towards the other friend, who has one waiting too");
+    CHECK(roundFaults(true).total() == 0, "still inside the rules"); }
+  dumpFrame("v1111_friends_unread");
+  friendsPick(FR_NEXT); drawNow();
+  { bool badge = false;
+    for (auto& t : sim::texts) if (t.t == "1" && std::string(t.font) == "Font0") badge = true;
+    CHECK(badge && pxAt(33, 92) == px565(C_ALERT) && pxAt(207, 92) != px565(C_ALERT), "on the axolotl's page: a 1, and the dot is on the arrow back towards Sam"); }
+  friendsPick(FR_PREV);
+  friendsPick(FR_MAIL); run(200); friendNoteUntil = 0; friendsShow(UI_THREAD);
+  CHECK(unreadCount("BBBBBB") == 0 && unreadCount("CCCCCC") == 1, "opening the mail reads that friend's, and nobody else's");
+  { auto c = mailCards();
+    CHECK(c.size() == 2 && c[0].label == "Flowers" && c[1].label == "Love" && !c[0].mine && !c[1].mine, "two cards, oldest first: Flowers, then Love, both theirs");
+    CHECK(c.size() == 2 && c[0].right == "1h" && c[1].right == "1m", "each says how long ago");
+    CHECK(c.size() == 2 && c[0].bold && c[1].bold, "what was sent is written in bold");
+    CHECK(c.size() == 2 && c[0].y == MAIL_CARD_Y0 + MAIL_CARD_STEP && c[1].y == MAIL_CARD_Y0 + 2 * MAIL_CARD_STEP, "a short thread sits at the bottom, newest last");
+    if (c.size() == 2) {
+      int mid = c[1].y + MAIL_CARD_H / 2;
+      CHECK(pxAt(37, mid) == px565(C_CREAM) && pxAt(200, mid) == px565(MAIL_BG), "theirs are cream cards on the left");
+      int heart = pixelsOf({ 236, 64, 100 }, 35, c[1].y, 75, c[1].y + MAIL_CARD_H - 1);
+      printf("      the heart on a card covers %d pixels\n", heart);
+      CHECK(heart >= 150, "with a big picture of what it was: the heart covers 150 pixels or more (about 50 in the old rows)");
+    } }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_two");
+  // one of ours
+  sendKind(MK_BALL);
+  CHECK(ui == UI_THREAD && outboxN == 1, "something sent from the mail comes back to the mail");
+  run(5000); friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[2].label == "Ball" && c[2].mine && c[2].right == "now" && c[0].y == MAIL_CARD_Y0, "ours is the third card, at the bottom, with its age");
+    if (c.size() == 3) { int mid = c[2].y + MAIL_CARD_H / 2;
+      CHECK(pxAt(200, mid) == px565({ 64, 86, 140 }) && pxAt(37, mid) == px565(MAIL_BG), "ours are blue cards on the right"); } }
+  CHECK(roundFaults(true).total() == 0, "three cards: inside the rules");
+  { bool apart = true; const sim::Drawn* t = topText(); const Target* bk = friendsTargetT(FR_BACK); auto c = mailCards();
+    for (auto& k : c) if (!t || !bk || k.y <= t->iy1 + 2 || k.y + MAIL_CARD_H > bk->y - 2) apart = false;
+    for (size_t i = 1; i < c.size(); i++) if (c[i].y < c[i - 1].y + MAIL_CARD_H + 2) apart = false;
+    CHECK(apart && c.size() == 3, "the three cards sit between the title and the buttons, touching neither, nor each other"); }
+  dumpFrame("v1111_mail_three");
+  // waiting to go: no WiFi
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  sendKind(MK_HEART); drawNow();
+  CHECK(drew("Sending...") && !drew("Sam's kitten"), "sending: it says so on the top line");
+  run(25000); friendNoteUntil = 0; drawNow();
+  CHECK(outboxN == 1 && (msgLog[msgLogN - 1].flags & MSG_PENDING), "(no WiFi: it waits)");
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[0].label == "Love" && !c[0].mine && c[1].label == "Ball" && c[2].label == "Love" && c[2].mine, "three cards at a time, the newest three: their Love, our Ball, our Love");
+    CHECK(c.size() == 3 && c[2].right == "..." && pxAt(200, c[2].y + MAIL_CARD_H / 2) == px565({ 48, 60, 100 }), "the one waiting to go: \"...\", on a darker card");
+    CHECK(pxAt(120, 57) == px565({ 180, 186, 210 }) && pxAt(120, 167) != px565({ 180, 186, 210 }), "a small arrow over the cards: there is older mail above"); }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_waiting");
+  swipe(120, 80, 120, 160, 200); drawNow();
+  { auto c = mailCards();
+    CHECK(threadScroll == 1 && c.size() == 3 && c[0].label == "Flowers" && c[2].label == "Ball", "a swipe down: the older ones (as far as there are any)");
+    CHECK(pxAt(120, 57) != px565({ 180, 186, 210 }) && pxAt(120, 167) == px565({ 180, 186, 210 }), "now the arrow is under the cards: newer mail below"); }
+  dumpFrame("v1111_mail_older");
+  swipe(120, 160, 120, 80, 200); drawNow();
+  CHECK(threadScroll == 0 && mailCards().size() == 3 && mailCards()[2].right == "...", "a swipe up: back to the newest");
+  // the relay says no
+  sim::wifiInRange = true; g_relay.status = 403; g_relay.why = "wrong key";
+  for (int i = 0; i < 1500 && !relayRefusedLogged; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  drawNow();
+  CHECK(relayRefusedLogged && outboxN == 1 && drew("The relay said no"), "the relay refuses it: it says so on the top line");
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[2].right == "!" && pxAt(55 + 134 - 5, c[2].y + MAIL_CARD_H / 2) == px565(C_ALERT), "and its card has a red \"!\""); }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_refused");
+  g_relay.status = 200;
+  for (int i = 0; i < 1500 && outboxN; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(outboxN == 0 && c.size() == 3 && c[2].right != "!" && c[2].right != "..." && pxAt(200, c[2].y + MAIL_CARD_H / 2) == px565({ 64, 86, 140 }), "let in again, it goes, and its card is like any other"); }
+  // a new one while the mail is open is read at once, and shows
+  g_relay.waiting.push_back("w BBBBBB 5 2");
+  friendNextAt = millis();
+  for (int i = 0; i < 100 && threadCount("BBBBBB") < 5; i++) { uiUntil = millis() + 600000UL; run(100); }
+  run(300); friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(threadCount("BBBBBB") == 5 && unreadCount("BBBBBB") == 0 && ui == UI_THREAD && c.size() == 3 && c[2].label == "Snack" && !c[2].mine, "mail that arrives while it is open is read, and is the bottom card"); }
+  // taps
+  { int n0 = msgLogN; threadTap(120, 100, millis()); threadTap(20, 120, millis()); threadTap(120, 40, millis());
+    CHECK(ui == UI_THREAD && msgLogN == n0 && outboxN == 0, "a tap on a card, the title or beside everything does nothing"); }
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send: the things to send");
+  friendsPick(FR_BACK); CHECK(ui == UI_THREAD, "back to the mail");
+  swipe(120, 80, 120, 160, 200); friendsPick(FR_BACK); friendsPick(FR_MAIL);
+  CHECK(ui == UI_THREAD && threadScroll == 0, "opened again, the mail starts at the newest");
+  pwrPress(150); CHECK(ui == UI_WORLD, "PWR goes home");
+}
+
+// The things to send
+static void t_v1111_send() {
+  friendsBoot(1);
+  friendsPick(FR_SEND); friendNoteUntil = 0; friendsShow(UI_SEND);
+  CHECK(ui == UI_SEND && targetN == MK_COUNT + 1, "the seven things to send, and the way back");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: all text inside 83%, everything tapped at least 44 pixels and inside 90%, nothing overlapping");
+  { int cells = 0;
+    for (int i = 0; i < MK_COUNT; i++) { const Target* t = friendsTargetT(FR_KIND + i); if (t && t->w == TARGET_MIN && t->h == TARGET_MIN) cells++; }
+    CHECK(cells == MK_COUNT, "each is a 44-pixel cell (they were 44 by 38)"); }
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send to Sam" && isBold(*t), "titled Send to Sam");
+    bool apart = t != nullptr; friendsLayout(ui);
+    for (int i = 0; i < targetN; i++) if (t && targets[i].y <= t->iy1 + 2) apart = false;
+    CHECK(apart, "and the title stands clear of the cells"); }
+  CHECK(drew("Lv 2") && drew("Lv 3") && drew("Lv 4") && drew("Lv 5"), "at level 1, Flowers, Ball, Snack and Song show the level that unlocks them");
+  { int cream = 0, grey = 0;
+    for (int i = 0; i < MK_COUNT; i++) { const Target* t = friendsTargetT(FR_KIND + i); if (pxAt(t->x + 3, t->y + 22) == px565(C_CREAM)) cream++; else grey++; }
+    CHECK(cream == 3 && grey == 4, "three open, on cream (Wave, Love, Fart); four greyed"); }
+  { bool small = false;
+    for (auto& t : sim::texts) if (std::string(t.font) == "Font0") small = true;
+    CHECK(!small && !drew("Wave") && !drew("Back"), "nothing is written in the small letters any more: the pictures are the labels"); }
+  { const Target* t = friendsTargetT(FR_KIND + MK_HEART);
+    int heart = pixelsOf({ 236, 64, 100 }, t->x, t->y, t->x + t->w - 1, t->y + t->h - 1);
+    CHECK(heart >= 150, "and they are big: the heart covers 150 pixels or more"); }
+  dumpFrame("v1111_send_lv1");
+  // greyed: nothing goes, and it says what is needed
+  friendsPick(FR_KIND + MK_FLOWERS); drawNow();
+  CHECK(outboxN == 0 && msgLogN == 0 && ui == UI_SEND && strcmp(friendNote, "Needs level 2") == 0, "a tap on greyed Flowers sends nothing");
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Needs level 2" && roundFaults(true).total() == 0, "and the top line says what it needs"); }
+  // open: it goes
+  friendsPick(FR_KIND + MK_WAVE);
+  CHECK(outboxN == 1 && outbox[0].kind == MK_WAVE && strcmp(outbox[0].who, "BBBBBB") == 0 && ui == UI_THREAD, "a tap on Wave: queued for Sam, and the mail shows");
+  run(5000);
+  CHECK(outboxN == 0 && g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:0" && strcmp(friendNote, "Sent!") == 0, "and it goes out: Sent!");
+  // level by level
+  { int bad = 0, wrong = 0;
+    for (int lv = 1; lv <= 6; lv++) {
+      level = (uint8_t)lv; friendNoteUntil = 0; friendsShow(UI_SEND);
+      int locked = 0, said = 0;
+      for (int i = 0; i < MK_COUNT; i++) if (lv < MSG_LEVEL[i]) locked++;
+      std::vector<std::string> seen;
+      for (auto& t : sim::texts) if (t.t.rfind("Lv ", 0) == 0 && std::find(seen.begin(), seen.end(), t.t) == seen.end()) { seen.push_back(t.t); said++; }
+      if (said != locked) wrong++;
+      if (roundFaults(true).total()) bad++;
+      if (lv == 3) dumpFrame("v1111_send_lv3");
+    }
+    CHECK(wrong == 0 && bad == 0, "at every level: the ones not earned yet are marked, the rest are not, inside the rules"); }
+  level = 5; friendNoteUntil = 0; friendsShow(UI_SEND);
+  CHECK(!drew("Lv "), "at level 5 nothing is greyed");
+  dumpFrame("v1111_send_lv5");
+  // each cell sends its own kind
+  { size_t r0 = g_relay.received.size(); int right = 0;
+    for (int k = 0; k < MK_COUNT; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + k); run(4500); }
+    for (int k = 0; k < MK_COUNT; k++) if (g_relay.received.size() == r0 + MK_COUNT && g_relay.received[r0 + k] == std::string("BBBBBB:") + std::to_string(k)) right++;
+    CHECK(right == MK_COUNT, "each of the seven cells sends its own thing"); }
+  // too many at once
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  for (int k = 0; k < MAX_OUTBOX; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + MK_WAVE); }
+  friendsShow(UI_SEND); friendsPick(FR_KIND + MK_WAVE); drawNow();
+  CHECK(outboxN == MAX_OUTBOX && strcmp(friendNote, "Slow down!") == 0 && drew("Slow down!") && roundFaults(true).total() == 0, "a sixth while five wait: Slow down!, on the top line");
+  run(30000);
+  CHECK(strcmp(friendNote, "No WiFi yet") == 0, "with no WiFi it says No WiFi yet (it was \"No WiFi; trying again\", too long for any line here)");
+  sim::wifiInRange = true; g_relay.status = 500; g_relay.why = "busy";
+  for (int i = 0; i < 1500 && strcmp(friendNote, "Not sent yet") != 0; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  CHECK(strcmp(friendNote, "Not sent yet") == 0 && outboxN == MAX_OUTBOX, "the relay in trouble: Not sent yet, and nothing is lost");
+  g_relay.status = 200;
+  for (int i = 0; i < 3000 && outboxN; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  CHECK(outboxN == 0, "and they all go once it answers");
+  // the way back, and taps beside everything
+  friendsShow(UI_SEND);
+  { int n0 = msgLogN; sendTap(20, 120, millis()); sendTap(120, 228, millis()); sendTap(120, 40, millis());
+    CHECK(ui == UI_SEND && msgLogN == n0, "a tap on the title or beside everything does nothing"); }
+  { const Target* a = friendsTargetT(FR_KIND + 0); const Target* b = friendsTargetT(FR_KIND + 1); int n0 = msgLogN;
+    sendTap(a->x + a->w + 1, a->y + 20, millis());
+    CHECK(msgLogN == n0 + 1 && msgLog[msgLogN - 1].kind == MK_WAVE, "a tap in the gap between two cells goes to the nearer one");
+    (void)b; run(4500); }
+  friendsShow(UI_SEND);
+  { const Target* bk = friendsTargetT(FR_BACK);
+    CHECK(bk && pxAt(bk->x + 4, bk->y + 22) == px565(C_DUSK) && pixelsOf(C_INK, bk->x + 8, bk->y + 8, bk->x + 35, bk->y + 35) >= 40, "the way back is the same grey pill with an arrow head"); }
+  CHECK(friendsPick(FR_BACK) && ui == UI_THREAD, "the arrow goes to the mail");
+  ui = UI_WORLD;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4643,6 +4985,9 @@ static std::vector<Test> tests = {
   { "v0.11.9: the status card, taps", { t_v119_taps } },
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
+  { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
+  { "v0.11.11: Friends, the mail", { t_v1111_mail } },
+  { "v0.11.11: Friends, the things to send", { t_v1111_send } },
 };
 
 int main(int argc, char** argv) {
