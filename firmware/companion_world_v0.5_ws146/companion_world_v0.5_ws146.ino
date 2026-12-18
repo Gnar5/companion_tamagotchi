@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.5)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.6)
+// (v0.11.6: which creature it is can be changed on the Character screen for the first week after setup. After
+//           that it is who it is: the Character screen shows its kind greyed with a note, and only the Setup page
+//           can change it. Colors and hats stay free.)
 // (v0.11.5: the start of the visual redesign. Round-screen layout rules as shared code, for every screen that is
 //           redrawn after this: content inside 90% of the radius, text inside 83%, rows as wide as the circle is at
 //           their height, and anything meant to be tapped at least 44 canvas pixels (6.8 mm) on its short side.
@@ -181,7 +184,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.5"
+#define FW_VERSION      "0.11.6"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -3110,6 +3113,21 @@ void menuTap(float x, float y, unsigned long now) {
 
 // ---------- Character screen: pick the creature, its colors, and its hat, with a live preview ----------
 int lookRowY(int row) { return 118 + row * 28; }
+
+// Which creature it is stays open for the first week after setup, then it is settled (v0.11.6). After that the
+// Setup page can still change it; the Character screen cannot. Once the week is seen to be over it is written
+// down, so a unit that later starts up without the time (no WiFi) stays settled. Until the clock is known, or
+// before setup, it is open. The gift-wrap reset clears it with everything else: the new owner gets a week.
+#define KIND_FREE_DAYS 7
+bool kindSettled = false;                     // read from the settings store at start-up ("klock")
+bool kindLocked() {
+  if (kindSettled) return true;
+  if (!everSetUp || !timeOK || !bornEpoch) return false;
+  if ((uint32_t)time(nullptr) < bornEpoch + (uint32_t)KIND_FREE_DAYS * 86400UL) return false;
+  kindSettled = true;
+  prefs.putBool("klock", true);
+  return true;
+}
 int hatsUnlocked() { return level < HAT_COUNT ? level : HAT_COUNT; }    // "Holidays" plus one hat a level from 2 to 5
 // The hat row, left to right: No hat, Holidays, then the hats unlocked so far
 int hatPos() { return noHat ? 0 : hatSel + 1; }
@@ -3133,6 +3151,14 @@ void drawLook() {
     int y = lookRowY(row);
     bool locked = false;
     const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (noHat ? "No hat" : HAT_LABEL[hatSel]));
+    if (row == 0 && kindLocked()) {                    // settled: its kind as a greyed caption with a note, not a control
+      Col dusk = { 150, 152, 170 };
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      textAt(label, 120, y - 8, dusk);                 // (the two lines sit between the stage and the colors row)
+      canvas.setFont(&fonts::Font2);
+      textAt("Change it in Setup", 120, y + 7, dusk);
+      continue;
+    }
     fRR(45, y - 12, 150, 24, 9, locked ? Col{ 150, 152, 170 } : Col{ 250, 246, 236 });
     if (!locked) {                                     // arrows; for hats they grey out at the first and the newest
       Col grey = { 200, 198, 206 };
@@ -3155,7 +3181,10 @@ void lookTap(float x, float y, unsigned long now) {
   int step = x < 120 ? -1 : 1;
   for (int row = 0; row < 3; row++) {
     if (fabsf(y - lookRowY(row)) > 13) continue;
-    if (row == 0) { petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
+    if (row == 0) {
+      if (kindLocked()) return;                                          // settled after the first week: the Setup page can change it
+      petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind);
+    }
     else if (row == 1) {
       int pals = level >= LV_SPARKLE ? PAL_COUNT : PAL_FREE;                // Sparkle at level 8
       petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);
@@ -6415,6 +6444,7 @@ void setup() {
   runMin = prefs.getFloat("runMin", 0);
   lastRunMin = prefs.getUShort("lastRun", 0);
   bornEpoch = prefs.getULong("born", 0);
+  kindSettled = prefs.getBool("klock", false);
   lastSeenEpoch = prefs.getULong("seen", 0);
   playXpToday = prefs.getFloat("pxp", 0);
   playFirsts = prefs.getUChar("pfirst", 0);

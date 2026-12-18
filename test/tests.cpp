@@ -4115,6 +4115,109 @@ static void t_v115_own_tricks_demo() {
   CHECK(!was && n == 0, "before it is set up it does none (a wrapped unit poked on the bench)");
 }
 
+// ---------- v0.11.6: which creature it is settles after the first week ----------
+static void lookOpen() { ui = UI_LOOK; uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
+static void t_v116_kind_week() {
+  bootLive(12); run(4000);                                    // set up, on WiFi, the clock known: day 1
+  setPet(3);
+  CHECK(timeOK && bornEpoch && daysTogether() == 1 && !kindLocked(), "day 1: which creature it is can still be changed");
+  lookOpen();
+  CHECK(drew("Kitten") && !drew("Change it in Setup"), "the Character screen offers it, with no note");
+  lookTap(190, lookRowY(0), millis());
+  CHECK(petKind != 3, "the arrow changes the creature");
+  setPet(3);
+  sim::epochAtBoot += 6 * 86400LL + 23 * 3600LL;             // six days and 23 hours on
+  run(1000); lookOpen();
+  CHECK(!kindLocked() && !sim::nvs.count("klock"), "a week less an hour: still open");
+  lookTap(40 + 10, lookRowY(0), millis());
+  CHECK(petKind != 3, "and the arrow still works");
+  setPet(3);
+  sim::epochAtBoot += 2 * 3600LL;                             // past the week
+  run(1000); lookOpen();
+  CHECK(kindLocked() && sim::nvs.count("klock"), "after seven days it is settled, and that is written down");
+  CHECK(drew("Kitten") && drew("Change it in Setup"), "the Character screen shows its kind with a note");
+  CHECK(roundFaults(true).textOut == 0, "all of the screen's text is inside 83% of the radius");
+  { int noteBottom = 0, nameBottom = 0, noteTop = 999;
+    for (auto& d : sim::texts) { if (d.t == "Change it in Setup") { noteBottom = d.iy1; noteTop = d.iy0; } if (d.t == "Kitten") nameBottom = d.iy1; }
+    CHECK(noteBottom && noteBottom < lookRowY(1) - 12 && nameBottom < noteTop, "the note clears the colors row below it and the name above it"); }
+  for (int k = 0; k < PK_COUNT; k++) {                        // every creature's name, descenders and all
+    setPet(k); drawNow();
+    int nameBottom = 0, noteTop = 999;
+    for (auto& d : sim::texts) { if (d.t == "Change it in Setup") noteTop = d.iy0; else if (d.t == PET_LABEL[k]) nameBottom = d.iy1; }
+    if (!(nameBottom && nameBottom < noteTop)) { printf("      %s: its name reaches row %d, the note starts at %d\n", PET_LABEL[k], nameBottom, noteTop); CHECK(false, "a creature's name runs into the note"); }
+  }
+  setPet(3); drawNow();
+  dumpFrame("v116_kind_settled");
+  int k0 = petKind;
+  for (float x : { 50.0f, 190.0f, 120.0f }) lookTap(x, lookRowY(0), millis());
+  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "taps where the arrows were change nothing");
+  uint8_t pal0 = petPal; lookTap(190, lookRowY(1), millis());
+  CHECK(petPal != pal0, "colors are still free");
+  level = 5; noHat = true; lookTap(190, lookRowY(2), millis());
+  CHECK(!noHat, "and so are hats");
+  lookTap(120, 200, millis());
+  CHECK(ui == UI_WORLD, "OK still closes the screen");
+  // Settled stays settled with no clock: switched on away from WiFi
+  sim::wifiInRange = false;
+  boot(); run(3000);
+  CHECK(demoMode && kindLocked(), "started up away from its WiFi: still settled");
+  lookOpen();
+  CHECK(drew("Change it in Setup"), "and the screen says so");
+  ui = UI_WORLD;
+}
+// The Setup page can still change it, and the gift-wrap reset gives the new owner a week of their own
+static void t_v116_kind_setup() {
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3;
+  boot(); run(4000);
+  sim::epochAtBoot += 9 * 86400LL; run(1000);
+  CHECK(everSetUp && petKind == 3 && kindLocked(), "nine days after setup: a settled kitten");
+  ui = UI_WORLD; sim::portalPet = 1; bootPress(6200); run(4000);
+  CHECK(petKind == 1 && kindLocked(), "the Setup page changes the creature, and it stays settled");
+  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
+  CHECK(petKind == k0, "the Character screen still cannot");
+  ui = UI_WORLD; netJob = 0; run(9000);
+  key('G'); run(1000); key('G');
+  CHECK(halted && !sim::nvs.count("klock"), "the gift-wrap reset forgets that it was settled");
+  gapNext = 30 * 86400;                                       // a month in the box
+  sim::wifiSaved = false;
+}
+static void t_v116_kind_setup_b() {
+  sim::portalUser = true; sim::portalOwner = "Robin"; sim::portalPet = 1;
+  boot(); run(4000);
+  CHECK(everSetUp && !kindLocked() && daysTogether() == 1, "the new owner sets it up: day 1, and the creature is open again");
+  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
+  CHECK(petKind != k0, "for them the arrow works");
+  sim::epochAtBoot += 8 * 86400LL; run(1000);
+  CHECK(kindLocked(), "and their week ends in its turn");
+  ui = UI_WORLD;
+}
+// A unit updated from v0.11.4: whatever was saved is as it was, and the week counts from the day it was set up
+static void t_v116_kind_update() {
+  bootLive(12); run(4000);
+  setPet(2); petName = "Biscuit"; prefs.putString("pname", petName); level = 4; prefs.putUChar("level", 4);
+  sim::nvsLoad(); CHECK(!sim::nvs.count("klock"), "(a unit on v0.11.4 has no such setting)");
+  std::string born = sim::nvs["born"], pname = sim::nvs["pname"], pet = sim::nvs["pet"];
+  int moments = dCore.count[EV_MET];
+  sim::epochAtBoot += 3 * 86400LL;                            // three days old when the update lands
+  boot(); run(4000);
+  CHECK(!kindLocked() && sim::nvs["born"] == born && sim::nvs["pname"] == pname && sim::nvs["pet"] == pet && dCore.count[EV_MET] == moments, "three days after setup: still open, and its name, creature, first day and diary are as they were");
+  sim::epochAtBoot += 5 * 86400LL;                            // eight days old
+  boot(); run(4000);
+  CHECK(kindLocked() && petKind == 2 && sim::nvs["born"] == born && sim::nvs["pname"] == pname, "eight days after setup: settled, with nothing else touched");
+}
+// Never set up (the demo), or the clock never known: open
+static void t_v116_kind_demo() {
+  boot(); run(3000);
+  CHECK(!everSetUp && !kindLocked(), "before setup it is open");
+  sim::epochAtBoot += 20 * 86400LL; run(1000);
+  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
+  CHECK(!kindLocked() && petKind != k0 && !drew("Change it in Setup"), "and stays open however long it sits in the demo");
+  ui = UI_WORLD;
+  timeOK = true;                                              // (even if it somehow knew the time: there is no first day to count from)
+  CHECK(!kindLocked() && !sim::nvs.count("klock"), "with no setup and no first day, knowing the time settles nothing");
+  timeOK = false;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4240,6 +4343,10 @@ static std::vector<Test> tests = {
   { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
   { "v0.11.5: tricks of its own", { t_v115_own_tricks } },
   { "v0.11.5: no tricks of its own before setup", { t_v115_own_tricks_demo } },
+  { "v0.11.6: its kind settles after a week", { t_v116_kind_week } },
+  { "v0.11.6: Setup can still change its kind; a new owner gets a week", { t_v116_kind_setup, t_v116_kind_setup_b } },
+  { "v0.11.6: its kind, on a unit updated from v0.11.4", { t_v116_kind_update } },
+  { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
 };
 
 int main(int argc, char** argv) {
