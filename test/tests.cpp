@@ -4788,16 +4788,16 @@ static void t_v1111_send() {
   { bool small = false;
     for (auto& t : sim::texts) if (std::string(t.font) == "Font0") small = true;
     CHECK(!small && !drew("Wave") && !drew("Back"), "nothing is written in the small letters any more: the pictures are the labels"); }
-  { const Target* t = friendsTargetT(FR_KIND + MK_HEART);
+  { const Target* t = friendsTargetT(FR_KIND + (int)MK_HEART);
     int heart = pixelsOf({ 236, 64, 100 }, t->x, t->y, t->x + t->w - 1, t->y + t->h - 1);
     CHECK(heart >= 150, "and they are big: the heart covers 150 pixels or more"); }
   dumpFrame("v1111_send_lv1");
   // greyed: nothing goes, and it says what is needed
-  friendsPick(FR_KIND + MK_FLOWERS); drawNow();
+  friendsPick(FR_KIND + (int)MK_FLOWERS); drawNow();
   CHECK(outboxN == 0 && msgLogN == 0 && ui == UI_SEND && strcmp(friendNote, "Needs level 2") == 0, "a tap on greyed Flowers sends nothing");
   { const sim::Drawn* t = topText(); CHECK(t && t->t == "Needs level 2" && roundFaults(true).total() == 0, "and the top line says what it needs"); }
   // open: it goes
-  friendsPick(FR_KIND + MK_WAVE);
+  friendsPick(FR_KIND + (int)MK_WAVE);
   CHECK(outboxN == 1 && outbox[0].kind == MK_WAVE && strcmp(outbox[0].who, "BBBBBB") == 0 && ui == UI_THREAD, "a tap on Wave: queued for Sam, and the mail shows");
   run(5000);
   CHECK(outboxN == 0 && g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:0" && strcmp(friendNote, "Sent!") == 0, "and it goes out: Sent!");
@@ -4824,8 +4824,8 @@ static void t_v1111_send() {
     CHECK(right == MK_COUNT, "each of the seven cells sends its own thing"); }
   // too many at once
   sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
-  for (int k = 0; k < MAX_OUTBOX; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + MK_WAVE); }
-  friendsShow(UI_SEND); friendsPick(FR_KIND + MK_WAVE); drawNow();
+  for (int k = 0; k < MAX_OUTBOX; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + (int)MK_WAVE); }
+  friendsShow(UI_SEND); friendsPick(FR_KIND + (int)MK_WAVE); drawNow();
   CHECK(outboxN == MAX_OUTBOX && strcmp(friendNote, "Slow down!") == 0 && drew("Slow down!") && roundFaults(true).total() == 0, "a sixth while five wait: Slow down!, on the top line");
   run(30000);
   CHECK(strcmp(friendNote, "No WiFi yet") == 0, "with no WiFi it says No WiFi yet (it was \"No WiFi; trying again\", too long for any line here)");
@@ -4992,11 +4992,14 @@ static std::vector<Test> tests = {
 
 int main(int argc, char** argv) {
   const char* only = argc > 1 ? argv[1] : nullptr;
+  const char* modEnv = getenv("GROUP_MOD"); const char* remEnv = getenv("GROUP_REM");   // GROUP_MOD=2 GROUP_REM=0 (and 1): every second group,
+  int mod = modEnv ? atoi(modEnv) : 0, rem = remEnv ? atoi(remEnv) : 0;                   // so a full run can be split over two cores
   int totalChecks = 0, totalFails = 0, crashed = 0;
   for (size_t ti = 0; ti < tests.size(); ti++) {
     Test& t = tests[ti];
     bool isSoak = strcmp(t.name, "soak") == 0;
     if (only ? strstr(t.name, only) == nullptr : (isSoak || strncmp(t.name, "pictures", 8) == 0)) continue;
+    if (mod > 1 && (int)(ti % (size_t)mod) != rem) continue;
     char dir[64]; snprintf(dir, sizeof(dir), "/tmp/simstate_%d_%zu", (int)getpid(), ti);
     std::string cmd = std::string("rm -rf ") + dir + " && mkdir -p " + dir; if (system(cmd.c_str()) != 0) return 2;
     printf("%s\n", t.name); fflush(stdout);

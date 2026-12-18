@@ -4792,7 +4792,7 @@ void sendTap(float x, float y, unsigned long now) {
   friendsLayout(UI_SEND);
   int hit = targetAt(x, y);
   if (hit == FR_BACK) { ui = UI_THREAD; return; }
-  if (hit < FR_KIND || hit >= FR_KIND + MK_COUNT) return;
+  if (hit < FR_KIND || hit >= FR_KIND + (int)MK_COUNT) return;
   int i = hit - FR_KIND;
   if (level < MSG_LEVEL[i]) { char t[32]; snprintf(t, sizeof(t), "Needs level %d", MSG_LEVEL[i]); friendNoteSet(t, 2500); return; }
   queueWave(i, now);

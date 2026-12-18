@@ -16,6 +16,10 @@ SKETCH=/path/to/other.ino ./run.sh        # test a different copy of the sketch
 
 Everything is built with the address and undefined-behavior checkers on, so bad memory use stops the run.
 
+It is built in the C++ dialect the board's compiler uses (`gnu++2b`), so what that compiler warns about by default shows up here as well. The GitHub build has to show no compiler warnings, so **a warning inside the sketch stops the run before any check** (the compiler's output is kept in `out/build.log`). Warnings in the checks themselves are shown and do not stop it.
+
+A full run can be split over two cores: `GROUP_MOD=2 GROUP_REM=0 ./out/tests` beside `GROUP_MOD=2 GROUP_REM=1 ./out/tests` (after one `./run.sh` has built it) runs every second group each; the two totals add up to the full run.
+
 ## What is here
 
 | File | What it is |
