@@ -1,8 +1,8 @@
 {
-  "version": "0.11.5",
-  "bin": "firmware-0.11.5.bin",
-  "size": 1666992,
-  "md5": "8491d19235b07c5b93de94595160178d",
+  "version": "0.11.6",
+  "bin": "firmware-0.11.6.bin",
+  "size": 1667264,
+  "md5": "6036f4c083d47a0a03156da4fa8ad2c3",
   "units": "774924,D0C258,7743A0,7743E0",
-  "notes": "PWR opens my menu. I do my own tricks!"
+  "notes": "After a week I stay who I am."
 }
