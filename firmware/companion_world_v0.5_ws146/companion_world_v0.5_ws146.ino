@@ -1,5 +1,8 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.9)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.10)
+// (v0.11.10: the Character screen shows what there is to choose instead of naming it: real color swatches, and
+//            a wardrobe of hats in which the ones not earned yet are greyed with the level that unlocks them.
+//            Two tabs (colors, hats) under a live preview; everything tapped is 44 pixels or more.)
 // (v0.11.9: the status card is a character profile on a round card: a portrait, its name and what it is like,
 //           its level with a bar to the next one, a bar for each need in its own color, and what the next level
 //           brings. Page 2 holds days together, battery, XP in numbers, version and unit ID. A tap turns to
@@ -194,7 +197,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.9"
+#define FW_VERSION      "0.11.10"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -3186,6 +3189,7 @@ void drawMenu() {
   }
 }
 
+void openLook(unsigned long now);              // defined further down, with the Character screen
 void menuTap(float x, float y, unsigned long now) {
   menuLayout();
   int hit = targetAt(x, y);
@@ -3201,7 +3205,7 @@ void menuTap(float x, float y, unsigned long now) {
       ui = UI_FRIENDS; uiUntil = now + 60000;
       if (friendsOn() && now - friendNextAt > 60000UL) { friendNextAt = now; friendAskAt = now ? now : 1; }   // fetch the latest roster
       break;
-    case MI_STYLE: ui = UI_LOOK; uiUntil = now + 60000; break;          // the Character screen
+    case MI_STYLE: openLook(now); break;                                // the Character screen
     case MI_COG: menuPage = 1; break;
     case MI_SOUND:
       soundOn = !soundOn;
@@ -3230,73 +3234,134 @@ bool kindLocked() {
   prefs.putBool("klock", true);
   return true;
 }
-// The rows of the Character screen: 0 the creature, 1 its colors, 2 its hat. While the creature can still be
-// changed there are three, 24 pixels tall. Once it is settled its row is gone (v0.11.7) and the other two share
-// the room, 34 pixels tall.
-int lookRowH() { return kindLocked() ? 34 : 24; }
-int lookRowY(int row) {
-  if (!kindLocked()) return 118 + row * 28;
-  return row == 0 ? -100 : (row == 1 ? 128 : 168);     // (no creature row: nowhere a finger can reach)
-}
 int hatsUnlocked() { return level < HAT_COUNT ? level : HAT_COUNT; }    // "Holidays" plus one hat a level from 2 to 5
 // The hat row, left to right: No hat, Holidays, then the hats unlocked so far
 int hatPos() { return noHat ? 0 : hatSel + 1; }
 int hatPosMax() { return hatsUnlocked(); }
 
+// The Character screen (v0.11.10), laid out by the round-screen rules: a live preview on top, a grid of up to
+// six cells in the middle, and two buttons under it. It has two tabs:
+//   colors: a swatch for each color combo (Sparkle greyed until level 8), and, for the first week only, a cell
+//           that turns it into the next kind of creature;
+//   hats:   No hat, Holidays (the hat of the day when there is one), and the four hats, each greyed with the
+//           level that unlocks it until that level is reached.
+// lookLayout() lists what can be tapped; drawLook() draws that list and lookTap() matches the finger against it.
+enum LookItem { LK_CELL = 1, LK_TAB = 7, LK_OK = 8 };   // cells are LK_CELL + 0..5
+#define LOOK_CELL   44
+#define LOOK_GAP     6
+#define LOOK_ROW1   74
+#define LOOK_ROW2  121
+int lookTab = 0;                              // 0 colors, 1 hats
+void openLook(unsigned long now) { ui = UI_LOOK; lookTab = 0; uiUntil = now + 60000; }
+int lookCells() { return lookTab == 1 ? 6 : (kindLocked() ? PAL_COUNT : PAL_COUNT + 1); }
+void lookLayout() {
+  targetsClear();
+  int n = lookCells();
+  for (int i = 0; i < n; i++) {
+    int inRow = i < 3 ? 3 : n - 3;                        // three on top; the rest centred under them
+    int col = i < 3 ? i : i - 3;
+    int x0 = 120 - (inRow * LOOK_CELL + (inRow - 1) * LOOK_GAP) / 2;
+    targetAdd(LK_CELL + i, x0 + col * (LOOK_CELL + LOOK_GAP), i < 3 ? LOOK_ROW1 : LOOK_ROW2, LOOK_CELL, LOOK_CELL);
+  }
+  targetAdd(LK_TAB, 66, 170, 44, 44);
+  targetAdd(LK_OK, 114, 170, 60, 44);
+}
+// What a cell holds, and whether it can be picked yet (0), or the level that unlocks it
+bool lookCellPicked(int i) {
+  if (lookTab == 0) return i < PAL_COUNT && petPal == i;
+  return hatPos() == i;
+}
+int lookCellLockLevel(int i) {
+  if (lookTab == 0) return (i >= PAL_FREE && i < PAL_COUNT && level < LV_SPARKLE) ? LV_SPARKLE : 0;
+  return i > hatPosMax() ? i : 0;                       // hats: position 2 (the flower) comes at level 2, and so on to 5
+}
+// A hat by itself, twice life size, for a wardrobe cell
+void drawHatAlone(float cx, float cy, int hat, float size) {
+  float keepDay = dayAmt; dayAmt = 1;
+  Anchor A = {}; A.hx = cx; A.top = cy;
+  scaleOn(cx, cy, size);
+  drawHat(A, 1, hat);
+  scaleOff();
+  dayAmt = keepDay;
+}
+void greyOut(int x, int y, int w, int h, int r) {      // what is not earned yet: washed out, still recognisable
+  for (int yy = 0; yy < h; yy++) for (int xx = 0; xx < w; xx++) {
+    int cx = xx < r ? r : (xx >= w - r ? w - 1 - r : xx), cy = yy < r ? r : (yy >= h - r ? h - 1 - r : yy);   // (keep to the rounded corners)
+    if ((xx - cx) * (xx - cx) + (yy - cy) * (yy - cy) > r * r) continue;
+    blendPx(x + xx, y + yy, 150, 152, 170, 185);
+  }
+}
+
 void drawLook() {
   canvas.fillScreen(c565({ 30, 34, 60 }));            // plain backdrop so the colors read true
-  fEll(120, 99, 48, 7, { 48, 54, 92 });               // a little stage
-  float keepDay = dayAmt; Weather keepWx = weather;   // show it in plain daylight whatever the weather
-  dayAmt = 1; weather = W_CLEAR;
-  Pose P;
-  P.cx = 120; P.gy = 98; P.d = 1; P.sy = 1; P.t = nowS; P.ph = nowS * 10; P.bob = sinf(nowS * 2) * 1.2f; P.f1 = 0; P.f2 = 0;
-  P.walking = false; P.sleep = false; P.dance = false; P.blink = millis() < blinkUntil;
-  scaleOn(120, 98, 1.7f);
-  Anchor A = drawCreature(P);
-  drawHat(A, 1, hatNow());
-  scaleOff();
-  dayAmt = keepDay; weather = keepWx;
-
-  int rowH = lookRowH();
-  for (int row = 0; row < 3; row++) {
-    if (row == 0 && kindLocked()) continue;            // settled: the Setup page is where its kind can still be changed
-    int y = lookRowY(row), arrow = rowH >= 30 ? 8 : 6;
-    const char* label = row == 0 ? PET_LABEL[petKind] : (row == 1 ? PALS[petKind][petPal].name : (noHat ? "No hat" : HAT_LABEL[hatSel]));
-    fRR(45, y - rowH / 2, 150, rowH, rowH >= 30 ? 12 : 9, { 250, 246, 236 });
-    Col grey = { 200, 198, 206 };                      // arrows; for hats they grey out at the first and the newest
-    bool leftEnd = row == 2 && hatPos() == 0, rightEnd = row == 2 && hatPos() >= hatPosMax();
-    fTri(53, y, 53 + arrow * 1.5f, y - arrow, 53 + arrow * 1.5f, y + arrow, leftEnd ? grey : C_INK);
-    fTri(187, y, 187 - arrow * 1.5f, y - arrow, 187 - arrow * 1.5f, y + arrow, rightEnd ? grey : C_INK);
-    canvas.setFont(rowH >= 30 ? &fonts::FreeSansBold12pt7b : &fonts::FreeSansBold9pt7b);   // a taller row takes the bigger letters,
-    if (canvas.textWidth(label) > 150 - 2 * (arrow * 1.5f + 11)) canvas.setFont(&fonts::FreeSansBold9pt7b);   // when the name fits between the arrows (every name does today)
-    textAt(label, 120, y, C_INK);
+  fEll(120, 67, 40, 6, C_STAGE);                      // a little stage, and itself on it as it will look
+  drawPortrait(120, 66, 1.15f);
+  lookLayout();
+  for (int k = 0; k < targetN; k++) {
+    const Target& t = targets[k];
+    float cx = t.x + t.w / 2.0f, cy = t.y + t.h / 2.0f;
+    if (t.id == LK_OK) {
+      fRR(t.x, t.y, t.w, t.h, 16, C_MINT);
+      canvas.setFont(&fonts::FreeSansBold12pt7b);
+      textAt("OK", ri(cx), ri(cy), C_INK);
+      continue;
+    }
+    if (t.id == LK_TAB) {                              // the way to the other tab, showing what is there
+      fRR(t.x, t.y, t.w, t.h, 16, C_SLATE);
+      if (lookTab == 0) drawHatAlone(cx, cy + 9, HAT_PARTY, 2.0f);
+      else { fCirc(cx - 4, cy - 2, 11, C_HONEY); fCirc(cx + 6, cy + 5, 8, C_BERRY); }
+      continue;
+    }
+    int i = t.id - LK_CELL, lock = lookCellLockLevel(i);
+    bool picked = lookCellPicked(i);
+    fRR(t.x, t.y, t.w, t.h, 11, picked ? C_HONEY : C_CREAM);       // the one in use has a honey rim
+    if (picked) fRR(t.x + 3, t.y + 3, t.w - 6, t.h - 6, 8, C_CREAM);
+    if (lookTab == 0 && i < PAL_COUNT) {                // a color combo: its two main colors
+      const Pal& p = PALS[petKind][i];
+      fCirc(cx - 2, cy - 2, 15, { 204, 196, 180 });      // (a soft edge, so a pale combo still shows on the cream)
+      fCirc(cx - 2, cy - 2, 14, p.a);
+      fCirc(cx + 8, cy + 8, 8, C_CREAM);
+      fCirc(cx + 8, cy + 8, 6, p.b);
+    } else if (lookTab == 0) {                         // first week only: the next kind of creature, to become it
+      int keepKind = petKind; uint8_t keepPal = petPal;
+      petKind = (petKind + 1) % PK_COUNT;
+      fEll(cx, cy + 15, 14, 3, { 226, 220, 206 });
+      drawPortrait(cx, cy + 15, 0.55f);
+      petKind = keepKind; petPal = keepPal;
+      fTri(t.x + t.w - 13, t.y + 6, t.x + t.w - 13, t.y + 16, t.x + t.w - 5, t.y + 11, C_INK);   // (an arrow: tap to change)
+    } else if (i == 0) {                               // no hat: a ring with a bar through it
+      fCirc(cx, cy, 13, C_SLATE); fCirc(cx, cy, 9, C_CREAM);
+      fTri(cx - 10, cy - 7, cx - 7, cy - 10, cx + 10, cy + 7, C_SLATE); fTri(cx - 10, cy - 7, cx + 10, cy + 7, cx + 7, cy + 10, C_SLATE);
+    } else if (i == 1) {                               // Holidays: the hat of the season, with a star for "whenever there is one"
+      drawHatAlone(cx + 3, cy + 11, HAT_SANTA, 1.6f);
+      drawStar(t.x + t.w - 9, t.y + 9, 4, C_HONEY);
+    } else drawHatAlone(cx, cy + (i == 2 ? 2 : 11), i - 1, 2.0f);   // a hat (the flower sits on the head, the others stand on it)
+    if (lock) {
+      greyOut(t.x, t.y, t.w, t.h, 10);
+      char lv[8]; snprintf(lv, sizeof(lv), "Lv %d", lock);
+      canvas.setFont(&fonts::FreeSansBold9pt7b);
+      textAt(lv, ri(cx), ri(cy), C_INK);
+    }
   }
-  fRR(84, 192, 72, 22, 9, { 96, 196, 120 });
-  canvas.setFont(&fonts::FreeSansBold9pt7b);
-  textAt("OK", 120, 203, C_INK);
 }
 
 void lookTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
-  if (y >= 188 && x >= 78 && x <= 162) { ui = UI_WORLD; return; }       // OK
-  if (x < 40 || x > 200) return;
-  int step = x < 120 ? -1 : 1;
-  for (int row = 0; row < 3; row++) {
-    if (row == 0 && kindLocked()) continue;                              // settled after the first week: no such row (the Setup page can change it)
-    if (fabsf(y - lookRowY(row)) > lookRowH() / 2 + 1) continue;
-    if (row == 0) { petKind = (petKind + step + PK_COUNT) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
-    else if (row == 1) {
-      int pals = level >= LV_SPARKLE ? PAL_COUNT : PAL_FREE;                // Sparkle at level 8
-      petPal = (uint8_t)((petPal % pals + step + pals) % pals); prefs.putUChar("pal", petPal);
-    }
-    else {
-      int next = hatPos() + step;                                        // stops at the ends (no wrapping round)
-      if (next < 0 || next > hatPosMax()) return;
-      noHat = next == 0;
-      if (!noHat) hatSel = (uint8_t)(next - 1);
-      prefs.putBool("nohat", noHat);
-      prefs.putUChar("hat", hatSel);
-    }
+  lookLayout();
+  int hit = targetAt(x, y);
+  if (hit == LK_OK) { ui = UI_WORLD; return; }
+  if (hit == LK_TAB) { lookTab = 1 - lookTab; return; }
+  if (hit < LK_CELL || hit >= LK_CELL + lookCells()) return;            // beside everything: nothing
+  int i = hit - LK_CELL;
+  if (lookCellLockLevel(i)) return;                                     // not earned yet
+  if (lookTab == 0) {
+    if (i < PAL_COUNT) { petPal = (uint8_t)i; prefs.putUChar("pal", petPal); }
+    else if (!kindLocked()) { petKind = (petKind + 1) % PK_COUNT; prefs.putUChar("pet", (uint8_t)petKind); }
+  } else {
+    noHat = i == 0;
+    if (!noHat) hatSel = (uint8_t)(i - 1);
+    prefs.putBool("nohat", noHat);
+    prefs.putUChar("hat", hatSel);
   }
 }
 

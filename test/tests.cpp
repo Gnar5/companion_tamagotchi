@@ -60,6 +60,11 @@ static void lift() { sim::tDown = false; sim::tLift = true; }
 static void tap(float wx, float wy) { touchAt(wx, wy); run(70); lift(); run(130); }
 // Taps the middle of something on the menu (a tile, the cog, a settings row), found in the list the menu itself
 // keeps of what can be tapped. False when the menu has no such thing on the page that is showing.
+static bool lookPick(int id) {                          // the same for the Character screen: a cell, the tab button, OK
+  lookLayout();
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
 static bool menuPick(int id) {
   menuLayout();
   for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
@@ -881,10 +886,10 @@ static void t_regress_touch() {
   // Character screen
   holdAt(120, 60, 1100); menuPick(MI_STYLE); run(200);
   CHECK(ui == UI_LOOK, "Character screen opens");
-  int pk = petKind; tap(185, lookRowY(0)); run(100);
-  CHECK(petKind == (pk + 1) % PK_COUNT, "arrows change the creature");
+  int pk = petKind; lookPick(LK_CELL + PAL_COUNT); run(100);
+  CHECK(petKind == (pk + 1) % PK_COUNT, "the creature cell changes the creature (it is the first week)");
   dumpFrame("character_screen");
-  tap(120, 203); run(100);
+  lookPick(LK_OK); run(100);
   CHECK(ui == UI_WORLD, "OK closes it");
   // shake
   sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200);
@@ -1116,14 +1121,15 @@ static void t_levels_rewards() {
   for (int i = 0; i < 40 && !flipped; i++) { trickBusyUntil = 0; grumpyUntil = 0; hopT = -1; doTrick(millis()); if (hopHeight == 24) flipped = true; run(1700); }
   CHECK(flipped, "level 6: the flip joins the tricks");
   // Sparkle colors only at level 8
-  ui = UI_LOOK; uiUntil = millis() + 60000; petPal = 0;
-  for (int i = 0; i < 6; i++) lookTap(190, lookRowY(1), millis());
-  CHECK(petPal == 2, "below level 8: four color combos (six steps from Classic lands on the third)");
+  openLook(millis()); petPal = 0;
+  lookPick(LK_CELL + 2);
+  CHECK(petPal == 2, "a tap on a swatch picks that color combo");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 2 && lookCellLockLevel(4) == 8, "below level 8 the fifth, Sparkle, cannot be picked: it waits for level 8");
   addXp(560 - xpF);
   CHECK(level == 8, "level 8");
-  petPal = 0;
-  for (int i = 0; i < 4; i++) lookTap(190, lookRowY(1), millis());
-  CHECK(petPal == 4 && strcmp(PALS[petKind][petPal].name, "Sparkle") == 0, "level 8: Sparkle is the fifth");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 4 && strcmp(PALS[petKind][petPal].name, "Sparkle") == 0 && lookCellLockLevel(4) == 0, "level 8: Sparkle can be picked");
   ui = UI_WORLD;
 }
 static void t_house_day() {
@@ -1701,17 +1707,15 @@ static void t_v071() {
   bootLive(12); run(2000);
   // hats stop at the ends
   addXp(95 - xpF); CHECK(level == 4, "level 4");
-  ui = UI_LOOK; uiUntil = millis() + 60000; hatSel = HAT_CROWN;
-  lookTap(183, lookRowY(2), millis());
-  CHECK(hatSel == HAT_CROWN, "on the newest hat the right arrow does nothing");
-  lookTap(57, lookRowY(2), millis()); CHECK(hatSel == HAT_PARTY, "left goes back");
-  hatSel = HAT_NONE; lookTap(57, lookRowY(2), millis());
-  CHECK(noHat && hatNow() == HAT_NONE, "left of Holidays is No hat");
-  lookTap(57, lookRowY(2), millis());
-  CHECK(noHat, "on No hat the left arrow does nothing");
+  openLook(millis()); lookTab = 1; hatSel = HAT_CROWN; noHat = false;     // the wardrobe: No hat, Holidays, Flower, Party, Crown, Spinner
+  lookPick(LK_CELL + 5);
+  CHECK(hatSel == HAT_CROWN && lookCellLockLevel(5) == 5, "at level 4 the spinner cannot be picked yet: it waits for level 5");
+  lookPick(LK_CELL + 3); CHECK(hatSel == HAT_PARTY && !noHat, "a tap on the party hat puts it on");
+  lookPick(LK_CELL + 0);
+  CHECK(noHat && hatNow() == HAT_NONE, "the first cell is No hat");
   CHECK(hatNow() == HAT_NONE, "No hat: no Santa hat in December either");
-  lookTap(183, lookRowY(2), millis());
-  CHECK(!noHat && hatSel == HAT_NONE && hatNow() == HAT_SANTA, "right goes back to Holidays");
+  lookPick(LK_CELL + 1);
+  CHECK(!noHat && hatSel == HAT_NONE && hatNow() == HAT_SANTA, "the second is Holidays: in December, the Santa hat");
   noHat = true; prefs.putBool("nohat", true);
   CHECK(prefs.getBool("nohat", false), "No hat is saved");
   noHat = false;
@@ -4121,67 +4125,42 @@ static void t_v115_own_tricks_demo() {
 }
 
 // ---------- v0.11.6: which creature it is settles after the first week ----------
-static void lookOpen() { ui = UI_LOOK; uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
+static void lookOpen() { openLook(millis()); uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
 static void t_v116_kind_week() {
   bootLive(12); run(4000);                                    // set up, on WiFi, the clock known: day 1
   setPet(3);
   CHECK(timeOK && bornEpoch && daysTogether() == 1 && !kindLocked(), "day 1: which creature it is can still be changed");
   lookOpen();
-  CHECK(drew("Kitten") && !drew("Change it in Setup"), "the Character screen offers it, with no note");
-  lookTap(190, lookRowY(0), millis());
-  CHECK(petKind != 3, "the arrow changes the creature");
+  CHECK(lookCells() == PAL_COUNT + 1, "the Character screen has a sixth cell on its colors tab: the next kind of creature");
+  CHECK(lookPick(LK_CELL + PAL_COUNT) && petKind != 3, "a tap on it changes the creature");
   setPet(3);
   sim::epochAtBoot += 6 * 86400LL + 23 * 3600LL;             // six days and 23 hours on
   run(1000); lookOpen();
   CHECK(!kindLocked() && !sim::nvs.count("klock"), "a week less an hour: still open");
-  lookTap(40 + 10, lookRowY(0), millis());
-  CHECK(petKind != 3, "and the arrow still works");
+  CHECK(lookPick(LK_CELL + PAL_COUNT) && petKind != 3, "and the cell still works");
   setPet(3);
   sim::epochAtBoot += 2 * 3600LL;                             // past the week
   run(1000); lookOpen();
   CHECK(kindLocked() && sim::nvs.count("klock"), "after seven days it is settled, and that is written down");
-  CHECK(!drew("Kitten") && !drew("Change it in Setup"), "the Character screen no longer shows its kind at all (v0.11.7; v0.11.6 showed it greyed with a note)");
-  CHECK(roundFaults(true).textOut == 0, "all of the screen's text is inside 83% of the radius");
-  { int h = lookRowH(), y1 = lookRowY(1), y2 = lookRowY(2);
-    CHECK(h == 34 && y1 - h / 2 > 106 && y1 + h / 2 < y2 - h / 2 && y2 + h / 2 < 192, "the colors row and the hat row share the room: 34 pixels tall each (they were 24), clear of the stage, of each other and of OK"); }
-  { int tight = 0, seen = 0;                                  // every colors name and every hat name, for every creature, sits between the arrows of its row
-    auto fits = [&](const char* label, int row) {
-      drawNow();
-      for (auto& d : sim::texts) if (d.t == label) {
-        seen++;
-        if (d.ix0 < 68 || d.ix1 > 172 || d.iy0 < lookRowY(row) - lookRowH() / 2 + 2 || d.iy1 > lookRowY(row) + lookRowH() / 2 - 2) { tight++; printf("      \"%s\" (%s) lights %d..%d across, %d..%d down\n", label, d.font, d.ix0, d.ix1, d.iy0, d.iy1); }
-        return;
-      }
-      tight++; printf("      \"%s\" was not drawn\n", label);
-    };
-    level = 20;
-    for (int k = 0; k < PK_COUNT; k++) for (int p = 0; p < PAL_COUNT; p++) { setPet(k); petPal = (uint8_t)p; noHat = true; fits(PALS[k][p].name, 1); }
-    fits("No hat", 2);
-    for (int h = 0; h < HAT_COUNT; h++) { noHat = false; hatSel = (uint8_t)h; fits(HAT_LABEL[h], 2); }
-    CHECK(tight == 0 && seen > 20, "every color name and hat name fits its row, between the arrows");
-    int small = 0;
-    for (int k = 0; k < PK_COUNT; k++) for (int p = 0; p < PAL_COUNT; p++) { setPet(k); petPal = (uint8_t)p; drawNow(); for (auto& d : sim::texts) if (d.t == PALS[k][p].name && std::string(d.font) != "FreeSansBold12pt7b") small++; }
-    for (int h = 0; h < HAT_COUNT; h++) { noHat = false; hatSel = (uint8_t)h; drawNow(); for (auto& d : sim::texts) if (d.t == HAT_LABEL[h] && std::string(d.font) != "FreeSansBold12pt7b") small++; }
-    CHECK(small == 0, "and all of them are in the same, bigger letters (no row drops to the small font beside the other)"); }
-  setPet(3); petPal = 0; noHat = false; hatSel = 0; level = 1; drawNow();
-  dumpFrame("v117_kind_settled");
+  CHECK(lookCells() == PAL_COUNT && !lookPick(LK_CELL + PAL_COUNT), "the creature cell is gone (v0.11.7: nothing about its kind is shown): five swatches");
+  CHECK(sim::texts.empty() || !drew("Kitten"), "and its kind is not named");
+  CHECK(roundFaults(true).total() == 0, "the screen keeps to the round-screen rules");
+  dumpFrame("v116_kind_settled");
   int k0 = petKind;
-  for (float x : { 50.0f, 190.0f, 120.0f }) { lookTap(x, 118, millis()); lookTap(x, lookRowY(0), millis()); }
-  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "a tap where the creature row used to be cannot change the creature");
-  CHECK(lookRowY(0) < 0, "(there is no creature row to tap)");
-  petPal = 0; prefs.putUChar("pal", 0);
-  uint8_t pal0 = petPal; lookTap(190, lookRowY(1), millis());
-  CHECK(petPal != pal0, "colors are still free");
-  level = 5; noHat = true; lookTap(190, lookRowY(2), millis());
-  CHECK(!noHat, "and so are hats");
-  lookTap(120, 200, millis());
+  for (int i = 0; i < 6; i++) { lookTab = 0; lookTap(170, 143, millis()); }   // where the creature cell was
+  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "a tap where the creature cell was cannot change the creature");
+  petPal = 0; lookTab = 0; lookPick(LK_CELL + 1);
+  CHECK(petPal == 1, "colors are still free");
+  level = 5; noHat = true; lookTab = 1; lookPick(LK_CELL + 4);
+  CHECK(!noHat && hatSel == HAT_CROWN, "and so are hats");
+  lookPick(LK_OK);
   CHECK(ui == UI_WORLD, "OK still closes the screen");
   // Settled stays settled with no clock: switched on away from WiFi
   sim::wifiInRange = false;
   boot(); run(3000);
   CHECK(demoMode && kindLocked(), "started up away from its WiFi: still settled");
   lookOpen();
-  CHECK(lookRowH() == 34 && !drew(PET_LABEL[petKind]), "and the screen has its two rows");
+  CHECK(lookCells() == PAL_COUNT, "and the screen has no creature cell");
   ui = UI_WORLD;
 }
 // The Setup page can still change it, and the gift-wrap reset gives the new owner a week of their own
@@ -4192,8 +4171,8 @@ static void t_v116_kind_setup() {
   CHECK(everSetUp && petKind == 3 && kindLocked(), "nine days after setup: a settled kitten");
   ui = UI_WORLD; sim::portalPet = 1; bootPress(6200); run(4000);
   CHECK(petKind == 1 && kindLocked(), "the Setup page changes the creature, and it stays settled");
-  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
-  CHECK(petKind == k0, "the Character screen still cannot");
+  lookOpen(); int k0 = petKind;
+  CHECK(!lookPick(LK_CELL + PAL_COUNT) && petKind == k0, "the Character screen still cannot");
   ui = UI_WORLD; netJob = 0; run(9000);
   key('G'); run(1000); key('G');
   CHECK(halted && !sim::nvs.count("klock"), "the gift-wrap reset forgets that it was settled");
@@ -4204,8 +4183,8 @@ static void t_v116_kind_setup_b() {
   sim::portalUser = true; sim::portalOwner = "Robin"; sim::portalPet = 1;
   boot(); run(4000);
   CHECK(everSetUp && !kindLocked() && daysTogether() == 1, "the new owner sets it up: day 1, and the creature is open again");
-  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
-  CHECK(petKind != k0, "for them the arrow works");
+  lookOpen(); int k0 = petKind; lookPick(LK_CELL + PAL_COUNT);
+  CHECK(petKind != k0, "for them the creature cell works");
   sim::epochAtBoot += 8 * 86400LL; run(1000);
   CHECK(kindLocked(), "and their week ends in its turn");
   ui = UI_WORLD;
@@ -4229,8 +4208,8 @@ static void t_v116_kind_demo() {
   boot(); run(3000);
   CHECK(!everSetUp && !kindLocked(), "before setup it is open");
   sim::epochAtBoot += 20 * 86400LL; run(1000);
-  lookOpen(); int k0 = petKind; lookTap(190, lookRowY(0), millis());
-  CHECK(!kindLocked() && petKind != k0 && !drew("Change it in Setup"), "and stays open however long it sits in the demo");
+  lookOpen(); int k0 = petKind; lookPick(LK_CELL + PAL_COUNT);
+  CHECK(!kindLocked() && petKind != k0, "and stays open however long it sits in the demo");
   ui = UI_WORLD;
   timeOK = true;                                              // (even if it somehow knew the time: there is no first day to count from)
   CHECK(!kindLocked() && !sim::nvs.count("klock"), "with no setup and no first day, knowing the time settles nothing");
@@ -4443,6 +4422,92 @@ static void t_v119_taps() {
   ui = UI_WORLD;
 }
 
+// ---------- v0.11.10: the Character screen: swatches and a wardrobe ----------
+static const Target* lookTarget(int id) { lookLayout(); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void t_v1110_look() {
+  bootLive(12); run(4000);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = 3; petPal = 0; noHat = false; hatSel = HAT_NONE;
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); run(200); uiUntil = millis() + 600000UL; drawNow();
+  CHECK(ui == UI_LOOK && lookTab == 0, "Style on the menu opens the Character screen, on its colors");
+  CHECK(targetN == 8 && lookCells() == 6, "first week: five swatches, the creature cell, the tab button and OK");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: everything tapped is 44 pixels or more and inside 90%, all text inside 83%, nothing overlaps");
+  // real swatches: each cell shows that combo's own colors, and the one in use has the honey rim
+  { int right = 0, rims = 0;
+    for (int i = 0; i < PAL_COUNT; i++) { const Target* t = lookTarget(LK_CELL + i); int cx = t->x + 20, cy = t->y + 20;   // (20, 20: inside the big dot)
+      if (lookCellLockLevel(i) == 0 && pxAt(cx, cy) == px565(PALS[petKind][i].a) && pxAt(t->x + 30, t->y + 30) == px565(PALS[petKind][i].b)) right++;
+      if (pxAt(t->x + 22, t->y + 1) == px565(C_HONEY)) rims++; }
+    CHECK(right == PAL_FREE, "the four free combos are swatches in their own two colors");
+    CHECK(rims == 1 && pxAt(lookTarget(LK_CELL + petPal)->x + 22, lookTarget(LK_CELL + petPal)->y + 1) == px565(C_HONEY), "the one it wears has the honey rim, and only that one"); }
+  CHECK(drew("Lv 8") && lookCellLockLevel(4) == LV_SPARKLE, "Sparkle is greyed, with the level that unlocks it");
+  { const Target* t = lookTarget(LK_CELL + 4); bool grey = pxAt(t->x + 4, t->y + 22) != px565(C_CREAM) && pxAt(t->x + 4, t->y + 22) != px565(C_HONEY);
+    CHECK(grey, "(greyed: its cell is not cream)"); }
+  dumpFrame("v1110_colors_week1");
+  lookPick(LK_CELL + 2); drawNow();
+  CHECK(petPal == 2 && sim::nvs["pal"] == "2", "a tap on a swatch: that combo, saved");
+  CHECK(pxAt(lookTarget(LK_CELL + 2)->x + 22, lookTarget(LK_CELL + 2)->y + 1) == px565(C_HONEY) && pxAt(lookTarget(LK_CELL + 0)->x + 22, lookTarget(LK_CELL + 0)->y + 1) != px565(C_HONEY), "and the rim moves to it");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 2, "a tap on greyed Sparkle does nothing");
+  { int k0 = petKind; lookPick(LK_CELL + 5);
+    CHECK(petKind == (k0 + 1) % PK_COUNT && sim::nvs["pet"] == std::to_string(petKind), "the sixth cell turns it into the next creature, saved");
+    drawNow(); CHECK(roundFaults(true).total() == 0, "(and the screen still keeps to the rules)"); setPet(3); }
+  // the wardrobe
+  lookPick(LK_TAB); drawNow();
+  CHECK(lookTab == 1 && ui == UI_LOOK && lookCells() == 6, "the tab button: the wardrobe, six cells");
+  CHECK(roundFaults(true).total() == 0, "the wardrobe keeps to the rules");
+  CHECK(lookCellLockLevel(0) == 0 && lookCellLockLevel(1) == 0 && lookCellLockLevel(2) == 0 && lookCellLockLevel(3) == 0 && lookCellLockLevel(4) == 4 && lookCellLockLevel(5) == 5, "at level 3: No hat, Holidays, the flower and the party hat are open; the crown waits for level 4, the spinner for 5");
+  CHECK(drew("Lv 4") && drew("Lv 5") && !drew("Lv 2") && !drew("Lv 3"), "the two not earned yet say so, greyed");
+  dumpFrame("v1110_hats_lv3");
+  lookPick(LK_CELL + 3);
+  CHECK(hatSel == HAT_PARTY && !noHat && sim::nvs["hat"] == std::to_string(HAT_PARTY) && hatNow() == HAT_PARTY, "a tap on the party hat: it wears it, saved");
+  lookPick(LK_CELL + 4);
+  CHECK(hatSel == HAT_PARTY, "a tap on the greyed crown does nothing");
+  lookPick(LK_CELL + 0);
+  CHECK(noHat && sim::nvs["nohat"] == "1" && hatNow() == HAT_NONE, "No hat: none, saved");
+  lookPick(LK_CELL + 1);
+  CHECK(!noHat && hatSel == HAT_NONE, "Holidays: the hat of the day, when there is one");
+  level = 5; drawNow();
+  CHECK(!drew("Lv 4") && !drew("Lv 5") && lookCellLockLevel(5) == 0, "at level 5 nothing in the wardrobe is greyed");
+  lookPick(LK_CELL + 5);
+  CHECK(hatSel == HAT_SPINNER, "and the spinner can be worn");
+  dumpFrame("v1110_hats_lv5");
+  lookPick(LK_TAB);
+  CHECK(lookTab == 0, "the tab button again: back to the colors");
+  // every creature, every combo, every hat, both tabs: inside the rules
+  { int bad = 0;
+    for (int k = 0; k < PK_COUNT; k++) for (int tab = 0; tab < 2; tab++) for (int lv : { 1, 4, 8 }) for (int pick = 0; pick < 5; pick++) {
+      setPet(k); lookTab = tab; level = lv; petPal = (uint8_t)pick; noHat = pick == 0; hatSel = (uint8_t)(pick % HAT_COUNT); uiUntil = millis() + 600000UL; drawNow();
+      if (roundFaults(true).total()) bad++;
+    }
+    CHECK(bad == 0 && ui == UI_LOOK, "every creature, level and choice on both tabs"); }
+  setPet(3); level = 3; lookTab = 0;
+  // taps beside everything do nothing; OK, PWR and a swipe down leave
+  { uint8_t p0 = petPal; int k0 = petKind; lookTap(120, 40, millis()); lookTap(20, 120, millis()); lookTap(120, 230, millis());
+    CHECK(ui == UI_LOOK && petPal == p0 && petKind == k0, "a tap on the preview or beside the cells changes nothing"); }
+  lookPick(LK_OK);
+  CHECK(ui == UI_WORLD, "OK closes it");
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); lookPick(LK_TAB); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR goes home");
+  holdAt(120, 60, 1100); menuPick(MI_STYLE);
+  CHECK(ui == UI_LOOK && lookTab == 0, "opened again, it starts at the colors");
+  ui = UI_WORLD;
+}
+// After the first week the colors tab has no creature cell: five swatches, two of them centred under three
+static void t_v1110_look_settled() {
+  bootLive(12); run(4000);
+  setPet(3); sim::epochAtBoot += 9 * 86400LL; run(1000);
+  level = 8; lookOpen();
+  CHECK(kindLocked() && lookCells() == PAL_COUNT && targetN == PAL_COUNT + 2, "settled: five swatches, the tab button and OK");
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  { const Target* a = lookTarget(LK_CELL + 3); const Target* b = lookTarget(LK_CELL + 4);
+    CHECK(a && b && a->y == b->y && (a->x + b->x + b->w) == 240 - 1 + 1, "the two in the second row sit in the middle"); }
+  CHECK(!drew("Lv 8") && lookCellLockLevel(4) == 0, "at level 8 Sparkle is a swatch like the rest");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 4, "and can be picked");
+  dumpFrame("v1110_colors_settled");
+  ui = UI_WORLD;
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -4568,7 +4633,7 @@ static std::vector<Test> tests = {
   { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
   { "v0.11.5: tricks of its own", { t_v115_own_tricks } },
   { "v0.11.5: no tricks of its own before setup", { t_v115_own_tricks_demo } },
-  { "v0.11.6: its kind settles after a week (v0.11.7: and its row goes)", { t_v116_kind_week } },
+  { "v0.11.6: its kind settles after a week (and then is not shown)", { t_v116_kind_week } },
   { "v0.11.6: Setup can still change its kind; a new owner gets a week", { t_v116_kind_setup, t_v116_kind_setup_b } },
   { "v0.11.6: its kind, on a unit updated from v0.11.4", { t_v116_kind_update } },
   { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
@@ -4576,6 +4641,8 @@ static std::vector<Test> tests = {
   { "v0.11.8: the menu, what each thing does", { t_v118_menu_does } },
   { "v0.11.9: the status card, a profile", { t_v119_profile } },
   { "v0.11.9: the status card, taps", { t_v119_taps } },
+  { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
+  { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
 };
 
 int main(int argc, char** argv) {
