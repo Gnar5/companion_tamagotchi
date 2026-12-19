@@ -13,7 +13,7 @@ extern "C" {                                        // the certificate bundle th
 #include SKETCH
 // What the sketch itself starts with, read before any boot() changes them for the checks
 static const bool slideOnAsShipped = slideOn, stripsOnAsShipped = stripsOn, rowsOnAsShipped = rowsOn;
-static const int polishAsShipped = polish;
+static const int polishAsShipped = polish, rollRowsAsShipped = rollRows;
 
 static int g_checks = 0, g_fails = 0;
 static bool halted = false;
@@ -43,6 +43,12 @@ static long watchLooked = 0, watchBadLoops = 0, watchBadDots = 0;
 static std::string watchFirst;
 
 // ---------- driving the fake board ----------
+// How many times something has gone to the screen: whole pictures and part pictures (since v0.11.17 a picture is as a
+// rule only the rows that changed, so "is it drawing?" is asked of both)
+static long sentAll() { return sim::frames + sim::bands; }
+// For the checks that are about whole pictures (how a picture is cut into strips, what a whole one costs): every
+// picture whole, as serial key 2 has it
+static void wholePictures() { rowsOn = false; rowsKnown = false; }
 static void netMirror() { if (netJob == 1) { bool ok = refreshFromInternet(); netJob = ok ? 2 : 3; } }   // what netTask does
 static bool run(unsigned long ms) {
   if (halted) return false;
@@ -155,8 +161,8 @@ static void t_boot_fresh() {
   CHECK(said("Companion world v" FW_VERSION " ready"), "ready line carries the version");
   CHECK(said("Unit ID C3B2A1"), "unit ID is the last three bytes of the chip address");
   CHECK(!everSetUp, "knows it has never been set up");
-  long f0 = sim::frames; run(2000);
-  CHECK(sim::frames - f0 > 40, "draws about 30 pictures a second");
+  long f0 = sentAll(); run(2000);
+  CHECK(sentAll() - f0 > 40, "draws about 30 pictures a second");
   CHECK(logText().find("v" FW_VERSION "; power on") != std::string::npos, "battery log start-up line carries the version");
 }
 static void t_boot_setup() {
@@ -659,8 +665,8 @@ static void t_https_fail() {
   CHECK(said("SECURE TEST 1 (weather service): FAIL") && said("SECURE TEST 2 (GitHub): FAIL"), "reports FAIL when secure connections do not work");
   CHECK(said("secure connection error"), "with the reason");
   CHECK(!halted && netFails == 0, "plain weather still works, nothing breaks");
-  long f0 = sim::frames; run(1000);
-  CHECK(sim::frames > f0, "picture keeps moving");
+  long f0 = sentAll(); run(1000);
+  CHECK(sentAll() > f0, "picture keeps moving");
 }
 static void t_https_nowifi() {
   boot(); key('T');
@@ -759,7 +765,7 @@ static void t_ota_bad_download() {
   CHECK(!halted && sim::otaInstalled == 0 && said("MD5 Check Failed"), "wrong checksum: the old version stays");
   CHECK(!sim::nvs.count("otaTry") && otaState == 1 && otaFails == 1, "nothing is switched, and it will try again later");
   CHECK(logText().find("update failed") != std::string::npos, "battery log notes the failure");
-  long f0 = sim::frames; run(2000); CHECK(sim::frames > f0 && !demoMode, "the world carries on afterwards");
+  long f0 = sentAll(); run(2000); CHECK(sentAll() > f0 && !demoMode, "the world carries on afterwards");
   lastTouchAt = millis() - 400000; run(30UL * 60000UL);
   CHECK(otaFails == 1, "no second try inside the hour");
   sim::otaMd5 = "0123456789abcdef0123456789abcdef"; sim::otaDeliver = 700000;
@@ -978,7 +984,7 @@ static void t_regress_misc() {
   dumpFrame("rain_umbrella");
   sim::plainWorks = false; sim::httpsWorks = false; key('r'); run(30000);
   CHECK(netFails >= 1 && !halted, "internet down: backs off, keeps running");
-  long f0 = sim::frames; run(1000); CHECK(sim::frames - f0 > 20, "picture never freezes");
+  long f0 = sentAll(); run(1000); CHECK(sentAll() - f0 > 20, "picture never freezes");
   key('z'); CHECK(viewZoom, "picture style swaps"); run(200); key('z');
 }
 
@@ -1000,9 +1006,9 @@ static void t_nap_day() {
   CHECK(sim::timerWakeUs == NAP_POLL_MS * 1000UL && sim::gpioWake && sim::wakePwr, "wakes on a timer and the PWR button");
   CHECK(sim::wakeTouch, "and the touch pin, which was quiet");
   CHECK(logHas(",nap,"), "battery log notes the nap");
-  long f0 = sim::frames; float food0 = needFood; float x0 = pet.x;
+  long f0 = sentAll(); float food0 = needFood; float x0 = pet.x;
   run(60UL * 60000UL);
-  CHECK(napping && sim::frames == f0, "an hour later: still napping, no pictures drawn");
+  CHECK(napping && sentAll() == f0, "an hour later: still napping, no pictures drawn");
   CHECK(sim::sleptMs > 59UL * 60000UL, "the processor slept nearly all of it");
   printf("    (food drained %.3f in the hour)\n", food0 - needFood);
   CHECK(fabsf((food0 - needFood) - FOOD_PER_DAY / 24.0f) < 0.05f, "needs drained for the hour napped");
@@ -1020,7 +1026,7 @@ static void t_nap_day() {
   CHECK(hopT >= 0 || petLift > 0, "wakes with a stretch");
   run(2500);
   CHECK(sim::backlight > 600, "screen fades back up");
-  CHECK(sim::frames > f0 + 50, "drawing again");
+  CHECK(sentAll() > f0 + 50, "drawing again");
   run(9UL * 60000UL);
   CHECK(!napping, "not straight back to sleep: 10 more minutes first");
   run(2UL * 60000UL);
@@ -1819,7 +1825,7 @@ static void t_soak() {
   slideOn = getenv("SOAK_SLIDES") ? true : slideOnAsShipped;   // cards as on a unit (at once, since v0.11.13); SOAK_SLIDES=1: rising and leaving
   sim::glassFaults = 0; sim::glassWhy.clear();
   sim::glassOn = true; sim::glass.assign(412 * 412, 0); watchGlass = true; watchLooked = watchBadLoops = watchBadDots = 0; watchFirst.clear();   // (v0.11.15) and the glass is watched
-  if (getenv("SOAK_ROWS")) { stripsOn = true; rowsOn = true; rowsKnown = false; }   // SOAK_ROWS=1: the rows trial on from the start (key 5 switches it on in any soak)
+  if (getenv("SOAK_WHOLE")) wholePictures();          // SOAK_WHOLE=1: every picture whole from the start, as before v0.11.17 (keys 1, 2 and 5 switch between the ways in any soak)
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -1876,7 +1882,7 @@ static void t_soak() {
   long napsAll = 0; for (size_t p = 0; (p = sim::serialOut.find("Napping (", p)) != std::string::npos; p++) napsAll++;
   (void)naps0;
   printf("    went indoors %ld times, napped %ld times, %lu simulated minutes asleep in naps\n", wentIn, napsAll, sim::sleptMs / 60000UL);
-  printf("    soak: %d simulated minutes, %ld pokes, %ld pictures drawn, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, level, xpF);
+  printf("    soak: %d simulated minutes, %ld pokes, %ld whole pictures and %ld part pictures sent, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, sim::bands, level, xpF);
   // One switch-off is right: a unit that has never been set up, on its battery, untouched for ten minutes, is taken
   // to have been switched on by accident in its gift box (see "never set up and left alone"). A soak in demo mode
   // that leaves it alone for long stretches can end that way.
@@ -5277,6 +5283,7 @@ static void t_v1113_dim() {
 
 static void t_v1113_stopwatch() {
   slideBoot(3); slideOn = false;
+  wholePictures();                                       // (where a whole picture's time goes; a part picture's is checked with v0.11.17's)
   msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000);
   run(100);
   const int MARKED[] = { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_STRETCH, PP_SEND, PP_AFTER };
@@ -5332,7 +5339,7 @@ static void t_v1113_stopwatch() {
   // serial key P: the figures, the pieces, and a fresh start
   goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10); sim::serialOut.clear();
   key('P');
-  CHECK(said("The picture is sent in strips.") && said("the world: 7 ms on average, 7 at most, over 10 pictures"), "serial key P: how the picture is sent, and each screen's pictures as before");
+  CHECK(said("The picture is sent in strips, the whole picture every time (key 2).") && said("the world: 7 ms on average, 7 at most, over 10 pictures"), "serial key P: how the picture is sent, and each screen's pictures as before");
   CHECK(said("of that: keys and network 0.1, microphone 7.1, touch 0.1, other sensors 0.1, the world's rules 0.1, scenery 0.1, creature and things 0.1, foreground 0.1, cards 0.1, dimming 0.0, comparing 0.0, stretching 10.3, sending 10.3, the rest 0.1"),
         "and under it where the time went, piece by piece, in milliseconds and tenths");
   CHECK(said("Counting starts over now.") && pace[UI_WORLD].n == 1, "counting starts over, and the picture in which it was printed is left out (two loops since: one counted)");
@@ -5343,19 +5350,19 @@ static void t_v1113_stopwatch() {
   goTo(UI_WORLD); run(100); paceClear(); pictures(10);
   CHECK(stripsOn && pace[UI_WORLD].part[PP_STRETCH] == 10 * 103 * 100 && pace[UI_WORLD].part[PP_SEND] == 10 * 103 * 100 && sim::gwCalls == 103, "in strips: 103 strips a picture, each built and then sent, each timed");
   sim::serialOut.clear(); key('1');
-  CHECK(!stripsOn && !rowsOn && said("The picture is now sent the old way, all at once (key 2 or a restart goes back). Counting starts over now.") && pace[UI_WORLD].n == 1,
+  CHECK(!stripsOn && !rowsOn && said("The picture is now sent the old way, all at once (key 5 or a restart goes back). Counting starts over now.") && pace[UI_WORLD].n == 1,
         "serial key 1: the picture goes the old way, all at once, and counting starts over");
   paceClear(); pictures(10);
   CHECK(pace[UI_WORLD].part[PP_STRETCH] == 10 * 100 && pace[UI_WORLD].part[PP_SEND] == 10 * 100 && sim::gwCalls == 1, "the old way: one stretch and one send a picture");
   sim::serialOut.clear(); key('P');
-  CHECK(said("The picture is sent the old way, all at once.") && said("stretching 0.1, sending 0.1,"), "and P says which way the figures were taken");
+  CHECK(said("The picture is sent the old way, all at once (key 1).") && said("stretching 0.1, sending 0.1,"), "and P says which way the figures were taken");
   sim::serialOut.clear(); key('2');
-  CHECK(stripsOn && !rowsOn && said("The picture is now sent in strips (the usual way). Counting starts over now.") && pace[UI_WORLD].n == 1, "serial key 2: strips again, counting from zero");
+  CHECK(stripsOn && !rowsOn && said("The picture is now sent in strips, the whole picture every time (key 5 or a restart goes back). Counting starts over now.") && pace[UI_WORLD].n == 1, "serial key 2: strips again, counting from zero");
   pictures(3); CHECK(sim::gwCalls == 103, "(103 sends a picture)");
   key('1'); CHECK(!stripsOn, "(the old way on)");
   sim::usPerCall = 0;
   boot(); run(300);
-  CHECK(stripsOn && stripsOnAsShipped && !rowsOn, "a restart always begins in strips: what the bench keys switched never outlasts one");
+  CHECK(stripsOn && stripsOnAsShipped && rowsOn == rowsOnAsShipped, "a restart always begins as built, in strips: what the bench keys switched never outlasts one");
 }
 
 static void t_v1113_touchlog() {
@@ -5414,6 +5421,7 @@ static void t_v1113_touchlog() {
 static void t_v1113_strips() {
   CHECK(stripsOnAsShipped, "as the sketch is built the picture is sent in strips (a trial in v0.11.13 and 14, the usual way since v0.11.15)");
   slideBoot(3); slideOn = false;
+  wholePictures();                                       // (how a whole picture is cut into strips; runs of rows are v0.11.17's)
   msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
   run(100);
   sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
@@ -5672,6 +5680,8 @@ static void t_v1114_hidden_slides() {
 
 static void t_v1114_still() {
   slideBoot(3); slideOn = false;
+  wholePictures();                                       // (v0.11.14's shortcut is for pictures sent whole, key 2's way: with only the changed
+                                                         //  rows sent, as built since v0.11.17, the rows' own sums do this, and v0.11.17's checks cover it)
   msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
   run(100);
   // the sum that stands for a picture
@@ -5747,10 +5757,11 @@ static Sent operator-(const Sent& a, const Sent& b) { return { a.whole - b.whole
 static int screenRowsOf(int sy) { int n = 0; for (int dy = 0; dy < OUT_PX; dy++) if (mapXY[dy] == sy) n++; return n; }
 
 static void t_v1115_strips() {
-  CHECK(stripsOnAsShipped && !rowsOnAsShipped, "as the sketch is built the picture is sent in strips, and all of it every time");
+  CHECK(stripsOnAsShipped, "as the sketch is built the picture is sent in strips");
   slideBoot(3); slideOn = false;
   msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); run(100);
-  CHECK(stripsOn && !rowsOn, "and so it is after a start");
+  CHECK(stripsOn, "and so it is after a start");
+  wholePictures();                                       // (whole pictures, to count the strips of each; since v0.11.17 only the changed rows go)
   CHECK(STRIP_ROWS == 4 && sizeof(stripBuf) == 4 * 412 * 2 && OUT_PX % STRIP_ROWS == 0, "a strip is four screen rows (3.3 KB of the fast memory), and 103 of them make the glass");
   sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
   long wrong = 0; int whole = 0, looped = 0;
@@ -5861,18 +5872,18 @@ static void t_v1115_gear() {
   { const Target* g = menuTarget(MI_COG);
     CHECK(g && g->x == 98 && g->y == 182 && g->w == TARGET_MIN && g->h == TARGET_MIN && targetN == 5, "the gear's own target is the fingertip's square it was, so the round-screen rules hold as before"); }
   // on the gear, beside it, below it, and out to the edges of the tiles above: all on the glass, all under the tiles
-  { const int pts[12][2] = { { 120, 204 }, { 88, 204 }, { 152, 204 }, { 70, 200 }, { 170, 200 }, { 120, 234 }, { 100, 232 }, { 140, 232 }, { 50, 190 }, { 190, 190 }, { 60, 215 }, { 180, 215 } };
+  { const int pts[12][2] = { { 120, 204 }, { 88, 204 }, { 152, 204 }, { 70, 200 }, { 170, 200 }, { 120, 234 }, { 100, 232 }, { 140, 232 }, { 50, 204 }, { 190, 204 }, { 60, 215 }, { 180, 215 } };
     int opened = 0, onGlass = 0;
     for (auto& p : pts) {
       if (hypotf(p[0] - 120.0f, p[1] - 120.0f) < 119) onGlass++;
       openMenu(); tap(p[0], p[1]);
       if (ui == UI_MENU && menuPage == 1) opened++; else printf("      a tap at %d,%d did not open the settings (screen %d)\n", p[0], p[1], (int)ui);
     }
-    CHECK(onGlass == 12 && opened == 12, "a tap anywhere in the strip under the four tiles opens the settings: on the gear, beside it, below it, out to the tiles' edges"); }
-  // nine of those twelve closed the menu before: the gear's square with its 4-pixel margin took the rest
-  { int was = 0; const int pts[12][2] = { { 120, 204 }, { 88, 204 }, { 152, 204 }, { 70, 200 }, { 170, 200 }, { 120, 234 }, { 100, 232 }, { 140, 232 }, { 50, 190 }, { 190, 190 }, { 60, 215 }, { 180, 215 } };
+    CHECK(onGlass == 12 && opened == 12, "a tap in the strip under the four tiles opens the settings: on the gear, beside it, below it, out to the tiles' edges (all but the 24 rows straight under a tile, the tile's since v0.11.17)"); }
+  // eight of those twelve closed the menu before: the gear's square, its 4-pixel margin and (v0.11.17) the rows straight under it take the rest
+  { int was = 0; const int pts[12][2] = { { 120, 204 }, { 88, 204 }, { 152, 204 }, { 70, 200 }, { 170, 200 }, { 120, 234 }, { 100, 232 }, { 140, 232 }, { 50, 204 }, { 190, 204 }, { 60, 215 }, { 180, 215 } };
     openMenu(); for (auto& p : pts) if (targetAt(p[0], p[1]) == MI_COG) was++;
-    CHECK(was == 1, "(only one of those twelve is on the gear's own square: the rest closed the menu until now)"); }
+    CHECK(was == 4, "(four of those twelve are the gear's by the rules for every target: one on its square and, since v0.11.17, three straight under it; the strip takes the other eight)"); }
   // elsewhere nothing changes
   { const int pts[5][2] = { { 36, 182 }, { 204, 182 }, { 20, 120 }, { 220, 120 }, { 120, 18 } };
     int closed = 0;
@@ -5881,18 +5892,24 @@ static void t_v1115_gear() {
   openMenu(); tap(80, 150); CHECK(ui == UI_FRIENDS, "a tap on a tile is the tile's");
   openMenu(); tap(80, 178); CHECK(ui == UI_FRIENDS, "and so is one just under its edge: the nearest target within the margin wins, as before");
   openMenu(); tap(120, 204); CHECK(ui == UI_MENU && menuPage == 1, "(the settings)");
-  tap(120, 228); CHECK(ui == UI_WORLD, "on the settings page the strip means nothing: a tap under Back closes the menu, as before");
+  tap(50, 200); CHECK(ui == UI_WORLD, "on the settings page the strip means nothing: a tap beside Back, under the rows, closes the menu as before");
+  openMenu(); tap(120, 204); tap(120, 228); CHECK(ui == UI_MENU && menuPage == 0, "(a tap just under Back is Back's since v0.11.17; it closed the menu before)");
   // the power button's menu is the same menu
   goTo(UI_WORLD); run(300); pwrPress(150);
   CHECK(ui == UI_MENU && menuPage == 0, "(the power button opens the menu)");
   tap(160, 214); CHECK(ui == UI_MENU && menuPage == 1, "opened with the power button, a thumb that lands beside the gear gets the settings too");
 }
 
-static void t_v1115_rows() {
-  CHECK(!rowsOnAsShipped, "as the sketch is built every picture goes out whole: sending only the rows that changed is a trial, switched on from the bench");
+// (v0.11.17) What was a trial in v0.11.15 is how the sketch is built. These checks count rows exactly, so they run
+// with the band that goes with every picture (t_v1117_roll) switched off.
+static void t_v1117_rows() {
+  CHECK(rowsOnAsShipped && stripsOnAsShipped, "as the sketch is built only the rows that changed are sent, in strips (a trial in v0.11.15, behind serial key 5)");
   slideBoot(3); slideOn = false;
   msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
   run(100);
+  CHECK(rowsOn && stripsOn, "and so it is after a start");
+  rollRows = 0;
+  rowsKnown = false;                                     // (the rig's glass, switched on below, starts out black: the next picture goes whole)
   // the sum that stands for a canvas row
   { for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 40503u + 977u);
     uint16_t* r = cbuf + 100 * 240;
@@ -5910,9 +5927,9 @@ static void t_v1115_rows() {
   long wrong = 0;
   auto loops = [&](int n) { for (int i = 0; i < n; i++) { run(1); wrong += glassOff(); } };
   goTo(UI_WORLD); loops(10);
-  // key 5: on, with strips; the first picture goes whole
+  // key 5: the usual way, said so; the first picture after it goes whole
   { sim::serialOut.clear(); Serial.in.push_back('5'); Sent a = sentNow(); run(1); Sent d = sentNow() - a; wrong += glassOff();
-    CHECK(rowsOn && stripsOn && said("The picture is now sent in strips, changed rows only (a trial; key 2 or a restart goes back). Counting starts over now."), "serial key 5: in strips, and only the rows that changed");
+    CHECK(rowsOn && stripsOn && said("The picture is now sent in strips, changed rows only (the usual way). Counting starts over now."), "serial key 5: in strips, and only the rows that changed");
     CHECK(d.whole == 1 && d.bands == 0 && sim::gwCalls == 103, "the first picture after that goes out whole: what the glass shows row for row is not known yet"); }
   // calm weather: a fraction of the rows
   { paceClear(); Sent a = sentNow(); loops(60); Sent d = sentNow() - a; long rows = d.rows + 412 * d.whole;
@@ -5921,7 +5938,7 @@ static void t_v1115_rows() {
     CHECK(pace[UI_WORLD].n == 60 && pace[UI_WORLD].rows == (uint32_t)rows, "the stopwatch counts the rows sent");
     sim::serialOut.clear(); key('P');
     char want[80]; snprintf(want, sizeof(want), "; %ld of the glass's 412 rows sent per picture", rows / 60);
-    CHECK(said("The picture is sent in strips, changed rows only (a trial).") && said(want), "and P says which way pictures went and how many rows each took"); }
+    CHECK(said("The picture is sent in strips, changed rows only.") && said(want), "and P says which way pictures went and how many rows each took"); }
   { setWeather(W_RAIN); loops(30); Sent a = sentNow(); loops(30); Sent d = sentNow() - a; long rows = d.rows + 412 * d.whole;
     printf("    rain: %ld of 412 rows a picture\n", rows / 30);
     CHECK(rows > 30 * 412 * 7 / 10, "in rain nearly every row changes, and nearly every row is sent");
@@ -5967,7 +5984,7 @@ static void t_v1115_rows() {
     CHECK(d.whole == 0 && d.bands == 120 && glassOff() == 0, "every second row: 120 windows");
     for (int sy = 0; sy < 240; sy++) cbuf[sy * 240 + 239 - sy] ^= 1;
     a = sentNow(); presentFrame(); d = sentNow() - a;
-    CHECK(d.whole == 1 && d.bands == 0 && sim::gwCalls == 103 && glassOff() == 0, "every row changed: one whole picture, in 103 strips, as if the trial were off"); }
+    CHECK(d.whole == 1 && d.bands == 0 && sim::gwCalls == 103 && glassOff() == 0, "every row changed: one whole picture, in 103 strips, as key 2 would send it"); }
   // a strip is four rows; runs of every length from 1 to 9 screen rows, at every place a strip can begin
   { long off = 0, bad = 0;
     for (int len = 1; len <= 5; len++) for (int at = 60; at < 66; at++) {
@@ -5984,10 +6001,10 @@ static void t_v1115_rows() {
     CHECK(d.bands == 1 && d.rows == screenRowsOf(77) + screenRowsOf(78) && sim::gwCallsNow == 1 && glassOff() == 0, "sent the old way, a run of rows goes in one piece and lands in the same place");
     stripsOn = true; }
   // whatever else sends a picture, or changes how the canvas maps to the glass, makes the next one go whole
-  { cbuf[50 * 240 + 5] ^= 1; rowsOn = false; presentFrame();          // (the canvas with one dot changed, sent whole with the trial off)
+  { cbuf[50 * 240 + 5] ^= 1; rowsOn = false; presentFrame();          // (the canvas with one dot changed, sent whole, key 2's way)
     cbuf[50 * 240 + 5] ^= 1; rowsOn = true;                          // (the canvas as the sums remember it)
     Sent a = sentNow(); presentFrame(); Sent d = sentNow() - a;
-    CHECK(d.whole == 1 && glassOff() == 0, "a whole picture sent with the trial off in between: the sums are not trusted, and the next picture goes whole");
+    CHECK(d.whole == 1 && glassOff() == 0, "a whole picture sent key 2's way in between: the sums are not trusted, and the next picture goes whole");
     viewZoom = true; buildMap(); a = sentNow(); presentFrame(); d = sentNow() - a;
     CHECK(d.whole == 1 && glassOff() == 0, "the picture style is switched: the same canvas goes out whole again");
     int hiddenRow = -1; for (int sy = 0; sy < 240; sy++) if (screenRowsOf(sy) == 0) { hiddenRow = sy; break; }
@@ -6006,16 +6023,168 @@ static void t_v1115_rows() {
     goTo(UI_LOOK); run(200); paceClear(); pictures(30);
     CHECK(pace[UI_LOOK].n == 30 && pace[UI_LOOK].part[PP_SAME] == 30 * 100 && pace[UI_LOOK].rows > 0 && pace[UI_LOOK].unsent < 30, "Character, whose creature moves: compared once a picture there too (not once for the whole and once row by row)");
     sim::usPerCall = 0; }
-  // off again: key 2, key 1, a restart
+  // the other ways, for the bench: key 2, key 1, and back with key 5 or a restart
   { goTo(UI_WORLD); run(200);
     sim::serialOut.clear(); Serial.in.push_back('2'); Sent a = sentNow(); run(1); run(1); run(1); Sent d = sentNow() - a;
-    CHECK(!rowsOn && stripsOn && said("The picture is now sent in strips (the usual way)."), "serial key 2: the trial is off");
-    CHECK(d.whole == 3 && d.bands == 0, "and every picture goes whole again");
-    key('5'); CHECK(rowsOn, "(on)"); key('1');
-    CHECK(!rowsOn && !stripsOn, "serial key 1 switches it off as well, with the strips");
+    CHECK(!rowsOn && stripsOn && said("The picture is now sent in strips, the whole picture every time (key 5 or a restart goes back)."), "serial key 2: the whole picture every time, as before v0.11.17");
+    CHECK(d.whole == 3 && d.bands == 0, "and every picture goes whole");
+    sim::serialOut.clear(); key('P');
+    CHECK(said("The picture is sent in strips, the whole picture every time (key 2)."), "P says so");
+    key('5'); CHECK(rowsOn, "(key 5: back)"); key('1');
+    CHECK(!rowsOn && !stripsOn, "serial key 1: the old way, all at once and all of it");
     key('5'); CHECK(rowsOn && stripsOn, "(key 5 from the old way: strips and rows both on)");
-    boot(); run(300);
-    CHECK(!rowsOn && stripsOn, "a restart switches the trial off: it never outlasts one"); }
+    key('2'); rollRows = 0; boot(); run(300);
+    CHECK(rowsOn && stripsOn && rollRows == rollRowsAsShipped, "a restart puts it all back as built, whatever the bench keys switched"); }
+}
+
+// ---------- v0.11.17: the band that goes with every picture; the first picture after a nap ----------
+static void t_v1117_roll() {
+  CHECK(rollRowsAsShipped == 2 && ROLL_ROWS == 2 && WORLD % ROLL_ROWS == 0, "as the sketch is built two canvas rows go to the screen with every picture, changed or not (120 pictures take them down the whole picture: four seconds)");
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  CHECK(rowsOn && rollRows == 2, "and so it is after a start");
+  sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear(); sim::narrow = 0;
+  long wrong = 0;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) { run(1); wrong += glassOff(); } };
+  key('5'); loops(3);                                    // (a whole picture onto the rig's glass, which starts out black)
+  // a card with nothing moving on it: the band and nothing else
+  goTo(UI_THREAD); loops(8);
+  { paceClear(); int r0 = rollRow; long want = 0; for (int k = 0; k < 30 * 2; k++) want += screenRowsOf((r0 + k) % 240);
+    Sent a = sentNow(); loops(30); Sent d = sentNow() - a;
+    CHECK(d.whole == 0 && d.bands == 30 && d.rows == want && want >= 30 * 3 && want <= 30 * 4 && wrong == 0, "the mail, with nothing changing: every loop sends one window, the band's two canvas rows (three or four of the glass's), and nothing else");
+    CHECK(r0 % 2 == 0 && rollRow == (r0 + 60) % 240, "the band moves down by its own height with every picture");
+    CHECK(pace[UI_THREAD].n == 30 && pace[UI_THREAD].unsent == 30 && pace[UI_THREAD].rows == (uint32_t)want, "the stopwatch counts those pictures as unchanged, and their rows");
+    sim::serialOut.clear(); key('P');
+    char line[200]; snprintf(line, sizeof(line), "the mail: 0 ms on average, 0 at most, over 30 pictures (in 30 of them nothing had changed: only the rows that go every time were sent); %ld of the glass's 412 rows sent per picture", want / 30);
+    CHECK(said("The picture is sent in strips, changed rows only.") && said(line), "and P says so"); }
+  // the whole glass spoiled while the picture stands still: it is right again, top to bottom, within 120 pictures
+  { for (auto& g : sim::glass) g ^= 0x0841;
+    long before = glassOff(); int r0 = rollRow;
+    for (int i = 0; i < 60; i++) run(1);
+    long half = glassOff();
+    for (int i = 0; i < 59; i++) run(1);
+    long nearly = glassOff();
+    run(1); long after = glassOff();
+    printf("    the glass spoiled all over under a still picture: %ld dots wrong, %ld after 60 pictures, %ld after 119, %ld after 120\n", before, half, nearly, after);
+    CHECK(before == 412L * 412L && half > before * 4 / 10 && half < before * 6 / 10 && nearly > 0 && after == 0 && rollRow == r0, "a glass spoiled all over under a still picture is right again after 120 pictures, not one sooner: four seconds"); }
+  // the world: one dot spoiled in a row that is not changing
+  { goTo(UI_WORLD); setWeather(W_CLEAR); loops(10);
+    int quiet = -1; { std::vector<uint64_t> before(240); for (int sy = 0; sy < 240; sy++) before[sy] = rowSumOf(sy); run(1); for (int sy = 239; sy >= 0; sy--) if (rowSumOf(sy) == before[sy] && screenRowsOf(sy)) { quiet = sy; break; } }
+    int dy = 0; while (dy < 412 && mapXY[dy] != quiet) dy++;
+    wrong += glassOff();
+    if (quiet >= 0 && dy < 412) sim::glass[(size_t)dy * 412 + 200] ^= 0x0020;
+    int n = 0; while (glassOff() != 0 && n < 200) { run(1); n++; }
+    printf("    the world: a dot spoiled in a row at rest (canvas row %d) was right again after %d pictures\n", quiet, n);
+    CHECK(quiet >= 0 && n >= 1 && n <= 120, "in the world a dot the glass got wrong, in a row that is not changing, is right again within four seconds"); }
+  // every screen: after every loop the glass shows the canvas, and every window is the full width
+  { for (int zoom = 0; zoom < 2; zoom++) {
+      viewZoom = zoom; buildMap();
+      for (int sc = 0; sc < SC_COUNT; sc++) for (Weather w : { W_CLEAR, W_SNOW, W_STORM }) { goTo(UI_WORLD); setScene(sc); setWeather(w); loops(20); }
+      setScene(0); setWeather(W_CLEAR);
+      goTo(UI_MENU); loops(12); goTo(UI_STATUS); loops(12); goTo(UI_LOOK); loops(25); goTo(UI_FRIENDS); loops(12); friendNoteSet("Slow down!", 400); loops(20);
+      goTo(UI_THREAD); loops(12); goTo(UI_SEND); loops(12); goTo(UI_WORLD); loops(8); enterHouse(millis()); loops(15); goTo(UI_WORLD); loops(8);
+    }
+    viewZoom = false; buildMap(); loops(5);
+    CHECK(wrong == 0 && sim::glassFaults == 0 && sim::narrow == 0, "with the band on, through every scene in three kinds of weather, every card and the house, whole and zoomed: after every loop the glass shows exactly the canvas"); }
+  // zoomed, some canvas rows are not on the glass: the band still covers every row of the glass in 120 pictures
+  { viewZoom = true; buildMap(); goTo(UI_THREAD); for (int i = 0; i < 6; i++) run(1);
+    for (auto& g : sim::glass) g ^= 0x0841;
+    for (int i = 0; i < 120; i++) run(1);
+    long after = glassOff();
+    viewZoom = false; buildMap(); goTo(UI_WORLD); for (int i = 0; i < 6; i++) run(1);
+    CHECK(after == 0 && glassOff() == 0, "zoomed, where some canvas rows are off the glass, the same: right again after 120 pictures"); }
+  // the screens drawn outside the loop
+  { for (auto& g : sim::glass) g ^= 0x0841;
+    rowsKnown = false; drawSetupScreen("On your phone, join WiFi:", "Companion-ABCD", "then follow the page");
+    bool a = glassOff() == 0;
+    Sent s0 = sentNow(); otaScreen("Learning new tricks", 40); Sent d = sentNow() - s0;
+    CHECK(a && glassOff() == 0 && d.whole + d.bands >= 1 && sim::glassFaults == 0, "the setup screen and the update screen, drawn outside the loop: the glass is right after each");
+    goTo(UI_WORLD); for (int i = 0; i < 6; i++) run(1); }
+  sim::glassOn = false;
+  // the first picture after a nap goes out whole
+  { goTo(UI_WORLD); run(200); noNaps = false;
+    for (int i = 0; i < 20 * 60 && !napping; i++) run(1000);                     // left alone: after ten minutes or so it naps
+    bool napped = napping; Sent a = sentNow();
+    run(5UL * 60000UL);
+    Sent asleep = sentNow() - a;
+    sim::accelX = 0.25f; a = sentNow(); int n = 0; while (napping && n < 100) { run(1); n++; }
+    Sent d0 = sentNow() - a; a = sentNow(); run(1); run(1); Sent d = sentNow() - a;
+    CHECK(napped && asleep.whole == 0 && asleep.bands == 0, "(a nap: nothing is sent while it lasts)");
+    CHECK(!napping && d0.whole + d.whole == 1 && sim::gwCalls == 103, "woken, its first picture goes out whole, in 103 strips: nothing is taken for granted about a screen that was dark");
+    a = sentNow(); for (int i = 0; i < 30; i++) run(1); d = sentNow() - a;
+    CHECK(d.whole == 0 && d.bands >= 30, "and after that only the rows that changed again");
+    sim::accelX = 0; }
+}
+
+// ---------- v0.11.17: a tap that lands a little under a button is that button's ----------
+static void t_v1117_low() {
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  CHECK(TARGET_LOW == 24 && TARGET_GAP == 4, "a tap up to 24 rows straight under a target is its own (3.7 mm on this glass); beside and above, the margin stays 4");
+  // the rule itself, on targets set out by hand: two side by side over one, and one alone
+  { targetsClear(); targetAdd(1, 40, 60, 44, 44); targetAdd(2, 100, 60, 44, 44); targetAdd(3, 40, 120, 44, 44); targetAdd(4, 160, 150, 44, 44);
+    CHECK(targetAt(60, 80) == 1 && targetAt(120, 103) == 2 && targetAt(60, 140) == 3, "on a target: that target");
+    CHECK(targetAt(60, 107) == 1 && targetAt(60, 116) == 3 && targetAt(36, 80) == 1 && targetAt(87, 80) == 1 && targetAt(96, 80) == 2 && targetAt(88, 80) == -1, "within the margin of one: the nearest, as before");
+    CHECK(targetAt(120, 108) == 2 && targetAt(120, 127) == 2 && targetAt(120, 128) == -1, "straight under a target with nothing below it: its own for 24 rows, and no further");
+    CHECK(targetAt(60, 168) == 3 && targetAt(60, 187) == 3 && targetAt(60, 188) == -1, "(the same under the lower one)");
+    CHECK(targetAt(60, 110) == 1 && targetAt(60, 115) == 1 && targetAt(60, 116) == 3, "between a target and one 16 rows under it: the lower one's margin is its own, the rows above that are the upper one's");
+    CHECK(targetAt(97, 115) == 2 && targetAt(147, 115) == 2 && targetAt(148, 115) == -1 && targetAt(95, 115) == -1 && targetAt(90, 115) == -1, "straight under means within its width and the margin beside it");
+    CHECK(targetAt(86, 118) == 3 && targetAt(86, 114) == 1, "(a tap in the margin of a target is that one's, though it is under another as well; out of the margin, the one above)");
+    CHECK(targetAt(120, 50) == -1 && targetAt(120, 30) == -1 && targetAt(20, 80) == -1 && targetAt(220, 170) == -1 && targetAt(150, 172) == -1, "above a target and beside it nothing has changed: past the margin, a miss");
+    CHECK(targetAt(180, 210) == 4 && targetAt(180, 217) == 4 && targetAt(180, 218) == -1, "one alone: under it, 24 rows");
+    targetsClear(); targetAdd(7, 40, 60, 44, 44); targetAdd(8, 60, 70, 44, 44);
+    CHECK(targetAt(70, 125) == 8 && targetAt(50, 125) == 7 && targetAt(70, 137) == 8 && targetAt(70, 138) == -1, "of two above, the nearer above");
+    targetsClear(); targetAdd(8, 60, 70, 44, 44); targetAdd(7, 40, 60, 44, 44);
+    CHECK(targetAt(70, 125) == 8 && targetAt(50, 125) == 7, "(whichever of the two the screen listed first)");
+    targetsClear();
+    CHECK(targetAt(120, 120) == -1, "(no targets: nothing)"); }
+  auto openMenu = [&]() { goTo(UI_WORLD); run(100); ui = UI_MENU; menuPage = 0; uiUntil = millis() + 600000UL; run(100); };
+  // the four taps a board read at the gear (774924, Dec 19): each opens the settings
+  { const int pts[4][2] = { { 135, 236 }, { 129, 237 }, { 120, 227 }, { 136, 210 } };
+    int opened = 0, byRule = 0;
+    for (auto& p : pts) { openMenu(); if (targetAt(p[0], p[1]) == MI_COG) byRule++; tap(p[0], p[1]); if (ui == UI_MENU && menuPage == 1) opened++; }
+    CHECK(opened == 4 && byRule == 4, "the four taps one board read at the gear, three of them 23 to 33 rows under its middle: all four are the gear's by the rule for every target"); }
+  // the menu's tiles
+  { openMenu(); tap(80, 190); bool a = ui == UI_FRIENDS;
+    openMenu(); tap(160, 198); bool b = ui == UI_LOOK;
+    openMenu(); tap(80, 200); bool c = ui == UI_MENU && menuPage == 1;
+    CHECK(a && b && c, "under a tile of the lower pair, away from the gear: the tile's for 24 rows (Friends, Character), and past that the gear's, as the strip has it");
+    openMenu(); tap(80, 108); bool d = ui == UI_WORLD;                           // (the snack tile: a snack, or "Not hungry", and the menu closes)
+    openMenu(); tap(80, 111); bool e = ui == UI_FRIENDS;
+    CHECK(d && e, "between the upper and the lower pair the margin decides, as before"); }
+  // the settings page
+  { openMenu(); menuPick(MI_COG); run(100);
+    bool on1 = ui == UI_MENU && menuPage == 1;
+    tap(120, 230); bool back = ui == UI_MENU && menuPage == 0;
+    openMenu(); menuPick(MI_COG); run(100); bool snd = soundOn; tap(120, 109); bool tog = soundOn != snd; if (tog) { tap(120, 80); }
+    CHECK(on1 && back && tog && soundOn == snd, "the settings: a tap 17 rows under Back goes back; between Sound and Setup the margin decides, as before"); }
+  // Friends, the mail, the things to send, Character: the buttons along the bottom
+  { friendsLayout(UI_FRIENDS); bool hasMail = friendsTarget(FR_MAIL) != nullptr && friendsTarget(FR_SEND) != nullptr;
+    goTo(UI_FRIENDS); run(100); tap(120, 236); bool ok = ui == UI_WORLD;
+    goTo(UI_FRIENDS); run(100); tap(50, 186); bool mail = ui == UI_THREAD;
+    goTo(UI_FRIENDS); run(100); tap(190, 190); bool send = ui == UI_SEND;
+    CHECK(hasMail && ok && mail && send, "Friends: 17 rows under OK closes it; under Mail and under Send, beside OK, opens them");
+    goTo(UI_THREAD); run(100); tap(88, 226); bool back = ui == UI_FRIENDS;
+    goTo(UI_THREAD); run(100); tap(150, 230); bool snd2 = ui == UI_SEND;
+    CHECK(back && snd2, "the mail: 13 rows under Back goes back, 17 under Send opens the things to send");
+    goTo(UI_SEND); run(100); tap(145, 215); bool back2 = ui == UI_THREAD;
+    CHECK(back2, "the things to send: 18 rows under Back goes back");
+    goTo(UI_LOOK); run(100); tap(144, 232); bool ok2 = ui == UI_WORLD;
+    goTo(UI_LOOK); run(100); int tab0 = lookTab; tap(88, 228); bool tab = ui == UI_LOOK && lookTab != tab0; lookTab = tab0;
+    CHECK(ok2 && tab, "Character: under OK closes it, under the tab button turns the page"); }
+  // what a low tap must not do
+  { goTo(UI_SEND); run(100); int out0 = outboxN;
+    tap(145, 224);                                                               // 27 rows under Back: past the reach
+    bool stays = ui == UI_SEND && outboxN == out0;
+    tap(30, 120); tap(210, 120); tap(120, 40);                                   // beside and above the things to send
+    CHECK(stays && ui == UI_SEND && outboxN == out0, "past 24 rows, and beside and above the things to send, a tap still does nothing: nothing is sent by a miss");
+    goTo(UI_WORLD); run(100); }
+  { openMenu(); tap(20, 120); bool a = ui == UI_WORLD; openMenu(); tap(120, 18); bool b = ui == UI_WORLD; openMenu(); tap(36, 182); bool c = ui == UI_WORLD;
+    CHECK(a && b && c, "beside the menu's tiles, above them and beside the strip a tap still closes the menu"); }
+  // and a tap that is on a button is never moved to the one above
+  { goTo(UI_FRIENDS); run(100); tap(120, 180); CHECK(ui == UI_WORLD, "a tap on OK is OK's, though Mail and Send end just above it"); }
 }
 
 // ---------- v0.11.16: the world's polish, a step at a time ----------
@@ -6242,6 +6411,9 @@ static void t_v1116_polish() {
   { long same = 0, tried = 0;
     for (float hour : { 12.5f, 23.0f }) for (int sc = 0; sc < SC_COUNT; sc++) for (Weather w : { W_CLEAR, W_SNOW, W_CLOUDY }) {
       setHour(hour); setScene(sc); setWeather(w); goTo(UI_THREAD); stillOn = false; run(200);
+      // (The hop game the course above ended on may still be going, and its score plate is painted whatever card the rig puts over
+      //  it: 2,669 dots a picture that are not the polish's. A game that ended between the two measures made them differ, so end it.)
+      if (gameOn) endGame(millis());
       polish = 0; long p0 = sim::dotsPainted; pictures(4); long plain = sim::dotsPainted - p0;
       polish = 3; p0 = sim::dotsPainted; pictures(4); long full = sim::dotsPainted - p0;
       tried++; if (plain == full && plain > 4 * 57600) same++; else printf("      under the mail, scene %d: %ld dots at step 0, %ld at step 3\n", sc, plain, full);
@@ -6437,8 +6609,10 @@ static std::vector<Test> tests = {
   { "v0.11.15: the picture goes in strips from the start", { t_v1115_strips } },
   { "v0.11.15: a finger is taken as gone after 90 ms without word", { t_v1115_touch } },
   { "v0.11.15: under the menu's tiles every tap is the gear's", { t_v1115_gear } },
-  { "v0.11.15: only the rows that changed are sent (a trial)", { t_v1115_rows } },
   { "v0.11.16: the world's polish, a step at a time", { t_v1116_polish } },
+  { "v0.11.17: only the rows that changed are sent", { t_v1117_rows } },
+  { "v0.11.17: a band of two rows goes with every picture", { t_v1117_roll } },
+  { "v0.11.17: a tap just under a button is the button's", { t_v1117_low } },
 };
 
 int main(int argc, char** argv) {

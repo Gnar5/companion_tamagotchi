@@ -1,5 +1,14 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.16)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.17)
+// (v0.11.17: only the screen rows that changed are sent, as a matter of course. It was a trial behind serial key 5;
+//            on a board the world went from 53 ms a picture to 28, which is the 30 a second its pacing aims for,
+//            and the glass showed the same. New with it: a band of two rows that moves down the picture is sent
+//            with every picture whether it changed or not, so every row of the glass is written again every four
+//            seconds and a row the glass got wrong puts itself right. The first picture after a nap goes out
+//            whole. Key 2 sends the whole picture every time, key 1 the old way; key 5 or a restart goes back.
+//            A tap that lands a little under a button is that button's: a thumb reaching for the lowest buttons
+//            covers the rim, and one board read three taps of four at the gear well below its middle. Straight
+//            below a button, within 24 rows, on nothing else. It looks the same.)
 // (v0.11.16: the world, polished, in three steps. 1, grounded: a shadow under the creature, its buddy, its home and
 //            the cactus, tree, palm or lamp; the ground a shade deeper toward the viewer, with a lit edge; a glow
 //            round the sun and the moon. 2, depth: mesas, a second range, deeper water and a sail, more of the town
@@ -237,7 +246,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.16"
+#define FW_VERSION      "0.11.17"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -417,11 +426,15 @@ uint16_t* cbuf = nullptr;          // direct access to the canvas pixels
 uint16_t* outBuf = nullptr;        // the stretched 412x412 frame, in PSRAM
 #define STRIPS_DEFAULT 1           // (v0.11.15) 1: the picture is sent in strips (see sendRunStrips); a trial in v0.11.13 and 14
 bool stripsOn = STRIPS_DEFAULT;    // serial key 1 sends it the old way, all at once, for the bench; key 2 and setup() put it back
-// (v0.11.15) A trial, serial key 5: only the screen rows whose canvas rows have changed since they were last sent go
-// to the screen (see presentFrame). Key 2 or a restart switches it off.
-bool rowsOn = false;
+// (v0.11.15, a trial then; v0.11.17, as built) Only the screen rows whose canvas rows have changed since they were last
+// sent go to the screen (see presentFrame). Serial key 2 sends the whole picture every time; key 5 and setup() put it back.
+#define ROWS_DEFAULT 1
+bool rowsOn = ROWS_DEFAULT;
 uint64_t rowSum[WORLD];            // a sum over each canvas row, as it was when its screen rows were last sent
 bool rowsKnown = false;            // false: what the glass shows is not known row for row, so the whole picture goes
+#define ROLL_ROWS 2                // (v0.11.17) canvas rows sent with every picture whether they changed or not: a band that moves
+uint8_t rollRows = ROLL_ROWS;      // down the picture, so the whole glass is written again every WORLD / ROLL_ROWS pictures (4 s).
+uint8_t rollRow = 0;               // (rollRows is a variable for the rig, which counts rows with the band switched off; setup() puts it back)
 // (v0.11.14) The picture last sent to the screen from behind a card that covers the glass: a sum over its dots.
 // While the next picture adds up the same, it is not sent again. Any other send forgets it.
 uint64_t sentSum = 0;
@@ -817,6 +830,7 @@ static inline Col skyAt(float y) { return blend(skyTop, skyBot, clamp01(y / 190.
 #define SAFE_TEXT      0.83f      // of the radius: text
 #define TARGET_MIN     44         // canvas pixels, the short side of anything tapped
 #define TARGET_GAP     4          // a tap this close to a target still counts as on it (when it is the nearest)
+#define TARGET_LOW     24         // (v0.11.17) and one this far straight below a target, on nothing else, is that target's too
 #define TARGET_MAX     16
 
 // Half the width of the circle at canvas row y, at this share of the radius (0 where the row misses it)
@@ -852,6 +866,11 @@ void targetAdd(uint8_t id, int x, int y, int w, int h) {
 }
 // Which target a tap at x, y is on: its id, or -1 for none. A tap just beside a target (within TARGET_GAP)
 // goes to the nearest one, since a fingertip is not a point.
+// (v0.11.17) Nor is a thumb where it seems to be. Reaching for a button, its pad lands lower than the tip aimed,
+// and at the lowest buttons it covers the rim: a board read three taps of four at the gear 23 to 33 rows under the
+// gear's middle, past the 4 rows above. So a tap that is on nothing, but straight below a target (within its width
+// and the gap beside it) and no more than TARGET_LOW rows under it, is that target's; of two, the nearer above.
+// A tap that is on a target, or within the gap of one, is never moved.
 int targetAt(float x, float y) {
   int best = -1; float bestD = TARGET_GAP + 0.01f;
   for (int i = 0; i < targetN; i++) {
@@ -860,6 +879,14 @@ int targetAt(float x, float y) {
     float dy = y < t.y ? t.y - y : (y > t.y + t.h - 1 ? y - (t.y + t.h - 1) : 0);
     float d = dx > dy ? dx : dy;
     if (d < bestD) { bestD = d; best = t.id; }
+  }
+  if (best >= 0) return best;
+  bestD = TARGET_LOW + 0.01f;
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    if (x < t.x - TARGET_GAP || x > t.x + t.w - 1 + TARGET_GAP) continue;
+    float under = y - (t.y + t.h - 1);
+    if (under > 0 && under < bestD) { bestD = under; best = t.id; }
   }
   return best;
 }
@@ -5380,11 +5407,11 @@ void paceReset() { memset(pace, 0, sizeof(pace)); memset(&touchTally, 0, sizeof(
 void pacePrint() {
   static const char* const PART[PP_COUNT] = { "keys and network", "microphone", "touch", "other sensors", "the world's rules", "scenery", "creature and things", "foreground", "cards", "dimming", "comparing", "stretching", "sending", "the rest" };
   Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s%s.%s\n", stripsOn ? "in strips" : "the old way, all at once",
-                rowsOn ? ", changed rows only (a trial)" : "", hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
+                rowsOn ? ", changed rows only" : stripsOn ? ", the whole picture every time (key 2)" : " (key 1)", hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
   for (int i = 0; i < PACE_SLOTS; i++) {
     if (!pace[i].n) continue;
     Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
-    if (pace[i].unsent) Serial.printf(" (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
+    if (pace[i].unsent) Serial.printf(rowsOn && rollRows ? " (in %lu of them nothing had changed: only the rows that go every time were sent)" : " (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
     if (rowsOn) Serial.printf("; %lu of the glass's %d rows sent per picture", (unsigned long)(pace[i].rows / pace[i].n), OUT_PX);
     Serial.println();
     { uint32_t off = pace[i].n - pace[i].nOn;             // (v0.11.16) the same pictures, by whether the WiFi radio was on
@@ -6076,6 +6103,8 @@ void napEnd(unsigned long now, const char* why) {
   napEnded = true;
   napEndAt = now;
   lastFrame = now;
+  rowsKnown = false;                                     // (v0.11.17) the first picture after a nap goes out whole: nothing is taken
+                                                         // for granted about a screen that was left dark, perhaps for hours
   unsigned long mins = (now - napStartAt) / 60000UL;
   char note[40];
   snprintf(note, sizeof(note), "%s; %lu min", why, mins);
@@ -6270,10 +6299,14 @@ uint64_t rowSumOf(int sy) {
   for (int i = 0; i < WORLD; i++) { a += p[i]; b = (b + p[i]) * 0x9E3779B5u; }
   return ((uint64_t)b << 32) | a;
 }
-// (v0.11.15) With the rows trial on (serial key 5), a sum is kept for every canvas row as it was last sent, and
-// only the screen rows whose canvas row adds up differently now are sent, in as few runs as they make. In calm
-// weather that is one row in five; in rain it is nearly all of them and nothing is saved. Any whole picture sent
-// another way, and a change of the picture style, make the next one go out whole.
+// (v0.11.15, as built since v0.11.17) A sum is kept for every canvas row as it was last sent, and only the screen
+// rows whose canvas row adds up differently now are sent, in as few runs as they make. In calm weather that is one
+// row in five; in rain it is nearly all of them and nothing is saved. Any whole picture sent another way, and a
+// change of the picture style, make the next one go out whole.
+// (v0.11.17) Besides those, a band of ROLL_ROWS canvas rows is sent with every picture whether it changed or not.
+// The band moves down the picture, so every row of the glass is written again every four seconds: a row the glass
+// got wrong (a glitch on the wires) puts itself right, instead of standing there until the picture next changes
+// under it. A still picture has rows that do not change for as long as it is up.
 void presentFrame() {
   if (!cbuf || !outBuf) return;
   sentOK = false;                                        // (v0.11.14) whoever sends a picture, the one remembered is no longer the one on the glass
@@ -6292,8 +6325,9 @@ void presentFrame() {
     if (changed[sy]) any = true;
   }
   rowsKnown = true;
+  if (!any) paceUnsent = true;                           // (for the stopwatch: nothing had changed; only the band goes)
+  for (int k = 0; k < rollRows; k++) { changed[rollRow] = 1; rollRow = (uint8_t)((rollRow + 1) % WORLD); }
   paceMark(PP_SAME);
-  if (!any) { paceUnsent = true; return; }
   for (int dy = 0; dy < OUT_PX; ) {
     if (!changed[mapXY[dy]]) { dy++; continue; }
     int y0 = dy;
@@ -7244,11 +7278,11 @@ void handleInput(unsigned long now) {
                 Serial.printf("World polish: step %d of 3 (%s). Counting starts over now.\n", (int)polish,
                               polish == 0 ? "off: the world as it was" : polish == 1 ? "grounded: shadows, the ground's depth, a glow round sun and moon"
                               : polish == 2 ? "and depth: far ranges, small things on the ground, clouds with an underside" : "and life: birds, fireflies, butterflies, smoke, a shooting star; as built"); break;
-      case '1': case '2': case '5':                          // (v0.11.13, v0.11.15) for the bench: 1 the picture the old way, all at once; 2 in strips,
-                stripsOn = ch != '1'; rowsOn = ch == '5';    //   as it is from the start; 5 in strips, and only the rows that changed (a trial)
+      case '1': case '2': case '5':                          // (v0.11.13, 15, 17) for the bench: 1 the picture the old way, all at once; 2 in strips,
+                stripsOn = ch != '1'; rowsOn = ch == '5';    //   the whole picture every time; 5 in strips, only the rows that changed, as it is from the start
                 rowsKnown = false; paceReset();
                 Serial.printf("The picture is now sent %s. Counting starts over now.\n",
-                              rowsOn ? "in strips, changed rows only (a trial; key 2 or a restart goes back)" : stripsOn ? "in strips (the usual way)" : "the old way, all at once (key 2 or a restart goes back)"); break;
+                              rowsOn ? "in strips, changed rows only (the usual way)" : stripsOn ? "in strips, the whole picture every time (key 5 or a restart goes back)" : "the old way, all at once (key 5 or a restart goes back)"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -7305,7 +7339,7 @@ void setup() {
   viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
   buildMap();
   stripsOn = STRIPS_DEFAULT;               // (v0.11.13) what the bench keys 1, 2 and 5 switched never outlasts a restart
-  rowsOn = false; rowsKnown = false;
+  rowsOn = ROWS_DEFAULT; rowsKnown = false; rollRows = ROLL_ROWS; rollRow = 0;
   polish = POLISH_DEFAULT;                 // (v0.11.16) nor does a polish step chosen from the bench
   touchLogOn = false;                      // nor does the touch log
   hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
