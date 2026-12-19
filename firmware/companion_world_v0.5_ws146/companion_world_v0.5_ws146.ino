@@ -1,5 +1,15 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.14)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.15)
+// (v0.11.15: the picture is sent in strips as a matter of course. On a board that halved the time a picture takes
+//            (the world: 111 ms to 53), and the glass shows the same. Serial key 1 still sends it the old way,
+//            all at once, to compare; key 2 or a restart goes back to strips.
+//            A tap is acted on sooner: the touch chip said the finger had left for about one touch in four, and
+//            never went silent in the middle of a touch, so a finger is now taken as gone after 90 ms without
+//            word instead of 150.
+//            A tap anywhere in the strip under the menu's four tiles opens the settings: the gear there is a
+//            fingertip's square, and a near miss used to close the menu. It looks the same.
+//            For the bench: serial key 5 sends only the screen rows that changed since they were last sent
+//            (a trial, as strips were; key 2 or a restart switches it off).)
 // (v0.11.14: less work behind a card that covers the glass. Under Character, Friends, the mail and the things to
 //            send, the world is still worked out but no longer painted, and a picture that is the same as the
 //            one last sent is not sent again. The pictures are unchanged. Serial key 4 switches both off and
@@ -218,7 +228,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.14"
+#define FW_VERSION      "0.11.15"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -238,6 +248,7 @@
 #define SWIPE_MIN_PX    38        // a finger that ended at least this far from where it landed swiped (about 6 mm)
 #define RUB_PATH_PX     18        // a finger that travelled this far on the creature rubbed it
 #define HOLD_MS         900       // a still finger held this long opens the menu
+#define TOUCH_GONE_MS   90        // a finger the touch chip has said nothing about for this long has gone (150 until v0.11.15)
 #define MENU_OPEN_MS    20000     // the menu closes by itself after this long untouched
 #define STATUS_OPEN_MS  15000     // and the status card after this long
 
@@ -395,8 +406,13 @@ Arduino_GFX* panel = tft;
 static LGFX_Sprite canvas;         // the 240x240 world, in PSRAM
 uint16_t* cbuf = nullptr;          // direct access to the canvas pixels
 uint16_t* outBuf = nullptr;        // the stretched 412x412 frame, in PSRAM
-#define STRIPS_DEFAULT 0           // (v0.11.13) 1: the picture is sent in strips from the start (see presentStrips)
-bool stripsOn = STRIPS_DEFAULT;    // serial keys 2 and 1 switch it for the bench; setup() puts it back
+#define STRIPS_DEFAULT 1           // (v0.11.15) 1: the picture is sent in strips (see sendRunStrips); a trial in v0.11.13 and 14
+bool stripsOn = STRIPS_DEFAULT;    // serial key 1 sends it the old way, all at once, for the bench; key 2 and setup() put it back
+// (v0.11.15) A trial, serial key 5: only the screen rows whose canvas rows have changed since they were last sent go
+// to the screen (see presentFrame). Key 2 or a restart switches it off.
+bool rowsOn = false;
+uint64_t rowSum[WORLD];            // a sum over each canvas row, as it was when its screen rows were last sent
+bool rowsKnown = false;            // false: what the glass shows is not known row for row, so the whole picture goes
 // (v0.11.14) The picture last sent to the screen from behind a card that covers the glass: a sum over its dots.
 // While the next picture adds up the same, it is not sent again. Any other send forgets it.
 uint64_t sentSum = 0;
@@ -847,6 +863,7 @@ uint32_t paceLap[PP_COUNT];            // this picture's pieces so far, in micro
 uint32_t paceLast = 0;                 // when the last mark was put down (the microsecond clock starts over every 71.6 minutes)
 uint32_t paceDimUs = 0;                // of this picture's card time, how much went on dimming the world behind
 bool paceUnsent = false;               // this picture was not sent: it was the same as the last
+uint16_t paceRows = 0;                 // screen rows sent in this picture
 static inline void paceMark(int part) {
   uint32_t t = (uint32_t)micros();
   paceLap[part] += t - paceLast;       // (in 32 bits throughout, so it is right across the clock's start-over too)
@@ -3168,7 +3185,7 @@ void menuLayout() {
   targetsClear();
   if (menuPage == 0) {
     for (int i = 0; i < 4; i++) targetAdd(MI_SNACK + i, TILE_X0 + (i % 2) * (TILE_W + TILE_GAP), TILE_Y0 + (i / 2) * (TILE_H + TILE_GAP), TILE_W, TILE_H);
-    targetAdd(MI_COG, 98, 182, TARGET_MIN, TARGET_MIN);        // small to look at, a fingertip to tap
+    targetAdd(MI_COG, 98, 182, TARGET_MIN, TARGET_MIN);        // small to look at, a fingertip to tap (and see menuTap)
   } else {
     targetAdd(MI_SOUND, 36, 62, 168, 44);
     targetAdd(MI_SETUP, 36, 114, 168, 44);
@@ -3284,6 +3301,9 @@ void openLook(unsigned long now);              // defined further down, with the
 void menuTap(float x, float y, unsigned long now) {
   menuLayout();
   int hit = targetAt(x, y);
+  // (v0.11.15) Under the four tiles there is only the gear, so a tap anywhere in that strip is meant for it. The
+  // gear's own target stays a fingertip's square, as the round-screen rules have it, and a near miss closed the menu.
+  if (hit < 0 && menuPage == 0 && y >= TILE_Y0 + 2 * TILE_H + TILE_GAP && x >= TILE_X0 && x < TILE_X0 + 2 * TILE_W + TILE_GAP) hit = MI_COG;
   uiUntil = now + MENU_OPEN_MS;
   switch (hit) {
     case MI_SNACK:
@@ -5076,7 +5096,7 @@ void drawCards(unsigned long now) {
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
 #define PACE_SLOTS 9                   // the eight screens, and "a card moving"
-struct Pace { uint32_t n, sum, unsent; uint16_t worst; uint64_t part[PP_COUNT]; };
+struct Pace { uint32_t n, sum, unsent, rows; uint16_t worst; uint64_t part[PP_COUNT]; };
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
 static const char* const SCREEN_NAME[8] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send" };
@@ -5093,16 +5113,18 @@ void paceNote(int slot, unsigned long ms) {
   if (ms > pace[slot].worst) pace[slot].worst = ms > 65535UL ? 65535 : (uint16_t)ms;
   for (int i = 0; i < PP_COUNT; i++) pace[slot].part[i] += paceLap[i];
   if (paceUnsent) pace[slot].unsent++;
+  pace[slot].rows += paceRows;
 }
 void paceReset() { memset(pace, 0, sizeof(pace)); memset(&touchTally, 0, sizeof(touchTally)); paceSkip = true; }
 void pacePrint() {
   static const char* const PART[PP_COUNT] = { "keys and network", "microphone", "touch", "other sensors", "the world's rules", "scenery", "creature and things", "foreground", "cards", "dimming", "comparing", "stretching", "sending", "the rest" };
-  Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s.%s\n", stripsOn ? "in strips (the trial way)" : "the usual way",
-                hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
+  Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s%s.%s\n", stripsOn ? "in strips" : "the old way, all at once",
+                rowsOn ? ", changed rows only (a trial)" : "", hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
   for (int i = 0; i < PACE_SLOTS; i++) {
     if (!pace[i].n) continue;
     Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
     if (pace[i].unsent) Serial.printf(" (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
+    if (rowsOn) Serial.printf("; %lu of the glass's %d rows sent per picture", (unsigned long)(pace[i].rows / pace[i].n), OUT_PX);
     Serial.println();
     Serial.print("      of that:");
     for (int k = 0; k < PP_COUNT; k++) {
@@ -5115,8 +5137,8 @@ void pacePrint() {
   if (t.downs || t.quick) {
     Serial.printf("Touches: %lu fingers down, which made %lu taps, %lu swipes, %lu long presses and %lu pettings; %lu more taps were so quick that only the lift was seen.\n",
                   (unsigned long)t.downs, (unsigned long)t.taps, (unsigned long)t.swipes, (unsigned long)t.holds, (unsigned long)t.rubs, (unsigned long)t.quick);
-    Serial.printf("  A finger was taken as gone %lu times on the touch chip's word and %lu times after 150 ms without word. %lu readings gave nothing while a finger was down. The longest wait between two readings of a finger was %lu ms.\n",
-                  (unsigned long)t.lifts, (unsigned long)t.timeouts, (unsigned long)t.silent, (unsigned long)t.gapMax);
+    Serial.printf("  A finger was taken as gone %lu times on the touch chip's word and %lu times after %d ms without word. %lu readings gave nothing while a finger was down. The longest wait between two readings of a finger was %lu ms.\n",
+                  (unsigned long)t.lifts, (unsigned long)t.timeouts, TOUCH_GONE_MS, (unsigned long)t.silent, (unsigned long)t.gapMax);
   }
   paceReset();
   Serial.println("Counting starts over now.");
@@ -5361,10 +5383,13 @@ void updateTouch(unsigned long now) {
     return;
   }
   if (tp.down && r == 0) touchTally.silent++;
-  if (tp.down && (r == -1 || now - tp.lastSeen > 150)) {   // finger is up: decide what it was
+  if (tp.down && (r == -1 || now - tp.lastSeen > TOUCH_GONE_MS)) {   // finger is up: decide what it was
     tp.down = false;
     if (r == -1) touchTally.lifts++; else touchTally.timeouts++;
-    if (touchLogOn) Serial.printf("Touch: finger gone after %lu ms (%s): ", (unsigned long)(tp.lastSeen - tp.t0), r == -1 ? "the chip said so" : "no word from the chip for 150 ms");
+    if (touchLogOn) {
+      if (r == -1) Serial.printf("Touch: finger gone after %lu ms (the chip said so): ", (unsigned long)(tp.lastSeen - tp.t0));
+      else Serial.printf("Touch: finger gone after %lu ms (no word from the chip for %d ms): ", (unsigned long)(tp.lastSeen - tp.t0), TOUCH_GONE_MS);
+    }
     if (tp.longFired || tp.stroked) {
       if (tp.longFired) touchTally.holds++; else touchTally.rubs++;
       if (touchLogOn) Serial.println(tp.longFired ? "the long press, already done" : "petting, already done");
@@ -5891,28 +5916,29 @@ void updateMic(unsigned long now) {
 // ---------- Getting the picture onto the screen ----------
 // The world is 240x240. The screen is 412x412. Each screen pixel shows the nearest world pixel.
 void buildMap() {
-  sentOK = false;                                        // (the same canvas would now look different on the glass)
+  sentOK = false; rowsKnown = false;                     // (the same canvas would now look different on the glass)
   for (int i = 0; i < OUT_PX; i++) {
     if (viewZoom) mapXY[i] = (uint8_t)(17 + i / 2);              // exact 2x: world 17..222 is visible
     else          mapXY[i] = (uint8_t)((i * WORLD) / OUT_PX);    // whole world, stretched 1.72x
   }
 }
 
-// (v0.11.13) A second way to send the picture, as a trial for the bench (serial key 2; key 1 goes back). The usual
-// way below builds the whole 412x412 picture in the big, slow memory and hands it over in one go, where the screen
-// library copies it out again piece by piece. This way builds STRIP_ROWS screen rows at a time in the fast memory,
-// already in the order the screen wants its bytes, and sends each strip as it is: nothing is copied twice. The
-// window is opened once for the whole picture and each strip carries on where the last one ended, which is how the
-// library itself sends a long picture. The picture on the glass is the same, dot for dot.
+// How the picture goes to the screen (v0.11.13 as a trial; the usual way since v0.11.15): STRIP_ROWS screen rows at
+// a time are built in the fast memory, already in the order the screen wants its bytes, and each strip is sent as
+// it is. The old way (sendRunOld below; serial key 1) builds the picture in the big, slow memory and hands it over
+// in one go, where the screen library copies it out again piece by piece: on a board that took twice as long. The
+// window is opened once and each strip carries on where the last one ended, which is how the library itself sends
+// a long picture. The picture on the glass is the same, dot for dot. Both ways take any run of screen rows, from
+// y0 up to but not including y1, so that the rows trial can use either.
 #define STRIP_ROWS 4
 alignas(16) uint16_t stripBuf[STRIP_ROWS * OUT_PX];      // 3.3 KB of the fast memory
-void presentStrips() {
+void sendRunStrips(int y0, int y1) {
   tft->startWrite();
-  tft->writeAddrWindow(0, 0, OUT_PX, OUT_PX);
+  tft->writeAddrWindow(0, y0, OUT_PX, y1 - y0);
   int prevSy = -1;
   const uint16_t* prevRow = nullptr;                     // (the last row built; in the strip before, when this is a strip's first row)
-  for (int dy = 0; dy < OUT_PX; ) {
-    int rows = OUT_PX - dy < STRIP_ROWS ? OUT_PX - dy : STRIP_ROWS;
+  for (int dy = y0; dy < y1; ) {
+    int rows = y1 - dy < STRIP_ROWS ? y1 - dy : STRIP_ROWS;
     for (int r = 0; r < rows; r++, dy++) {
       uint16_t* row = stripBuf + r * OUT_PX;
       int sy = mapXY[dy];
@@ -5938,22 +5964,11 @@ void presentStrips() {
   }
   tft->endWrite();
 }
-
-// (v0.11.14) A sum over the canvas that changes when any dot does, or when two dots change places
-uint64_t canvasSum() {
-  uint32_t a = 1, b = 0;
-  const uint16_t* end = cbuf + WORLD * WORLD;
-  for (const uint16_t* p = cbuf; p < end; p++) { a += *p; b += a; }
-  return ((uint64_t)b << 32) | a;
-}
-
-void presentFrame() {
-  if (!cbuf || !outBuf) return;
-  sentOK = false;                                        // (v0.11.14) whoever sends a picture, the one remembered is no longer the one on the glass
-  if (stripsOn) { presentStrips(); return; }
+// The old way: the rows are stretched into the big memory and handed to the screen library in one go
+void sendRunOld(int y0, int y1) {
   int prevSy = -1;
   uint16_t* prevRow = nullptr;
-  for (int dy = 0; dy < OUT_PX; dy++) {
+  for (int dy = y0; dy < y1; dy++) {
     int sy = mapXY[dy];
     uint16_t* row = outBuf + dy * OUT_PX;
     if (sy == prevSy) memcpy(row, prevRow, OUT_PX * 2);
@@ -5971,8 +5986,56 @@ void presentFrame() {
     prevSy = sy; prevRow = row;
   }
   paceMark(PP_STRETCH);
-  panel->draw16bitRGBBitmap(0, 0, outBuf, OUT_PX, OUT_PX);
+  panel->draw16bitRGBBitmap(0, y0, outBuf + (size_t)y0 * OUT_PX, OUT_PX, y1 - y0);
   paceMark(PP_SEND);
+}
+
+// (v0.11.14) A sum over the canvas that changes when any dot does, or when two dots change places
+uint64_t canvasSum() {
+  uint32_t a = 1, b = 0;
+  const uint16_t* end = cbuf + WORLD * WORLD;
+  for (const uint16_t* p = cbuf; p < end; p++) { a += *p; b += a; }
+  return ((uint64_t)b << 32) | a;
+}
+
+// (v0.11.15) A sum over one canvas row that changes when any of its dots does, or when dots change places
+uint64_t rowSumOf(int sy) {
+  uint32_t a = 1, b = 0;
+  const uint16_t* p = cbuf + sy * WORLD;
+  for (int i = 0; i < WORLD; i++) { a += p[i]; b = (b + p[i]) * 0x9E3779B5u; }
+  return ((uint64_t)b << 32) | a;
+}
+// (v0.11.15) With the rows trial on (serial key 5), a sum is kept for every canvas row as it was last sent, and
+// only the screen rows whose canvas row adds up differently now are sent, in as few runs as they make. In calm
+// weather that is one row in five; in rain it is nearly all of them and nothing is saved. Any whole picture sent
+// another way, and a change of the picture style, make the next one go out whole.
+void presentFrame() {
+  if (!cbuf || !outBuf) return;
+  sentOK = false;                                        // (v0.11.14) whoever sends a picture, the one remembered is no longer the one on the glass
+  if (!rowsOn) {
+    rowsKnown = false;
+    if (stripsOn) sendRunStrips(0, OUT_PX); else sendRunOld(0, OUT_PX);
+    paceRows = OUT_PX;
+    return;
+  }
+  uint8_t changed[WORLD];
+  bool any = false;
+  for (int sy = 0; sy < WORLD; sy++) {
+    uint64_t sum = rowSumOf(sy);
+    changed[sy] = !rowsKnown || sum != rowSum[sy];
+    rowSum[sy] = sum;
+    if (changed[sy]) any = true;
+  }
+  rowsKnown = true;
+  paceMark(PP_SAME);
+  if (!any) { paceUnsent = true; return; }
+  for (int dy = 0; dy < OUT_PX; ) {
+    if (!changed[mapXY[dy]]) { dy++; continue; }
+    int y0 = dy;
+    while (dy < OUT_PX && changed[mapXY[dy]]) dy++;
+    if (stripsOn) sendRunStrips(y0, dy); else sendRunOld(y0, dy);
+    paceRows += (uint16_t)(dy - y0);
+  }
 }
 
 // ---------- WiFi, clock, and weather ----------
@@ -6912,8 +6975,11 @@ void handleInput(unsigned long now) {
                 Serial.printf("Behind a card that covers the glass the world is %s. Counting starts over now.\n", hideOn ? "not painted, and an unchanged picture is not sent again (as built)" : "painted and every picture is sent, as before v0.11.14 (key 4 or a restart goes back)"); break;
       case '3': touchLogOn = !touchLogOn;                    // (v0.11.13) every touch printed as it happens
                 Serial.println(touchLogOn ? "Touch log on: every touch is printed as the toy sees it, in world dots (0 to 239 across and down). Key 3 again, or a restart, switches it off." : "Touch log off."); break;
-      case '1': case '2': stripsOn = (ch == '2'); paceReset();   // (v0.11.13) a trial for the bench: the picture sent in strips, or the usual way
-                Serial.printf("The picture is now sent %s. Counting starts over now.\n", stripsOn ? "in strips (the trial way; key 1 or a restart goes back)" : "the usual way (all at once)"); break;
+      case '1': case '2': case '5':                          // (v0.11.13, v0.11.15) for the bench: 1 the picture the old way, all at once; 2 in strips,
+                stripsOn = ch != '1'; rowsOn = ch == '5';    //   as it is from the start; 5 in strips, and only the rows that changed (a trial)
+                rowsKnown = false; paceReset();
+                Serial.printf("The picture is now sent %s. Counting starts over now.\n",
+                              rowsOn ? "in strips, changed rows only (a trial; key 2 or a restart goes back)" : stripsOn ? "in strips (the usual way)" : "the old way, all at once (key 2 or a restart goes back)"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -6969,7 +7035,8 @@ void setup() {
   prefs.begin("world", false);
   viewZoom = prefs.getBool("zoom", VIEW_ZOOM);
   buildMap();
-  stripsOn = STRIPS_DEFAULT;               // (v0.11.13) the strips trial never outlasts a restart
+  stripsOn = STRIPS_DEFAULT;               // (v0.11.13) what the bench keys 1, 2 and 5 switched never outlasts a restart
+  rowsOn = false; rowsKnown = false;
   touchLogOn = false;                      // nor does the touch log
   hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
   canvas.fillScreen(TFT_BLACK);
@@ -7089,7 +7156,7 @@ void setup() {
 void loop() {
   if (napping) { napStep(); return; }
   unsigned long now = millis();
-  memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceUnsent = false; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
+  memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceUnsent = false; paceRows = 0; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
   float dt = (now - lastFrame) / 1000.0f;
   if (dt > 0.1f) dt = 0.1f;
   lastFrame = now;
@@ -7180,7 +7247,8 @@ void loop() {
   paceMark(PP_CARDS);
   { uint32_t d = paceDimUs < paceLap[PP_CARDS] ? paceDimUs : paceLap[PP_CARDS];        // the dimming, which has its own stopwatch,
     paceLap[PP_CARDS] -= d; paceLap[PP_DIM] += d; }                                    // is taken out of the cards' time
-  if (hidden && stillOn) {                               // (v0.11.14) a card that covers the glass, unchanged since it was sent, is not sent again
+  if (hidden && stillOn && !rowsOn) {                    // (v0.11.14) a card that covers the glass, unchanged since it was sent, is not sent again
+                                                         // (with the rows trial on, every screen gets that from the row sums)
     uint64_t sum = canvasSum();
     bool same = sentOK && sum == sentSum;
     paceMark(PP_SAME);

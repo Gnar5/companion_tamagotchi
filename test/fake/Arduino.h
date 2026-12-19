@@ -85,6 +85,8 @@ namespace sim {
   inline long gwAt = -1;                      // dots in the open window so far (-1: no window open)
   inline bool gwWriting = false; inline uint32_t gwSum = 0;
   inline long gwCalls = 0;                    // how many separate sends the last whole picture took
+  inline long bands = 0, bandRows = 0;        // (v0.11.15) windows filled that were less than the whole glass, and the rows in them
+  inline long narrow = 0;                     // windows that were not the full width of the glass
   inline long gwCallsNow = 0;
   // the microsecond clock: the millisecond clock times a thousand, plus what the checks add at every reading
   inline unsigned long usExtra = 0, usPerCall = 0;
@@ -652,6 +654,8 @@ class Arduino_GFX {
     if (sim::gwAt >= 0) {
       if (sim::gwAt != (long)sim::gwW * sim::gwH) sim::glassFault("a window left before it was full");
       else if (sim::gwW == 412 && sim::gwH == 412) { sim::frameSum = sim::gwSum; sim::frames++; sim::gwCalls = sim::gwCallsNow; }
+      else { sim::bands++; sim::bandRows += sim::gwH; }
+      if (sim::gwX != 0 || sim::gwW != 412) sim::narrow++;
     }
     sim::gwAt = -1; sim::gwWriting = false;
   }
