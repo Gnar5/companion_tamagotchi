@@ -13,6 +13,7 @@ extern "C" {                                        // the certificate bundle th
 #include SKETCH
 // What the sketch itself starts with, read before any boot() changes them for the checks
 static const bool slideOnAsShipped = slideOn, stripsOnAsShipped = stripsOn, rowsOnAsShipped = rowsOn;
+static const int polishAsShipped = polish;
 
 static int g_checks = 0, g_fails = 0;
 static bool halted = false;
@@ -1812,7 +1813,7 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP12345";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP123456";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
   ownTricksOn = true;                                  // and so are tricks of its own
   slideOn = getenv("SOAK_SLIDES") ? true : slideOnAsShipped;   // cards as on a unit (at once, since v0.11.13); SOAK_SLIDES=1: rising and leaving
@@ -1923,6 +1924,37 @@ static void t_pictures() {
   for (int i = 0; i < 6; i++) { trickBusyUntil = 0; doTrick(millis()); run(350); char name[32]; snprintf(name, sizeof(name), "trick_%d", i); dumpFrame(name); run(3200); }
 }
 
+
+
+// ---------- pictures of the world at each step of the polish (not checks) ----------
+static void t_pictures_world() {
+  bootLive(12); addXp(600);
+  const float hours[3] = { 12.5f, 18.4f, 23.0f }; const char* hn[3] = { "noon", "dusk", "night" };
+  const char* lvEnv = getenv("POLISH"); int lv0 = lvEnv ? atoi(lvEnv) : 0, lv1 = lvEnv ? atoi(lvEnv) : 3;
+  for (int lv = lv0; lv <= lv1; lv++) for (int sc = 0; sc < 4; sc++) for (int h = 0; h < 3; h++) {
+    polish = (uint8_t)lv;
+    setHour(hours[h]); setScene(sc); setPet(sc); autoWeather = false; setWeather(W_CLEAR); awakeUntil = millis() + 3600000UL; noNaps = true;
+    run(4000); pet.x = 112; pet.dir = 1; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; labelUntil = 0; sayUntil = 0; bubbleUntil = 0;
+    run(1500); labelUntil = 0;
+    // (step 3's birds, star and aeroplane come and go with the time: wait for one to be in the picture)
+    if (lv == 3) { const float every = h == 0 ? 46.0f : (sc == 3 ? 67.0f : 83.0f), at = h == 0 ? 7.0f : (sc == 3 && h ? 9.0f : 0.45f);
+      for (int i = 0; i < 4000; i++) { float t = fmodf(nowS, every); if (fabsf(t - at) < 0.04f) break; run(1); } }
+    char name[48]; snprintf(name, sizeof(name), "world%d_%s_%s", lv, SCENE_NAME[sc], hn[h]); dumpFrame(name);
+  }
+  // weather over step 2 and 3: clouds with an underside, snow over the small things, the cabin's smoke
+  for (int lv = 0; lv <= 3; lv += 3) {
+    polish = (uint8_t)lv;
+    setHour(12.5f); setScene(0); setPet(0); setWeather(W_CLOUDY); run(6000); pet.x = 112; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; labelUntil = 0; run(900); labelUntil = 0;
+    { char name[48]; snprintf(name, sizeof(name), "wx%d_desert_cloudy", lv); dumpFrame(name); }
+    setScene(1); setPet(1); setWeather(W_SNOW); run(20000); pet.x = 112; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; labelUntil = 0; run(900); labelUntil = 0;
+    { char name[48]; snprintf(name, sizeof(name), "wx%d_northwest_snow", lv); dumpFrame(name); }
+    setScene(2); setPet(2); setWeather(W_RAIN); run(9000); labelUntil = 0; run(300); labelUntil = 0;
+    { char name[48]; snprintf(name, sizeof(name), "wx%d_beach_rain", lv); dumpFrame(name); }
+    setScene(3); setPet(3); setWeather(W_FOG); run(6000); pet.x = 112; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; labelUntil = 0; run(900); labelUntil = 0;
+    { char name[48]; snprintf(name, sizeof(name), "wx%d_city_fog", lv); dumpFrame(name); }
+  }
+  polish = (uint8_t)polishAsShipped;
+}
 
 // ---------- v0.11.0: touch, status card, messages that wait, back-off, the check-in report, the setup page ----------
 static void drawNow() { sim::texts.clear(); run(60); }                    // draw a fresh frame, remembering its text
@@ -5986,6 +6018,276 @@ static void t_v1115_rows() {
     CHECK(!rowsOn && stripsOn, "a restart switches the trial off: it never outlasts one"); }
 }
 
+// ---------- v0.11.16: the world's polish, a step at a time ----------
+// The state of the world without its picture: what the picture is drawn from, and what the next picture depends on
+static uint64_t stateDigest() {
+  uint64_t h = 1469598103934665603ULL;
+  h = mix(h, bitsOf(pet.x)); h = mix(h, (uint64_t)pet.dir); h = mix(h, (uint64_t)pet.mode); h = mix(h, bitsOf(pet.tx)); h = mix(h, (uint64_t)pet.nextAt);
+  h = mix(h, petInside); h = mix(h, bitsOf(doorAnim)); h = mix(h, bitsOf(petLift)); h = mix(h, bitsOf(buddyX)); h = mix(h, (uint64_t)hideState); h = mix(h, gameOn);
+  for (auto& c : clouds) h = mix(h, bitsOf(c.x));
+  for (int i = 0; i < NPART; i++) { h = mix(h, bitsOf(parts[i].x)); h = mix(h, bitsOf(parts[i].y)); h = mix(h, bitsOf(parts[i].v)); }
+  for (auto& f : fx) { h = mix(h, f.on); h = mix(h, bitsOf(f.x)); h = mix(h, bitsOf(f.y)); h = mix(h, bitsOf(f.life)); }
+  h = mix(h, ball.on); h = mix(h, bitsOf(ball.x)); h = mix(h, bitsOf(ball.y)); h = mix(h, treat.on); h = mix(h, bitsOf(treat.x)); h = mix(h, bitsOf(treat.y));
+  h = mix(h, bitsOf(needFood)); h = mix(h, bitsOf(needFun)); h = mix(h, bitsOf(needLove)); h = mix(h, bitsOf(xpF));
+  h = mix(h, (uint64_t)weather); h = mix(h, (uint64_t)scene); h = mix(h, (uint64_t)ui); h = mix(h, (uint64_t)sim::ms); h = mix(h, bitsOf(dayHour));
+  h = mix(h, bitsOf(snowAmt)); h = mix(h, bitsOf(wetAmt)); h = mix(h, bitsOf(cloudAmt));
+  return h;
+}
+// Some minutes in the world: touched, fed, played with, through weather, the four scenes, bedtime and the hop game.
+// One digest of the state after every loop, and at the end the next number the random generator would give.
+static std::vector<uint64_t> worldScenario() {
+  std::vector<uint64_t> d;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) { run(1); d.push_back(stateDigest()); } };
+  goTo(UI_WORLD); setWeather(W_CLEAR); setHour(12.5f); loops(60);
+  tap(pet.x, groundY(pet.x) - 15); loops(40);                                    // a boop
+  rub(900); loops(30);                                                           // petting
+  holdAt(120, 60, 1100); menuPick(MI_SNACK); loops(150);                         // a snack
+  swipe(120, 150, 120, 60, 200); loops(120);                                     // a swipe up
+  tap(60, 190); loops(90);                                                       // a tap on the ground
+  setWeather(W_CLOUDY); loops(60); setWeather(W_STORM); loops(150); setWeather(W_SNOW); loops(90); setWeather(W_COLD); loops(60);
+  setWeather(W_WIND); loops(40); setWeather(W_FOG); loops(40); setWeather(W_CLEAR); loops(40);
+  for (int sc = 1; sc < 4; sc++) { setScene(sc); loops(70); }
+  setScene(1); setHour(18.4f); loops(70);
+  setHour(23.0f); awakeUntil = 0; loops(260);                                    // bedtime: it goes indoors
+  setHour(8.0f); loops(120);
+  setScene(0); setHour(12.5f); loops(60);
+  holdAt(120, 60, 1100); menuPick(MI_PLAY); loops(40); tap(120, 120); loops(25); tap(120, 120); loops(160);   // the hop game
+  d.push_back((uint64_t)rand());
+  return d;
+}
+// The scenario twice from the very same start, once as the world was and once at this step of the polish (a copy of
+// this process takes one course, the process itself the other): the loop where their states first differ, or -1
+static long polishCourses(int step, size_t* loops) {
+  std::string path = sim::dir + "/course_plain.bin";
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    polish = 0;
+    std::vector<uint64_t> d = worldScenario();
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f) { fwrite(d.data(), 8, d.size(), f); fclose(f); }
+    fflush(stdout); _exit(0);
+  }
+  int st = 0; waitpid(pid, &st, 0);
+  polish = (uint8_t)step;
+  std::vector<uint64_t> on = worldScenario();
+  polish = 0;
+  std::vector<uint64_t> off(on.size() + 8);
+  FILE* f = fopen(path.c_str(), "rb"); size_t n = f ? fread(off.data(), 8, off.size(), f) : 0; if (f) fclose(f);
+  off.resize(n);
+  if (loops) *loops = on.size();
+  if (off.size() != on.size()) return -2;
+  for (size_t i = 0; i < on.size(); i++) if (on[i] != off[i]) return (long)i;
+  return -1;
+}
+// How many canvas dots in a box are exactly this color
+static long dotsOf(Col c, int x0, int y0, int x1, int y1) {
+  uint16_t k = c565(c), want = (uint16_t)((k >> 8) | (k << 8));
+  long n = 0;
+  for (int y = y0 < 0 ? 0 : y0; y <= y1 && y < 240; y++) for (int x = x0 < 0 ? 0 : x0; x <= x1 && x < 240; x++) if (cbuf[y * 240 + x] == want) n++;
+  return n;
+}
+static long paintedBy(void (*fn)()) { long p0 = sim::dotsPainted; fn(); return sim::dotsPainted - p0; }
+
+static void t_v1116_polish() {
+  CHECK(polishAsShipped == 3, "as the sketch is built the world has all three steps of its polish");
+  slideBoot(7); slideOn = false; run(100);
+  CHECK(polish == 3, "and so it has after a start");
+  // key 6 goes round the steps
+  { sim::serialOut.clear(); key('6');
+    CHECK(polish == 0 && said("World polish: step 0 of 3 (off: the world as it was). Counting starts over now."), "serial key 6: off, the world as it was");
+    key('6'); CHECK(polish == 1 && said("World polish: step 1 of 3 (grounded: shadows, the ground's depth, a glow round sun and moon)."), "again: step 1, grounded");
+    key('6'); CHECK(polish == 2 && said("World polish: step 2 of 3 (and depth:"), "again: step 2, depth");
+    key('6'); CHECK(polish == 3 && said("World polish: step 3 of 3 (and life:") && said("as built)"), "again: step 3, life, as built"); }
+  // at step 0 none of the new pieces paints a dot
+  { polish = 0; goTo(UI_WORLD); setHour(12.5f); run(100);
+    long a = paintedBy([] { groundShadow(100, 12, 3); }), b = paintedBy(drawSkyLife), c = paintedBy(drawGroundLife), e = paintedBy(drawShootingStar);
+    CHECK(a + b + c + e == 0, "at step 0 the shadows and the life in the sky and on the ground paint nothing"); }
+  // ----- step 1: grounded -----
+  polish = 1; level = 3;                                 // (no buddy yet: its shadow would be counted with the creature's)
+  setScene(0); setWeather(W_CLEAR); setHour(12.5f); parkPet(104); run(300);
+  { int gy = (int)groundY(104);
+    auto underPet = [&]() { return dotsOf(shadowCol(), 80, gy - 10, 128, gy + 12); };
+    auto widthUnderPet = [&]() { uint16_t k = c565(shadowCol()), want = (uint16_t)((k >> 8) | (k << 8)); int lo = 999, hi = -1;
+      for (int y = gy - 10; y <= gy + 12; y++) for (int x = 80; x <= 128; x++) if (cbuf[y * 240 + x] == want) { if (x < lo) lo = x; if (x > hi) hi = x; }
+      return hi < 0 ? 0 : hi - lo + 1; };
+    long standing = underPet(); int wide = widthUnderPet();
+    CHECK(standing > 60 && wide >= 30, "the creature has a shadow on the ground under it, wider than its feet");
+    polish = 0; run(1); long without = underPet(); polish = 1; run(1);
+    CHECK(without == 0, "(which is not there at step 0)");
+    { long above = 0; uint16_t k = c565(shadowCol()), want = (uint16_t)((k >> 8) | (k << 8));       // the ground slopes here: nothing of the shadow shows above its line
+      for (int x = 80; x <= 128; x++) for (int y = gy - 12; y < (int)groundY((float)x); y++) if (cbuf[y * 240 + x] == want) above++;   // (above where band() begins the ground in that column)
+      CHECK(above == 0, "it lies on the slope: no dot of it shows above the ground's edge"); }
+    // drawn again by hand over fresh ground, to try what the loop would take a while to bring about
+    auto redraw = [&]() { drawGround(); drawPet(millis()); return underPet(); };
+    long fresh = underPet(), again = redraw();            // (the picture the loop just drew, and the same moment drawn by hand)
+    petLift = 24; long hopping = redraw(); int wideHop = widthUnderPet(); petLift = 0;
+    CHECK(again == fresh && hopping > 0 && wideHop * 18 <= wide * 10, "a hop off the ground: the shadow stays below, little more than half as wide");
+    petInside = true; doorAnim = 1.0f; long indoors = redraw();
+    petInside = false; doorAnim = 0;
+    CHECK(indoors == 0, "indoors it casts none");
+    parkPet(150); run(60);
+    CHECK(dotsOf(shadowCol(), 130, (int)groundY(150) - 10, 170, (int)groundY(150) + 12) > 60 && underPet() == 0, "it goes where the creature goes");
+    parkPet(104); run(60); }
+  level = 7;
+  { // how dark, and which way
+    setHour(12.5f); run(60); Col g = groundCol, noon = shadowCol(); float leanNoon = shadowLean();
+    float dNoon = fabsf(g.r - noon.r) + fabsf(g.g - noon.g) + fabsf(g.b - noon.b);
+    setHour(8.0f); run(60); float leanAm = shadowLean();
+    setHour(16.0f); run(60); float leanPm = shadowLean();
+    setHour(23.5f); run(200); g = groundCol; Col night = shadowCol(); float dNight = fabsf(g.r - night.r) + fabsf(g.g - night.g) + fabsf(g.b - night.b);
+    CHECK(dNoon > 25 && dNight > 2 && dNight < dNoon * 0.6f, "shadows are strongest at noon and faint by night");
+    CHECK(leanAm > 0.4f && leanPm < -0.4f && fabsf(leanNoon) < 0.2f, "they lean away from the sun: to the right in the morning, to the left in the afternoon, straight under at noon");
+    setHour(12.5f); setWeather(W_CLOUDY); run(4000); g = groundCol; Col dull = shadowCol(); float dDull = fabsf(g.r - dull.r) + fabsf(g.g - dull.g) + fabsf(g.b - dull.b);
+    CHECK(dDull < dNoon * 0.75f, "and they are softer under cloud");
+    setWeather(W_CLEAR); run(4000); }
+  { // every scene: its prop and its home stand on a shadow, and so does the buddy
+    int props = 0, homes = 0;
+    for (int sc = 0; sc < SC_COUNT; sc++) {
+      setScene(sc); setWeather(W_CLEAR); setHour(12.5f); parkPet(112); run(200);
+      float px = propX() + (sc == SC_BEACH ? 8 : (sc == SC_CITY ? 4 : 0)), gy = sc == SC_CITY ? 180 : groundY(px);
+      if (dotsOf(shadowCol(), (int)px - 12, (int)gy - 1, (int)px + 12, (int)gy + 7) > 4) props++; else printf("      no shadow under the prop in scene %d\n", sc);
+      float hx = houseX(), hy = sc == SC_CITY ? 180 : groundY(hx);
+      if (dotsOf(shadowCol(), (int)hx - 36, (int)hy - 1, (int)hx + 36, (int)hy + 13) > 20) homes++; else printf("      no shadow under the home in scene %d\n", sc);
+    }
+    CHECK(props == SC_COUNT && homes == SC_COUNT, "in every scene the cactus, tree, palm or lamp and the home each stand on a shadow");
+    setScene(0); parkPet(104); run(60);
+    { const int bx = 133, by = (int)groundY((float)bx);             // open ground: clear of the creature's shadow, the cactus's and the home's
+      auto buddyShadow = [&]() { drawGround(); buddyX = (float)bx; buddyLift = 0; drawBuddy(); return dotsOf(shadowCol(), bx - 9, by - 2, bx + 9, by + 8); };
+      long with = buddyShadow(); polish = 0; long without = buddyShadow(); polish = 1; run(1);
+      CHECK(level >= LV_BUDDY && with > 8 && without == 0, "and so does its little buddy, on open ground where no other shadow falls"); } }
+  { // the ground: a nearer tone and a lit edge; sun and moon: a glow
+    setScene(0); setHour(12.5f); run(60);
+    uint16_t far1 = cbuf[((int)groundY(120) + 8) * 240 + 120], near1 = cbuf[236 * 240 + 120];
+    polish = 0; run(1); uint16_t far0 = cbuf[((int)groundY(120) + 8) * 240 + 120], near0 = cbuf[236 * 240 + 120]; polish = 1; run(1);
+    CHECK(far0 == near0 && far1 == far0 && near1 != far1, "the ground toward the bottom of the glass is a shade deeper than the ground behind (it was one flat color)");
+    float sunP = (dayHour - 6.0f) / 12.0f, sx = 120 - 105 * cosf(sunP * PI), sy = 158 - 120 * sinf(sunP * PI);
+    Col halo = blend(skyAt(sy), { 255, 236, 150 }, 0.32f);
+    long ring = dotsOf(halo, (int)sx - 22, (int)sy - 22, (int)sx + 22, (int)sy + 22);
+    setWeather(W_HOT); run(4000);
+    float hotP = (dayHour - 6.0f) / 12.0f, hx = 120 - 105 * cosf(hotP * PI), hy = 158 - 120 * sinf(hotP * PI);          // (the hot sky is another color: the glow's colors are worked out afresh)
+    long hot = dotsOf(blend(skyAt(hy), { 255, 236, 150 }, 0.32f), (int)hx - 34, (int)hy - 34, (int)hx + 34, (int)hy + 34)
+             + dotsOf(blend(skyAt(hy), { 255, 240, 170 }, 0.14f), (int)hx - 34, (int)hy - 34, (int)hx + 34, (int)hy + 34);
+    long own = dotsOf(blend(skyAt(hy), { 255, 190, 80 }, 0.5f), (int)hx - 34, (int)hy - 34, (int)hx + 34, (int)hy + 34);
+    CHECK(ring > 200 && hot == 0 && own > 200, "a glow round the sun (and none added on a hot day, when the sun already has its own)");
+    setWeather(W_CLEAR); run(4000); }
+  // ----- step 2: depth -----
+  polish = 2;
+  { int farOk = 0, detailOk = 0, snowOk = 0;
+    for (int sc = 0; sc < SC_COUNT; sc++) {
+      setScene(sc); setWeather(W_CLEAR); setHour(12.5f); parkPet(112); run(200);
+      long p2 = paintedBy(sceneBack); polish = 1; long p1 = paintedBy(sceneBack); polish = 2;
+      if (p2 > p1 + 300) farOk++; else printf("      scene %d: the far layer adds %ld dots\n", sc, p2 - p1);
+      if (paintedBy(groundDetails) > 20) detailOk++;
+      float keep = snowAmt; snowAmt = 0.8f; if (paintedBy(groundDetails) == 0) snowOk++; snowAmt = keep;
+    }
+    CHECK(farOk == SC_COUNT, "every scene has something farther off behind it: mesas, a second range, deeper water and a sail, more of the town");
+    CHECK(detailOk == SC_COUNT && snowOk == SC_COUNT, "and small things on its ground, which a cover of snow hides");
+    setScene(0); setWeather(W_CLOUDY); run(5000);
+    long c2 = paintedBy([] { drawClouds(0); }); polish = 1; long c1 = paintedBy([] { drawClouds(0); }); polish = 2;
+    CHECK(cloudAmt > 0.5f && c2 > c1 + 500, "clouds have an underside");
+    setWeather(W_CLEAR); run(5000); }
+  // ----- step 3: life, each kind in its own time and place (the routines are asked directly, with the clock set by hand) -----
+  polish = 3;
+  { goTo(UI_WORLD); setScene(0); setWeather(W_CLEAR); run(100);
+    float keepS = nowS, keepDay = dayAmt, keepCloud = cloudAmt, keepSnow = snowAmt; Weather keepW = weather; uint8_t keepScene = (uint8_t)scene;
+    auto at = [&](int sc, Weather w, float day, float cloud, float t) { scene = (Scene)sc; weather = w; dayAmt = day; cloudAmt = cloud; nowS = t; };
+    // birds
+    at(SC_DESERT, W_CLEAR, 1, 0, 46 * 5 + 7); long birds = paintedBy(drawSkyLife);
+    at(SC_DESERT, W_CLEAR, 1, 0, 46 * 5 + 30); long none = paintedBy(drawSkyLife);
+    at(SC_DESERT, W_RAIN, 1, 1, 46 * 5 + 7); long rain = paintedBy(drawSkyLife);
+    at(SC_DESERT, W_CLEAR, 0.2f, 0, 46 * 5 + 7); long dark = paintedBy(drawSkyLife);
+    CHECK(birds > 20 && none == 0 && rain == 0 && dark == 0, "birds cross by day in calm air, for part of every 46 seconds; not in rain, not after dark");
+    // a shooting star
+    at(SC_DESERT, W_CLEAR, 0, 0, 83 * 4 + 0.4f); long star = paintedBy(drawShootingStar);
+    at(SC_DESERT, W_CLEAR, 0, 0, 83 * 4 + 5); long later = paintedBy(drawShootingStar);
+    at(SC_DESERT, W_CLEAR, 0, 0.6f, 83 * 4 + 0.4f); long clouded = paintedBy(drawShootingStar);
+    at(SC_DESERT, W_CLEAR, 0.6f, 0, 83 * 4 + 0.4f); long byDay = paintedBy(drawShootingStar);
+    CHECK(star > 10 && later == 0 && clouded == 0 && byDay == 0, "a shooting star on a clear night, for under a second in every 83; not under cloud, not by day");
+    // an aeroplane's light over the city
+    at(SC_CITY, W_CLEAR, 0.1f, 0, 67 * 3 + 9); long plane = paintedBy(drawSkyLife);
+    at(SC_DESERT, W_CLEAR, 0.1f, 0, 67 * 3 + 9); long elsewhere = paintedBy(drawSkyLife);
+    at(SC_CITY, W_CLEAR, 0.1f, 0, 67 * 3 + 40); long gone = paintedBy(drawSkyLife);
+    CHECK(plane == 4 && elsewhere == 0 && gone == 0, "over the city by night an aeroplane's light crosses (two pixels square), and only there");
+    // fireflies and butterflies
+    long ffNW = 0, ffCity = 0, ffDay = 0, bfDay = 0, bfCity = 0, bfCold = 0, bfNight = 0;
+    for (int i = 0; i < 60; i++) {
+      float t = 1000 + i * 0.37f;
+      at(SC_NORTHWEST, W_CLEAR, 0.2f, 0, t); ffNW += paintedBy(drawGroundLife);
+      at(SC_CITY, W_CLEAR, 0.2f, 0, t); ffCity += paintedBy(drawGroundLife);
+      at(SC_NORTHWEST, W_CLEAR, 0.5f, 0, t); ffDay += paintedBy(drawGroundLife);
+      at(SC_DESERT, W_CLEAR, 1, 0, t); bfDay += paintedBy(drawGroundLife);
+      at(SC_CITY, W_CLEAR, 1, 0, t); bfCity += paintedBy(drawGroundLife);
+      at(SC_DESERT, W_COLD, 1, 0, t); bfCold += paintedBy(drawGroundLife);
+      at(SC_BEACH, W_CLEAR, 0.2f, 0, t); bfNight += paintedBy(drawGroundLife);
+    }
+    CHECK(ffNW > 100 && ffCity == 0 && ffDay == 0, "fireflies after sundown in the Northwest (and the desert); none in the city, none while it is light");
+    CHECK(bfDay > 500 && bfCity == 0 && bfCold == 0 && bfNight == 0, "butterflies by day; none in the city, none in the cold, none at night (the beach has no fireflies either)");
+    // smoke from the cabin
+    bool keepIn = petInside; float keepDoor = doorAnim; PetMode keepMode = pet.mode;
+    at(SC_NORTHWEST, W_SNOW, 0.5f, 1, 500); petInside = false; long smokeSnow = paintedBy(drawGroundLife);
+    at(SC_NORTHWEST, W_CLEAR, 0.5f, 0, 500); long smokeClear = paintedBy(drawGroundLife);
+    at(SC_NORTHWEST, W_CLEAR, 0.5f, 0, 500); petInside = true; doorAnim = 1; pet.mode = P_HIDE; long smokeHome = paintedBy(drawGroundLife);
+    pet.mode = P_SLEEP; long smokeAsleep = paintedBy(drawGroundLife);
+    at(SC_DESERT, W_COLD, 0.5f, 0, 500); petInside = false; long smokeDesert = paintedBy(drawGroundLife);
+    petInside = keepIn; doorAnim = keepDoor; pet.mode = keepMode;
+    CHECK(smokeSnow > 20 && smokeClear == 0 && smokeHome > 20 && smokeAsleep == 0 && smokeDesert == 0,
+          "smoke from the cabin's chimney in snow or cold, or when it is at home and awake; not while it sleeps there (the z's rise from the chimney then), and only the cabin has a chimney");
+    scene = (Scene)keepScene; weather = keepW; dayAmt = keepDay; cloudAmt = keepCloud; snowAmt = keepSnow; nowS = keepS; run(100); }
+  // ----- the polish changes the picture and nothing else -----
+  { size_t n = 0; long diff = polishCourses(3, &n);
+    if (diff != -1) printf("      the two courses differ at loop %ld of %zu\n", diff, n);
+    CHECK(n > 1800 && diff == -1, "the same minutes in the world (touched, fed, through weather, four scenes, bedtime, the hop game) at step 0 and at step 3: after every loop the world's state is the same, and so is the next random number"); }
+  // ----- nothing of it is painted behind a card that covers the glass -----
+  { long same = 0, tried = 0;
+    for (float hour : { 12.5f, 23.0f }) for (int sc = 0; sc < SC_COUNT; sc++) for (Weather w : { W_CLEAR, W_SNOW, W_CLOUDY }) {
+      setHour(hour); setScene(sc); setWeather(w); goTo(UI_THREAD); stillOn = false; run(200);
+      polish = 0; long p0 = sim::dotsPainted; pictures(4); long plain = sim::dotsPainted - p0;
+      polish = 3; p0 = sim::dotsPainted; pictures(4); long full = sim::dotsPainted - p0;
+      tried++; if (plain == full && plain > 4 * 57600) same++; else printf("      under the mail, scene %d: %ld dots at step 0, %ld at step 3\n", sc, plain, full);
+    }
+    stillOn = true; goTo(UI_WORLD); setScene(0); setWeather(W_CLEAR); setHour(12.5f); run(200);
+    CHECK(tried == 24 && same == 24, "under the mail, by day and by night, in every scene and three kinds of weather: step 3 paints not one dot more than step 0 (the card's own)"); }
+  // ----- what it costs: dots painted for a picture of the world, by step -----
+  { long worst = 0; int inOrder = 0;
+    for (int sc = 0; sc < SC_COUNT; sc++) {
+      long dots[4];
+      for (int st = 0; st < 4; st++) { polish = (uint8_t)st; setScene(sc); setWeather(W_CLEAR); setHour(12.5f); parkPet(112); run(300); long p0 = sim::dotsPainted; pictures(30); dots[st] = (sim::dotsPainted - p0) / 30; }
+      printf("    %-10s dots painted a picture: %ld as it was, %ld grounded, %ld with depth, %ld with life (+%ld%%)\n", SCENE_NAME[sc], dots[0], dots[1], dots[2], dots[3], (dots[3] - dots[0]) * 100 / dots[0]);
+      if ((dots[3] - dots[0]) * 100 / dots[0] > worst) worst = (dots[3] - dots[0]) * 100 / dots[0];
+      // the order of the steps is tried on one and the same moment, drawn by hand at each step: the measures above are a second or so
+      // apart, and the clouds and the creature move in between (a step that adds nothing just then, like birds, would look cheaper by a few dots)
+      long one[4]; unsigned long t = millis();
+      for (int st = 0; st < 4; st++) { polish = (uint8_t)st; long p0 = sim::dotsPainted;
+        drawSky(t); sceneBack(); drawClouds(0); drawSkyLife(); drawGround(); sceneProps(); drawPet(t); drawBuddy(); drawBall(); drawGroundLife();
+        one[st] = sim::dotsPainted - p0; }
+      if (one[1] > one[0] && one[2] > one[1] && one[3] >= one[2]) inOrder++;
+      else printf("      %s, one moment: %ld, %ld, %ld, %ld dots by step\n", SCENE_NAME[sc], one[0], one[1], one[2], one[3]);
+    }
+    polish = 0;
+    CHECK(worst <= 25 && inOrder == SC_COUNT, "each step paints more than the one before (the first two always; the third, life, when something of it is about), and all three together add at most a quarter to the dots painted for a picture of the world"); }
+  // the stopwatch: pictures by whether the WiFi radio was on. The radio is on from the loop in which the sketch switches it on for a
+  // visit to the internet until the one in which it switches it off: here a visit that finds no network, so the radio stays on, waiting
+  { polish = 3; goTo(UI_WORLD); run(200);
+    bool hadWifi = haveWifi, inRange = sim::wifiInRange;
+    haveWifi = false; bool offBefore = !wifiBusy;           // (no visit of its own while the first six are counted)
+    paceClear(); sim::micWaitMs = 20; pictures(6);
+    haveWifi = true; sim::wifiSaved = true; sim::wifiInRange = false; fetchNow = true; sim::micWaitMs = 50; pictures(4); sim::micWaitMs = 0;
+    bool onDuring = wifiBusy;
+    CHECK(offBefore && onDuring && pace[UI_WORLD].n == 10 && pace[UI_WORLD].nOn == 4 && pace[UI_WORLD].sumOn == 200 && pace[UI_WORLD].sum == 320, "the stopwatch files each picture by whether the WiFi radio was on: from the loop that switches it on for a visit to the internet");
+    sim::serialOut.clear(); key('P');
+    CHECK(said("the world: 32 ms on average, 50 at most, over 10 pictures") && said("      with WiFi on: 50 ms over 4 pictures; with it off: 20 ms over 6"), "serial key P: under each screen, its pictures with WiFi on and with it off");
+    sim::serialOut.clear(); bool gaveUp = false;            // no network: after 20 seconds it gives up and switches the radio off
+    for (int i = 0; i < 700 && !gaveUp; i++) { run(1); gaveUp = said("WiFi did not connect"); }
+    bool offAfter = gaveUp && !wifiBusy;                    // (looked at in that very loop: the next may start a visit for waves)
+    haveWifi = false; paceClear(); pictures(5); sim::serialOut.clear(); key('P');
+    CHECK(offAfter && said("      WiFi was off for all of them"), "until the loop that switches it off; and when it was one or the other throughout, P says so");
+    haveWifi = hadWifi; sim::wifiInRange = inRange; }
+  // a restart puts the step back as built
+  polish = 0; boot(); run(300);
+  CHECK(polish == 3, "a restart puts the polish back as built: a step chosen from the bench never outlasts one");
+}
+
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
@@ -6131,10 +6433,12 @@ static std::vector<Test> tests = {
   { "v0.11.13: the touch tally and log", { t_v1113_touchlog } },
   { "v0.11.14: behind a card that covers the glass the world is not painted", { t_v1114_hidden, t_v1114_hidden_slides } },
   { "v0.11.14: a picture that has not changed is not sent again", { t_v1114_still } },
+  { "pictures: world", { t_pictures_world } },
   { "v0.11.15: the picture goes in strips from the start", { t_v1115_strips } },
   { "v0.11.15: a finger is taken as gone after 90 ms without word", { t_v1115_touch } },
   { "v0.11.15: under the menu's tiles every tap is the gear's", { t_v1115_gear } },
   { "v0.11.15: only the rows that changed are sent (a trial)", { t_v1115_rows } },
+  { "v0.11.16: the world's polish, a step at a time", { t_v1116_polish } },
 };
 
 int main(int argc, char** argv) {

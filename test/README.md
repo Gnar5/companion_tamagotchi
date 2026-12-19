@@ -9,6 +9,7 @@ This compiles the real sketch on a computer against fake hardware and checks how
 ./run.sh pictures        # save frames to out/ to look at
 ./run.sh "pictures: v0.11"   # the screens v0.11.0 and v0.11.1 changed (status card pages, a waiting message, a long note, hints, the nub, its own lines)
 ./run.sh "v0.11.1"           # only the checks that came with v0.11.1
+./run.sh "pictures: world"   # the four scenes at noon, dusk and night at each step of the world's polish (POLISH=3 for one step), and in four kinds of weather
 SOAK_DEMO=1 SOAK_SEED=2 ./run.sh soak     # the soak in demo mode, with another seed
 SOAK_NAPS=1 SOAK_MIN=600 ./run.sh soak    # a long soak that leaves it alone now and then, so it naps
 SOAK_SLIDES=1 ./run.sh soak               # the soak with cards rising and leaving (off on a unit since v0.11.13)

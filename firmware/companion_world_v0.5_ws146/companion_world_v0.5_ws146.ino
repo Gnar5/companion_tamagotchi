@@ -1,5 +1,14 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.15)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.16)
+// (v0.11.16: the world, polished, in three steps. 1, grounded: a shadow under the creature, its buddy, its home and
+//            the cactus, tree, palm or lamp; the ground a shade deeper toward the viewer, with a lit edge; a glow
+//            round the sun and the moon. 2, depth: mesas, a second range, deeper water and a sail, more of the town
+//            far off; pebbles, grass, flowers, shells and pavement seams on the ground; an underside to the clouds.
+//            3, life: birds by day, butterflies, fireflies and a shooting star after dark, an aeroplane's light
+//            over the city, smoke from the cabin in snow. The artwork that was there is untouched, nothing is
+//            stored, no random number is drawn, and the world's rules run exactly as before. Step 3 is how it is
+//            built; serial key 6 goes round the steps (0 is the world as it was) to compare on the glass.
+//            P says for each screen how its pictures went with WiFi on and with it off.)
 // (v0.11.15: the picture is sent in strips as a matter of course. On a board that halved the time a picture takes
 //            (the world: 111 ms to 53), and the glass shows the same. Serial key 1 still sends it the old way,
 //            all at once, to compare; key 2 or a restart goes back to strips.
@@ -228,7 +237,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.15"
+#define FW_VERSION      "0.11.16"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -503,6 +512,19 @@ float tintAmt = 0, cloudAmt = 0, snowAmt = 0, wetAmt = 0;
 const int NPART = 48;
 Particle parts[NPART];
 Cloud clouds[3] = { { 30, 52, 1.0f }, { 130, 38, 1.3f }, { 215, 60, 0.9f } };
+// (v0.11.16) World polish, in steps (serial key 6 goes round them, to compare on the glass):
+//   0  the world as it was
+//   1  grounded: shadows under what stands on the ground, a lit edge and a nearer tone to the ground, a glow round sun and moon
+//   2  and depth: a far range behind each scene, small things on the ground, an underside to the clouds
+//   3  and life: birds and butterflies by day, fireflies and a shooting star after dark, smoke from the cabin (as built)
+// All of it is drawn with the helpers the world already uses, in colors worked out from the ones already there.
+#define POLISH_DEFAULT 3
+uint8_t polish = POLISH_DEFAULT;
+Col groundCol = { 214, 168, 104 };  // the ground's color in the picture being drawn (drawGround sets it)
+int16_t groundTop[WORLD];          // and the row where the ground begins in each column, exactly as band() draws it: worked out once
+                                   //   a picture, so that the shadows and the ground's own shading need no sines of their own
+int8_t nearWave[WORLD]; bool nearWaveSet = false;   // a slow wave along the nearer tone's edge (worked out once)
+uint8_t glassEnd[WORLD];           // the last row of each column that the round glass shows (worked out once, with the wave)
 int starX[28], starY[28];
 
 Pet pet = { 120, 1, P_IDLE, 120, 0 };
@@ -1038,17 +1060,221 @@ static float desertHillFn(int x) { return 150 - 18 * sinf(x * 0.020f + 0.5f) - 8
 static float treeLineFn(int x)   { int s = x % 12; return 152 - 6 * sinf(x * 0.025f + 1.0f) - (s < 6 ? s : 12 - s) * 1.8f; }
 static float riverFn(int x)      { return 206 + 4 * sinf(x * 0.03f + 1.0f); }
 
+// ---------- (v0.11.16) World polish: the pieces ----------
+// How dark a shadow lies on the ground just now: strongest under a clear midday sun, faint by moonlight
+static inline Col shadowCol() {
+  float k = 0.09f + 0.17f * dayAmt * (1.0f - 0.7f * cloudAmt);
+  return blend(groundCol, snowAmt > 0.5f ? Col{ 70, 90, 150 } : Col{ 24, 16, 36 }, k);
+}
+// Which way shadows lean: away from the sun, or from the moon, by a few pixels
+static inline float shadowLean() {
+  float p = (dayHour >= 6.0f && dayHour <= 18.0f) ? (dayHour - 6.0f) / 12.0f : (dayHour > 18.0f ? dayHour - 18.0f : dayHour + 6.0f) / 12.0f;
+  return cosf(p * PI);
+}
+// A shadow on the ground under something that stands at x: w and h are half its width and half its height. It
+// lies on the ground whatever the slope: column by column it follows the ground line and never shows above it.
+// drop is how far below the ground line its middle lies (a home is drawn standing a little way into the ground).
+void groundShadow(float x, float w, float h, float drop = 2) {
+  if (polish < 1 || w < 1) return;
+  Col c = shadowCol();
+  float cx = x + shadowLean() * w * 0.3f;
+  for (int px = (int)floorf(cx - w); px <= (int)ceilf(cx + w); px++) {
+    if (px < 0 || px >= WORLD) continue;
+    float u = (px + 0.5f - cx) / w;
+    if (u <= -1 || u >= 1) continue;
+    int edge = scene == SC_CITY ? 180 : groundTop[px];
+    float half = h * sqrtf(1 - u * u);
+    int top = ri(edge + drop - half), bottom = ri(edge + drop + half);
+    if (top < edge) top = edge;
+    if (bottom > top) fRect(px, top, 1, bottom - top, c);
+  }
+}
+// The ground line of the picture being drawn, column by column (drawGround calls this before anything is laid on it)
+void groundLine() {
+  for (int x = 0; x < WORLD; x++) { int y = (int)groundY((float)x); groundTop[x] = (int16_t)(y < 0 ? 0 : y); }
+  if (!nearWaveSet) {
+    nearWaveSet = true;
+    for (int x = 0; x < WORLD; x++) {
+      nearWave[x] = (int8_t)lroundf(3 * sinf(x * 0.045f + 1.3f));
+      float dx = x + 0.5f - WORLD / 2.0f, r = WORLD / 2.0f;
+      int end = (int)ceilf(WORLD / 2.0f + sqrtf(fmaxf(0.0f, r * r - dx * dx))) + 1;      // (a row to spare, for the stretch)
+      glassEnd[x] = (uint8_t)(end > WORLD - 1 ? WORLD - 1 : end);
+    }
+  }
+}
+// A strip two or more rows deep along the ground line, drawn in runs of columns that share a row
+static void alongGround(int below, int deep, Col c) {
+  for (int x = 0; x < WORLD; ) {
+    int y = groundTop[x], x1 = x + 1;
+    while (x1 < WORLD && groundTop[x1] == y) x1++;
+    fRect(x, y + below, x1 - x, deep, c);
+    x = x1;
+  }
+}
+// The ground itself: a shade deeper toward the viewer, and a lit edge where it meets what lies behind it
+void groundDepth() {
+  if (scene != SC_CITY) {
+    Col nearer = blend(groundCol, { 30, 20, 40 }, 0.075f);
+    for (int x = 0; x < WORLD; x++) {                    // (only as far down as the round glass shows: the corners are never seen)
+      int y = groundTop[x] + 21 + nearWave[x];
+      if (y <= glassEnd[x]) fRect(x, y, 1, glassEnd[x] + 1 - y, nearer);
+    }
+  }
+  if (scene != SC_CITY && scene != SC_BEACH) alongGround(0, 2, blend(groundCol, C_WHITE, 0.10f + 0.10f * dayAmt));
+}
+// Small things on the ground. Each is at least two canvas pixels across: the picture is stretched for the glass,
+// and a single pixel comes out one dot wide in some places and two in others.
+void groundDetails() {
+  if (snowAmt > 0.55f) return;                           // under the snow
+  Col dark = blend(groundCol, { 30, 20, 40 }, 0.22f), light = blend(groundCol, C_WHITE, 0.08f + 0.16f * dayAmt);   // (quieter by night)
+  switch (scene) {
+    case SC_DESERT: {
+      for (int i = 0; i < 10; i++) {                     // pebbles
+        float x = 16 + hash3(i, 1, 7) * 208, y = groundY(x) + 7 + hash3(i, 2, 7) * 46;
+        fRect(x, y, 2 + (i % 2), 2, dark);
+      }
+      for (int i = 0; i < 5; i++) {                      // the wind's lines in the sand
+        float x = 26 + hash3(i, 3, 7) * 160, y = groundY(x) + 12 + hash3(i, 4, 7) * 40;
+        fRect(x, y, 12 + (i % 3) * 6, 2, light);
+      }
+      for (int i = 0; i < 3; i++) {                      // dry tufts
+        float x = 34 + hash3(i, 5, 7) * 176, y = groundY(x) + 6 + hash3(i, 6, 7) * 26;
+        Col tuft = blend(groundCol, lite({ 120, 132, 70 }), 0.7f);
+        fTri(x - 3, y, x - 2, y - 5, x, y, tuft); fTri(x - 1, y, x + 1, y - 7, x + 2, y, tuft); fTri(x + 1, y, x + 4, y - 4, x + 3, y, tuft);
+      }
+      break;
+    }
+    case SC_NORTHWEST: {
+      Col blade = blend(groundCol, lite({ 40, 104, 60 }), 0.75f);
+      for (int i = 0; i < 12; i++) {                     // grass
+        float x = 12 + hash3(i, 1, 9) * 216, y = groundY(x) + 6 + hash3(i, 2, 9) * 20;
+        fTri(x - 2, y, x - 1, y - 4, x, y, blade); fTri(x, y, x + 2, y - 5, x + 3, y, blade);
+      }
+      const Col petals[3] = { { 250, 246, 236 }, { 255, 214, 96 }, { 244, 150, 190 } };
+      for (int i = 0; i < 6; i++) {                      // flowers
+        float x = 20 + hash3(i, 3, 9) * 200, y = groundY(x) + 8 + hash3(i, 4, 9) * 16;
+        fRect(x, y, 2, 2, lite(petals[i % 3]));
+      }
+      break;
+    }
+    case SC_BEACH: {
+      alongGround(1, 4, blend(groundCol, lite({ 150, 120, 84 }), 0.35f));   // wet sand by the water
+      for (int i = 0; i < 5; i++) {                      // lines the water left
+        float x = 40 + hash3(i, 1, 11) * 150, y = groundY(x) + 14 + hash3(i, 2, 11) * 30;
+        fRect(x, y, 12 + (i % 3) * 5, 2, light);
+      }
+      const Col shells[2] = { { 255, 236, 226 }, { 244, 170, 150 } };
+      for (int i = 0; i < 5; i++) {                      // shells
+        float x = 30 + hash3(i, 3, 11) * 180, y = groundY(x) + 10 + hash3(i, 4, 11) * 32;
+        fRect(x, y, 3, 2, lite(shells[i % 2])); fRect(x + 1, y - 1, 1, 1, lite(shells[i % 2]));
+      }
+      break;
+    }
+    case SC_CITY: {
+      Col seam = blend(groundCol, { 30, 20, 40 }, 0.16f);
+      for (int x = 14; x < WORLD; x += 30) fRect(x, 183, 2, 13, seam);   // the pavement's slabs
+      break;
+    }
+  }
+}
+// A little life in the sky and near the ground (polish 3). All of it is worked out from the time alone: nothing
+// is kept from one picture to the next and no random number is drawn, so the rest of the world goes on exactly
+// as it would without it.
+static inline bool calmAir() { return weather == W_CLEAR || weather == W_CLOUDY || weather == W_HOT || weather == W_COLD; }
+void drawShootingStar() {                                // on a clear night, one every minute and a half or so
+  if (polish < 3 || dayAmt > 0.15f || cloudAmt > 0.3f) return;
+  const float every = 83.0f, lasts = 0.9f;
+  int n = (int)(nowS / every); float t = nowS - n * every;
+  if (t > lasts) return;
+  float k = t / lasts, x = 46 + hash3(n, 3, 21) * 120 + k * 48, y = 22 + hash3(n, 4, 21) * 30 + k * 22;
+  Col c = blend(skyAt(y), { 255, 255, 236 }, 1.0f - 0.6f * k);
+  float tail = 14 * (1.0f - 0.4f * k);
+  lnThick(x - tail, y - tail * 0.46f, x, y, c);
+}
+void drawSkyLife() {
+  if (polish < 3) return;
+  if (calmAir() && dayAmt > 0.6f) {                      // birds: by day, three of them cross every three quarters of a minute
+    const float every = 46.0f;
+    int n = (int)(nowS / every); float t = nowS - n * every;
+    if (t < 15.0f) {
+      int dir = hash3(n, 1, 21) < 0.5f ? 1 : -1;
+      float y0 = 44 + hash3(n, 2, 21) * 36;
+      Col c = blend(skyAt(y0), { 30, 34, 52 }, 0.8f);
+      for (int i = 0; i < 3; i++) {
+        float x = (dir > 0 ? -18 + t * 19 : 258 - t * 19) - dir * i * 10, y = y0 + (i == 1 ? -5 : (i == 2 ? 5 : 0)) + sinf(t * 1.1f + i) * 3;
+        float flap = sinf(nowS * 10 + i * 1.3f) * 2.5f;
+        for (int th = 0; th < 2; th++) { ln(x - 4, y - flap + th, x, y + th, c); ln(x, y + th, x + 4, y - flap + th, c); }   // two pixels thick: one can be lost in the stretch
+      }
+    }
+  }
+  if (scene == SC_CITY && dayAmt < 0.3f && cloudAmt < 0.6f) {   // over the city by night, an aeroplane's light
+    const float every = 67.0f;
+    int n = (int)(nowS / every); float t = nowS - n * every;
+    if (t < 22.0f) {
+      float x = hash3(n, 5, 21) < 0.5f ? -8 + t * 12 : 248 - t * 12, y = 26 + hash3(n, 6, 21) * 26;
+      bool red = fmodf(nowS, 1.2f) < 0.6f;
+      fRect(x, y, 2, 2, red ? Col{ 255, 90, 90 } : Col{ 236, 240, 250 });
+    }
+  }
+}
+void drawGroundLife() {
+  if (polish < 3) return;
+  bool wild = scene == SC_NORTHWEST || scene == SC_DESERT;
+  if (wild && dayAmt < 0.45f && calmAir()) {             // fireflies after sundown
+    for (int i = 0; i < 6; i++) {
+      float glow = sinf(nowS * (0.9f + i * 0.13f) + i * 2.1f);
+      if (glow < 0.25f) continue;
+      float x = 24 + hash3(i, 5, 22) * 192 + sinf(nowS * 0.4f + i) * 9;
+      float y = groundY(x) - 6 - hash3(i, 6, 22) * 34 + cosf(nowS * 0.55f + i * 1.7f) * 5;
+      fRect(x, y, 2, 2, blend({ 96, 130, 60 }, { 226, 255, 140 }, (glow - 0.25f) / 0.75f));
+    }
+  }
+  if (scene != SC_CITY && dayAmt > 0.6f && calmAir() && weather != W_COLD && snowAmt < 0.3f) {   // a butterfly or two by day
+    const Col wings[2] = { { 255, 226, 110 }, { 250, 250, 244 } };
+    for (int i = 0; i < 2; i++) {
+      float x = 52 + i * 52 + sinf(nowS * 0.23f + i * 2.4f) * 30 + sinf(nowS * 1.7f + i) * 4;   // (they keep to the open ground, clear of the house)
+      float y = groundY(x) - 16 - i * 9 + sinf(nowS * 0.9f + i * 1.9f) * 7;
+      float w = 1.0f + 2.0f * fabsf(sinf(nowS * 11 + i * 2));
+      fRect(x - w, y, w, 3, wings[i]); fRect(x + 1, y, w, 3, wings[i]); fRect(x, y, 1, 3, { 60, 50, 60 });
+    }
+  }
+  if (scene == SC_NORTHWEST && !(petInside && pet.mode == P_SLEEP) && (weather == W_COLD || weather == W_SNOW || petInside)) {   // the cabin's fire is lit
+    HomeSpot h = homeSpot();
+    float cx = h.ax + (h.topX - h.ax) * h.s + 0.5f * h.s, top = h.ay + (h.topY - h.ay) * h.s;
+    for (int i = 0; i < 3; i++) {
+      float ph = fmodf(nowS * 0.32f + i / 3.0f, 1.0f);
+      float y = top - 3 - ph * 24, x = cx + sinf(ph * 4.2f + i * 2) * 2.5f + ph * (weather == W_WIND ? 14 : 5);
+      fCirc(x, y, 2.0f + ph * 3.0f, blend(skyAt(y), lite({ 214, 214, 222 }), 0.55f * (1.0f - ph)));
+    }
+  }
+}
+// A flat-topped hill far off (the desert's mesas)
+static void mesa(float x, float top, float w, float base, Col c) {
+  fRect(x - w / 2, top, w, base - top, c);
+  float lean = (base - top) * 0.3f;
+  fTri(x - w / 2 - lean, base, x - w / 2, top, x - w / 2, base, c);
+  fTri(x + w / 2, top, x + w / 2 + lean, base, x + w / 2, base, c);
+}
+
 // ---------- Scenes: far layer ----------
 void sceneBack() {
   switch (scene) {
     case SC_DESERT: {
       Col hill = blend(lite({ 150, 96, 120 }), tintCol, tintAmt * 0.6f);
+      if (polish >= 2) {                                 // mesas far off, pale with distance
+        Col far = blend(snowy(hill, 0.5f), skyAt(140), 0.52f);
+        mesa(108, 122, 40, 150, far); mesa(228, 134, 34, 180, far); mesa(34, 126, 20, 150, far);
+      }
       band(desertHillFn, snowy(hill, 0.5f));
       break;
     }
     case SC_NORTHWEST: {
       Col rock = blend(lite({ 112, 122, 150 }), tintCol, tintAmt * 0.6f);
       Col cap = lite({ 240, 244, 252 });
+      if (polish >= 2) {                                 // a farther range, pale with distance
+        Col far = blend(rock, skyAt(130), 0.55f);
+        fTri(-3.4f, 162, 44, 112, 86.3f, 162, far); fTri(190.0f, 162, 250, 120, 280.0f, 162, far); fTri(75.4f, 162, 92, 132, 111.7f, 162, far);   // (cut off at row 162: the tree line covers the rest)
+      }
       fTri(40, 190, 138, 62, 236, 190, rock);
       fTri(170, 190, 214, 104, 258, 190, blend(rock, C_BLACK, 0.12f));
       fTri(118, 88, 138, 62, 158, 88, cap);
@@ -1063,6 +1289,13 @@ void sceneBack() {
       Col sea = blend(lite({ 36, 128, 190 }), tintCol, tintAmt * 0.35f);
       fRect(0, 142, 240, 98, sea);
       fRect(0, 142, 240, 2, blend(sea, C_WHITE, 0.35f));
+      if (polish >= 2) {                                 // deeper water far out, and a sail on the horizon
+        fRect(0, 144, 240, 7, blend(sea, { 14, 40, 96 }, 0.22f));
+        float bx = fmodf(196 + nowS * 0.6f, 300.0f) - 30;
+        Col sail = blend(lite({ 250, 246, 236 }), skyAt(140), 0.25f);
+        fTri(bx, 132, bx, 141, bx + 6, 141, sail); fTri(bx - 1, 135, bx - 1, 141, bx - 5, 141, sail);
+        fRect(bx - 6, 141, 13, 2, blend(lite({ 120, 70, 60 }), skyAt(140), 0.25f));
+      }
       Col foam = blend(sea, C_WHITE, 0.6f);
       for (int r = 0; r < 3; r++) {
         float y = 153 + r * 9 + sinf(nowS * 1.2f + r) * 2;
@@ -1075,6 +1308,11 @@ void sceneBack() {
     }
     case SC_CITY: {
       float night = 1.0f - dayAmt;
+      if (polish >= 2) {                                 // the rest of the town, pale with distance
+        Col far = blend(blend(lite({ 82, 94, 127 }), tintCol, tintAmt * 0.5f), skyAt(150), 0.6f);
+        const int fx[7] = { 0, 20, 50, 78, 112, 150, 206 }, fw[7] = { 18, 16, 20, 14, 26, 22, 30 }, fh[7] = { 42, 84, 108, 72, 52, 92, 64 };
+        for (int i = 0; i < 7; i++) fRect(fx[i], 180 - fh[i], fw[i], fh[i], far);
+      }
       for (int bi = 0; bi < CITY_N; bi++) {
         int x = CITY[bi].x, w = CITY[bi].w, h = CITY[bi].h, y = 180 - h;
         Col base = (bi % 2) ? Col{ 92, 104, 136 } : Col{ 72, 84, 118 };
@@ -1117,6 +1355,7 @@ void sceneProps() {
     case SC_DESERT: {
       float X = 58, gy = groundY(X);
       Col green = lite({ 70, 150, 84 });
+      groundShadow(X, 13, 3); groundShadow(houseX(), 33, 4, 7.5f);
       fRR(X - 5, gy - 44, 10, 47, 5, green);
       fRR(X - 17, gy - 30, 14, 6, 3, green);
       fRR(X - 17, gy - 41, 6, 16, 3, green);
@@ -1147,6 +1386,7 @@ void sceneProps() {
       break;
     }
     case SC_NORTHWEST: {
+      groundShadow(38, 15, 3.5f); groundShadow(66, 12, 3); groundShadow(212, 11, 3); groundShadow(houseX(), 27, 3.5f, 3.5f);
       drawTree(38, 44); drawTree(66, 34); drawTree(212, 30);
       // Home: a log cabin with a chimney
       float H = houseX(), hy = groundY(H);
@@ -1174,6 +1414,7 @@ void sceneProps() {
       // Palm
       float X = 44, gy = groundY(X);
       Col trunk = lite({ 150, 110, 70 }), leaf = lite({ 48, 150, 84 });
+      groundShadow(X + 8, 14, 3); groundShadow(houseX(), 24, 3.5f, 4);
       bool gusty = (weather == W_WIND || weather == W_STORM);
       float sway = sinf(nowS * (gusty ? 5.0f : 1.2f)) * (gusty ? 4.0f : 1.5f);
       float tx = X, ty = gy + 2;
@@ -1203,6 +1444,7 @@ void sceneProps() {
     case SC_CITY: {
       float X = 52, gy = 180;
       Col metal = lite({ 60, 64, 78 });
+      groundShadow(X + 4, 7, 2); groundShadow(houseX(), 28, 3);
       fRect(X - 1, gy - 44, 3, 44, metal);
       fRect(X - 1, gy - 44, 12, 2, metal);
       bool lampOn = dayAmt < 0.5f;
@@ -1807,6 +2049,10 @@ void drawPet(unsigned long now) {
   P.f1 = steps ? fmaxf(0.0f, sinf(ph)) * 3 : 0;
   P.f2 = steps ? fmaxf(0.0f, sinf(ph + PI)) * 3 : 0;
 
+  if (polish >= 1) {                                                   // (v0.11.16) its shadow: smaller the higher it is off the ground
+    float up = fmaxf(0.0f, groundY(x) - P.gy), k = (1.0f - 0.5f * doorAnim) / (1.0f + up / 24.0f);
+    groundShadow(P.cx, (petKind == PK_SQUATCH ? 11.0f : 13.0f) * PET_SCALE * k, 3.0f * k);
+  }
   scaleOn(P.cx, P.gy, PET_SCALE * (1.0f - 0.5f * doorAnim));           // enlarge it around its feet (it shrinks away through the door)
   Anchor A = drawCreature(P);
   drawHat(A, P.d, hatNow());
@@ -1945,19 +2191,26 @@ void drawSky(unsigned long now) {
       if (!drawOff) canvas.drawPixel(starX[i], starY[i], c565(blend(skyAt(starY[i]), { 255, 255, 240 }, tw)));
     }
   }
+  drawShootingStar();
   // Sun (6:00-18:00) and moon (18:00-6:00) ride the same arc
   float sunP = (dayHour - 6.0f) / 12.0f;
   if (sunP > -0.05f && sunP < 1.05f && cloudAmt < 0.6f) {
     float sx = 120 - 105 * cosf(sunP * PI), sy = 158 - 120 * sinf(sunP * PI);
     float r = (weather == W_HOT) ? 20 : 14;
     if (weather == W_HOT) fCirc(sx, sy, r + 5, blend(skyAt(sy), { 255, 190, 80 }, 0.5f));
+    else if (polish >= 1) {                              // (v0.11.16) a glow round the sun
+      fCirc(sx, sy, r + 10, blend(skyAt(sy), { 255, 240, 170 }, 0.14f));
+      fCirc(sx, sy, r + 5, blend(skyAt(sy), { 255, 236, 150 }, 0.32f));
+    }
     fCirc(sx, sy, r, { 255, 222, 96 });
   }
   if ((dayHour >= 18.0f || dayHour <= 6.0f) && cloudAmt < 0.6f) {
     float moonP = (dayHour >= 18.0f ? dayHour - 18.0f : dayHour + 6.0f) / 12.0f;
     float mx = 120 - 105 * cosf(moonP * PI), my = 158 - 120 * sinf(moonP * PI);
+    Col behind = skyAt(my);
+    if (polish >= 1) { behind = blend(behind, { 236, 236, 214 }, 0.07f); fCirc(mx, my, 15, behind); }   // (v0.11.16) and, fainter, round the moon
     fCirc(mx, my, 11, { 236, 236, 214 });
-    fCirc(mx + 5, my - 3, 9, skyAt(my));   // carve a crescent
+    fCirc(mx + 5, my - 3, 9, behind);      // carve a crescent
   }
 }
 
@@ -1971,6 +2224,7 @@ void drawClouds(float dt) {
     clouds[i].x += drift * dt;
     if (clouds[i].x > 290) clouds[i].x = -50;
     float x = clouds[i].x, y = clouds[i].y - (1.0f - cloudAmt) * 100, s = clouds[i].s;
+    if (polish >= 2) fRR(x - 26 * s, y + 8 * s, 54 * s, 12 * s, 6 * s, blend(col, dark ? Col{ 30, 34, 50 } : Col{ 150, 164, 196 }, 0.3f));   // its underside
     fCirc(x - 16 * s, y + 4 * s, 12 * s, col);
     fCirc(x, y - 4 * s, 17 * s, col);
     fCirc(x + 18 * s, y + 3 * s, 13 * s, col);
@@ -2008,6 +2262,9 @@ void drawGround() {
   c = blend(c, lite(wet), wetAmt * 0.45f);
   c = blend(c, snowCol, snowAmt * 0.9f);
   band(groundFn, c);
+  groundCol = c;
+  if (polish >= 1) { groundLine(); groundDepth(); }
+  if (polish >= 2) groundDetails();
 }
 
 void drawParticles(float dt) {
@@ -2468,6 +2725,7 @@ void drawTreat() {
 
 void drawBall() {
   if (!ball.on) return;
+  { float up = fmaxf(0.0f, groundY(ball.x) - 4 - ball.y); groundShadow(ball.x, 4.5f / (1.0f + up / 30.0f), 1.6f); }
   fCirc(ball.x, ball.y, 4, gear({ 240, 70, 70 }));
   float a = ball.x * 0.25f;
   ln(ball.x - cosf(a) * 4, ball.y - sinf(a) * 4, ball.x + cosf(a) * 4, ball.y + sinf(a) * 4, gear(C_WHITE));
@@ -2835,6 +3093,7 @@ void updateBuddy(float dt, unsigned long now) {
 }
 void drawBuddy() {
   if (level < LV_BUDDY || gameOn) return;
+  if (!(petAsleep() && petInside)) groundShadow(buddyX, 5.5f / (1.0f + buddyLift / 12.0f), 1.8f);
   drawBuddySprite(buddyX, groundY(buddyX) - buddyLift, buddyDir, petAsleep() && petInside);
 }
 
@@ -5096,7 +5355,7 @@ void drawCards(unsigned long now) {
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
 #define PACE_SLOTS 9                   // the eight screens, and "a card moving"
-struct Pace { uint32_t n, sum, unsent, rows; uint16_t worst; uint64_t part[PP_COUNT]; };
+struct Pace { uint32_t n, sum, unsent, rows, nOn, sumOn; uint16_t worst; uint64_t part[PP_COUNT]; };   // (nOn, sumOn: the pictures drawn with the WiFi radio on)
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
 static const char* const SCREEN_NAME[8] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send" };
@@ -5114,6 +5373,8 @@ void paceNote(int slot, unsigned long ms) {
   for (int i = 0; i < PP_COUNT; i++) pace[slot].part[i] += paceLap[i];
   if (paceUnsent) pace[slot].unsent++;
   pace[slot].rows += paceRows;
+  if (wifiBusy) { pace[slot].nOn++; pace[slot].sumOn += (uint32_t)ms; }   // (v0.11.16) is the board slower with its radio on? (The sketch's own word
+                                                                          // for it, from switching the radio on for a visit until wifiOff(): nothing here asks the WiFi library)
 }
 void paceReset() { memset(pace, 0, sizeof(pace)); memset(&touchTally, 0, sizeof(touchTally)); paceSkip = true; }
 void pacePrint() {
@@ -5126,6 +5387,10 @@ void pacePrint() {
     if (pace[i].unsent) Serial.printf(" (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
     if (rowsOn) Serial.printf("; %lu of the glass's %d rows sent per picture", (unsigned long)(pace[i].rows / pace[i].n), OUT_PX);
     Serial.println();
+    { uint32_t off = pace[i].n - pace[i].nOn;             // (v0.11.16) the same pictures, by whether the WiFi radio was on
+      if (pace[i].nOn && off) Serial.printf("      with WiFi on: %lu ms over %lu pictures; with it off: %lu ms over %lu\n", (unsigned long)(pace[i].sumOn / pace[i].nOn), (unsigned long)pace[i].nOn,
+                                            (unsigned long)((pace[i].sum - pace[i].sumOn) / off), (unsigned long)off);
+      else Serial.printf("      WiFi was %s for all of them\n", pace[i].nOn ? "on" : "off"); }
     Serial.print("      of that:");
     for (int k = 0; k < PP_COUNT; k++) {
       unsigned long us = (unsigned long)(pace[i].part[k] / pace[i].n);
@@ -6975,6 +7240,10 @@ void handleInput(unsigned long now) {
                 Serial.printf("Behind a card that covers the glass the world is %s. Counting starts over now.\n", hideOn ? "not painted, and an unchanged picture is not sent again (as built)" : "painted and every picture is sent, as before v0.11.14 (key 4 or a restart goes back)"); break;
       case '3': touchLogOn = !touchLogOn;                    // (v0.11.13) every touch printed as it happens
                 Serial.println(touchLogOn ? "Touch log on: every touch is printed as the toy sees it, in world dots (0 to 239 across and down). Key 3 again, or a restart, switches it off." : "Touch log off."); break;
+      case '6': polish = (uint8_t)((polish + 1) % 4); paceReset();   // (v0.11.16) the world's polish, a step at a time, to compare on the glass
+                Serial.printf("World polish: step %d of 3 (%s). Counting starts over now.\n", (int)polish,
+                              polish == 0 ? "off: the world as it was" : polish == 1 ? "grounded: shadows, the ground's depth, a glow round sun and moon"
+                              : polish == 2 ? "and depth: far ranges, small things on the ground, clouds with an underside" : "and life: birds, fireflies, butterflies, smoke, a shooting star; as built"); break;
       case '1': case '2': case '5':                          // (v0.11.13, v0.11.15) for the bench: 1 the picture the old way, all at once; 2 in strips,
                 stripsOn = ch != '1'; rowsOn = ch == '5';    //   as it is from the start; 5 in strips, and only the rows that changed (a trial)
                 rowsKnown = false; paceReset();
@@ -7037,6 +7306,7 @@ void setup() {
   buildMap();
   stripsOn = STRIPS_DEFAULT;               // (v0.11.13) what the bench keys 1, 2 and 5 switched never outlasts a restart
   rowsOn = false; rowsKnown = false;
+  polish = POLISH_DEFAULT;                 // (v0.11.16) nor does a polish step chosen from the bench
   touchLogOn = false;                      // nor does the touch log
   hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
   canvas.fillScreen(TFT_BLACK);
@@ -7223,6 +7493,7 @@ void loop() {
   drawSky(now);
   sceneBack();
   drawClouds(dt);
+  drawSkyLife();
   drawLightning(now);
   drawGround();
   sceneProps();
@@ -7234,6 +7505,7 @@ void loop() {
   drawWavePlane();
   drawSay(now);
   drawBall();
+  drawGroundLife();
   paceMark(PP_ACTORS);
   sceneFront();
   drawParticles(dt);
