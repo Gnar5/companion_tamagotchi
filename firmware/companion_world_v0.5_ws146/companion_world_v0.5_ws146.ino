@@ -1,5 +1,9 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.13)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.14)
+// (v0.11.14: less work behind a card that covers the glass. Under Character, Friends, the mail and the things to
+//            send, the world is still worked out but no longer painted, and a picture that is the same as the
+//            one last sent is not sent again. The pictures are unchanged. Serial key 4 switches both off and
+//            on, to compare with P.)
 // (v0.11.13: quicker pictures. Measured on a board, v0.11.12 drew 12 pictures a second in the world and 6 to 8 on
 //            the cards, not the 30 its pacing aims for, so: cards appear at once again (a 150 ms slide was one
 //            extra picture and could not be seen; the slide's code stays, switched off); the dimming behind the
@@ -214,7 +218,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.13"
+#define FW_VERSION      "0.11.14"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -393,6 +397,11 @@ uint16_t* cbuf = nullptr;          // direct access to the canvas pixels
 uint16_t* outBuf = nullptr;        // the stretched 412x412 frame, in PSRAM
 #define STRIPS_DEFAULT 0           // (v0.11.13) 1: the picture is sent in strips from the start (see presentStrips)
 bool stripsOn = STRIPS_DEFAULT;    // serial keys 2 and 1 switch it for the bench; setup() puts it back
+// (v0.11.14) The picture last sent to the screen from behind a card that covers the glass: a sum over its dots.
+// While the next picture adds up the same, it is not sent again. Any other send forgets it.
+uint64_t sentSum = 0;
+bool sentOK = false;
+bool stillOn = true;               // (serial key 4 and the rig switch this, and hideOn below, off to compare)
 uint8_t mapXY[OUT_PX];             // which world column or row each screen pixel shows
 bool viewZoom = VIEW_ZOOM;
 Preferences prefs;
@@ -833,10 +842,11 @@ static inline float wS(float v) { return xfOn ? v * xfS : v; }
 // (v0.11.13) The bench's stopwatch, part one: where the time of one picture goes. The loop puts down a mark after
 // each piece of its work, and the time since the mark before goes to that piece. Serial key P prints the averages
 // (the rest of the stopwatch is further down, after the cards). Nothing else reads any of this.
-enum PacePart { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_DIM, PP_STRETCH, PP_SEND, PP_AFTER, PP_COUNT };
+enum PacePart { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_DIM, PP_SAME, PP_STRETCH, PP_SEND, PP_AFTER, PP_COUNT };
 uint32_t paceLap[PP_COUNT];            // this picture's pieces so far, in microseconds
 uint32_t paceLast = 0;                 // when the last mark was put down (the microsecond clock starts over every 71.6 minutes)
 uint32_t paceDimUs = 0;                // of this picture's card time, how much went on dimming the world behind
+bool paceUnsent = false;               // this picture was not sent: it was the same as the last
 static inline void paceMark(int part) {
   uint32_t t = (uint32_t)micros();
   paceLap[part] += t - paceLast;       // (in 32 bits throughout, so it is right across the clock's start-over too)
@@ -847,17 +857,25 @@ static inline void paceMark(int part) {
 // time. It is added after rounding, so everything on the card moves by exactly the same amount.
 int slideY = 0;
 static inline int rY(float y) { return ri(wY(y)) + slideY; }
+// (v0.11.14) Under a card that covers the whole glass (Character, Friends, the mail, the things to send, at rest)
+// the world is still worked out in every picture: its clouds drift, its rain falls, whatever its drawing keeps
+// track of goes on. But none of it is painted: while drawOff is set, every drawing helper returns at once. The
+// card paints every dot of the canvas afterwards, so the picture is the same, dot for dot.
+bool drawOff = false;
+bool hideOn = true;
 
 static inline void fRect(float x, float y, float w, float h, Col c) {
+  if (drawOff) return;
   if (w < 0) { x += w; w = -w; }
   if (!xfOn) { canvas.fillRect(ri(x), ri(y) + slideY, atLeast1(w), atLeast1(h), c565(c)); return; }
   int x0 = ri(wX(x)), y0 = rY(y), x1 = ri(wX(x + w)), y1 = rY(y + h);   // edges, so neighbors still meet
   canvas.fillRect(x0, y0, x1 > x0 ? x1 - x0 : 1, y1 > y0 ? y1 - y0 : 1, c565(c));
 }
-static inline void fCirc(float x, float y, float r, Col c) { canvas.fillCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
-static inline void oCirc(float x, float y, float r, Col c) { canvas.drawCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
-static inline void fEll(float x, float y, float rx, float ry, Col c) { canvas.fillEllipse(ri(wX(x)), rY(y), atLeast1(wS(rx)), atLeast1(wS(ry)), c565(c)); }
+static inline void fCirc(float x, float y, float r, Col c) { if (drawOff) return; canvas.fillCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
+static inline void oCirc(float x, float y, float r, Col c) { if (drawOff) return; canvas.drawCircle(ri(wX(x)), rY(y), atLeast1(wS(r)), c565(c)); }
+static inline void fEll(float x, float y, float rx, float ry, Col c) { if (drawOff) return; canvas.fillEllipse(ri(wX(x)), rY(y), atLeast1(wS(rx)), atLeast1(wS(ry)), c565(c)); }
 static inline void fRR(float x, float y, float w, float h, float r, Col c) {
+  if (drawOff) return;
   if (!xfOn) { canvas.fillRoundRect(ri(x), ri(y) + slideY, atLeast1(w), atLeast1(h), atLeast1(r), c565(c)); return; }
   int x0 = ri(wX(x)), y0 = rY(y), x1 = ri(wX(x + w)), y1 = rY(y + h);
   int rw = x1 > x0 ? x1 - x0 : 1, rh = y1 > y0 ? y1 - y0 : 1, rr = atLeast1(wS(r));
@@ -866,19 +884,23 @@ static inline void fRR(float x, float y, float w, float h, float r, Col c) {
   canvas.fillRoundRect(x0, y0, rw, rh, rr, c565(c));
 }
 static inline void fTri(float x1, float y1, float x2, float y2, float x3, float y3, Col c) {
+  if (drawOff) return;
   canvas.fillTriangle(ri(wX(x1)), rY(y1), ri(wX(x2)), rY(y2), ri(wX(x3)), rY(y3), c565(c));
 }
 static inline void fArc(float x, float y, float r0, float r1, float a0, float a1, Col c) {
+  if (drawOff) return;
   canvas.fillArc(ri(wX(x)), rY(y), ri(wS(r0)), ri(wS(r1)), a0, a1, c565(c));
 }
 static inline void dot(float x, float y, Col c) { fRect(ri(x), ri(y), 1, 1, c); }             // one art pixel
 static inline void ln(float x1, float y1, float x2, float y2, Col c) {
+  if (drawOff) return;
   uint16_t k = c565(c);
   int ax = ri(wX(x1)), ay = rY(y1), bx = ri(wX(x2)), by = rY(y2);
   canvas.drawLine(ax, ay, bx, by, k);
   if (xfOn && xfS >= 1.3f) canvas.drawLine(ax, ay + 1, bx, by + 1, k);                        // keep thin lines visible when enlarged
 }
 static inline void lnThick(float x1, float y1, float x2, float y2, Col c) {
+  if (drawOff) return;
   uint16_t k = c565(c);
   int ax = ri(wX(x1)), ay = rY(y1), bx = ri(wX(x2)), by = rY(y2);
   int extra = xfOn ? ri(xfS) : 1;
@@ -890,6 +912,7 @@ static inline void lnThick(float x1, float y1, float x2, float y2, Col c) {
 }
 // Fill everything below a curve y = fn(x)
 void band(CurveFn fn, Col c) {
+  if (drawOff) return;
   uint16_t k = c565(c);
   for (int x = 0; x < WORLD; x++) {
     int y = (int)fn(x);
@@ -905,7 +928,7 @@ static inline float hash3(int a, int b, int c) {
 // See-through paint, straight into the canvas memory (pixels are stored high byte first).
 // amount is 0..255. Used for fog and for dimming the world behind a menu.
 static inline void blendPx(int x, int y, int r, int g, int b, int amount) {
-  if (x < 0 || y < 0 || x >= WORLD || y >= WORLD || !cbuf) return;
+  if (drawOff || x < 0 || y < 0 || x >= WORLD || y >= WORLD || !cbuf) return;
   uint16_t* p = cbuf + y * WORLD + x;
   uint16_t v = (uint16_t)((*p >> 8) | (*p << 8));
   int pr = (v >> 11) << 3, pg = ((v >> 5) & 63) << 2, pb = (v & 31) << 3;
@@ -1129,7 +1152,7 @@ void sceneProps() {
       uint16_t foam = c565(blend(lite(C_WHITE), tintCol, 0.1f));
       for (int x = 0; x < WORLD; x++) {
         int y = ri(groundY(x) - 2 - surge + sinf(x * 0.2f + nowS * 2));
-        canvas.drawFastVLine(x, y, 3, foam);
+        if (!drawOff) canvas.drawFastVLine(x, y, 3, foam);
       }
       // Palm
       float X = 44, gy = groundY(X);
@@ -1634,7 +1657,7 @@ void drawAtHome(unsigned long now) {
       float p = fmodf(nowS * 0.3f + i / 3.0f, 1.0f);
       uint8_t c = (uint8_t)(220 * sinf(p * PI));
       canvas.setTextColor(canvas.color565(c, c, 255));
-      canvas.drawString("z", ri(topX + 4 + p * 10), ri(topY - 5 - p * 30));
+      if (!drawOff) canvas.drawString("z", ri(topX + 4 + p * 10), ri(topY - 5 - p * 30));
     }
     if (now < bubbleUntil) {                                           // a dream
       Anchor A = { topX - 4, topY - 2, topY, 8, topX, topY, topX, topY, 0 };
@@ -1896,13 +1919,13 @@ void drawSky(unsigned long now) {
   for (int y = 0; y < WORLD; y += 4) {
     Col c = skyAt(y);
     if (flash) c = blend(c, C_WHITE, 0.55f);
-    canvas.fillRect(0, y, WORLD, 4, c565(c));
+    if (!drawOff) canvas.fillRect(0, y, WORLD, 4, c565(c));
   }
   float starVis = (1.0f - dayAmt) * (1.0f - cloudAmt);
   if (starVis > 0.05f) {
     for (int i = 0; i < 28; i++) {
       float tw = starVis * (0.55f + 0.45f * sinf(nowS * 2.0f + i * 1.7f));
-      canvas.drawPixel(starX[i], starY[i], c565(blend(skyAt(starY[i]), { 255, 255, 240 }, tw)));
+      if (!drawOff) canvas.drawPixel(starX[i], starY[i], c565(blend(skyAt(starY[i]), { 255, 255, 240 }, tw)));
     }
   }
   // Sun (6:00-18:00) and moon (18:00-6:00) ride the same arc
@@ -1949,8 +1972,8 @@ void drawLightning(unsigned long now) {
     int x = boltX, y = 48;
     for (int i = 0; i < 5; i++) {
       int nx = x + ((i % 2) ? -10 : 13), ny = y + 22;
-      canvas.drawLine(x, y, nx, ny, TFT_WHITE);
-      canvas.drawLine(x + 1, y, nx + 1, ny, TFT_WHITE);
+      if (!drawOff) canvas.drawLine(x, y, nx, ny, TFT_WHITE);
+      if (!drawOff) canvas.drawLine(x + 1, y, nx + 1, ny, TFT_WHITE);
       x = nx; y = ny;
     }
   }
@@ -1981,7 +2004,7 @@ void drawParticles(float dt) {
         Particle& p = parts[i];
         p.y += fall * p.v * dt; p.x -= 70 * dt;
         if (p.y > 215) { p.y = random(-30, 0); p.x = random(0, 270); }
-        canvas.drawLine((int)p.x, (int)p.y, (int)p.x + 2, (int)p.y - 7, c);
+        if (!drawOff) canvas.drawLine((int)p.x, (int)p.y, (int)p.x + 2, (int)p.y - 7, c);
       }
       break;
     }
@@ -1990,7 +2013,7 @@ void drawParticles(float dt) {
         Particle& p = parts[i];
         p.y += 38 * p.v * dt; p.x += sinf(t * 1.3f + i) * 14 * dt;
         if (p.y > 215) { p.y = random(-20, 0); p.x = random(0, 240); }
-        canvas.fillCircle((int)p.x, (int)p.y, (i % 3 == 0) ? 2 : 1, TFT_WHITE);
+        if (!drawOff) canvas.fillCircle((int)p.x, (int)p.y, (i % 3 == 0) ? 2 : 1, TFT_WHITE);
       }
       break;
     }
@@ -2000,7 +2023,7 @@ void drawParticles(float dt) {
         Particle& p = parts[i];
         p.x += 240 * p.v * dt;
         if (p.x > 260) { p.x = random(-60, -10); p.y = random(30, 200); }
-        canvas.drawFastHLine((int)p.x, (int)(p.y + sinf(t * 3 + i) * 3), 16, c);
+        if (!drawOff) canvas.drawFastHLine((int)p.x, (int)(p.y + sinf(t * 3 + i) * 3), 16, c);
       }
       break;
     }
@@ -2010,7 +2033,7 @@ void drawParticles(float dt) {
         Particle& p = parts[i];
         p.x += 150 * p.v * dt; p.y += sinf(t * 2 + i) * 10 * dt;
         if (p.x > 250) { p.x = random(-30, 0); p.y = random(40, 210); }
-        canvas.fillRect((int)p.x, (int)p.y, (i % 4 == 0) ? 3 : 2, 2, c);
+        if (!drawOff) canvas.fillRect((int)p.x, (int)p.y, (i % 4 == 0) ? 3 : 2, 2, c);
       }
       break;
     }
@@ -2046,7 +2069,7 @@ void drawParticles(float dt) {
       for (int row = 0; row < 3; row++) {
         int y0 = 150 + row * 7;
         for (int x = 24; x < 216; x += 2)
-          canvas.drawPixel(x, y0 + (int)(sinf(x * 0.15f + t * 4.0f + row) * 2), c);
+          if (!drawOff) canvas.drawPixel(x, y0 + (int)(sinf(x * 0.15f + t * 4.0f + row) * 2), c);
       }
       break;
     }
@@ -3120,6 +3143,7 @@ void cardSheet(Col c) {
   fRR(0, 2, WORLD, WORLD + 60, 36, c);
 }
 void textAt(const char* s, int x, int y, Col c) {
+  if (drawOff) return;
   canvas.setTextDatum(middle_center);
   canvas.setTextColor(c565(c));
   canvas.drawString(s, x, y + slideY);
@@ -5014,6 +5038,13 @@ void drawScreen(int screen, unsigned long now) {       // one screen, drawn slid
   else if (screen == UI_SEND) drawSend(now);
   else { drawBadge(); drawNub(); }                     // the world: its envelope and the menu nub
 }
+// (v0.11.14) Will this picture be a card at rest that covers the whole glass? Asked before the world is drawn, so it
+// has to give the answer drawCards below will act on: no while a card is moving, or would start to in this picture.
+bool worldHidden(unsigned long now) {
+  if (cardDepth(ui) < 2) return false;                 // the world, the menu and the status card show it
+  if (ui != slideShown) return !(slideOn && cardDepth(ui) != cardDepth(slideShown) && now - slideSeenAt < 400);
+  return !(slideAt && now - slideAt < SLIDE_MS);
+}
 void drawCards(unsigned long now) {
   if (ui != slideShown) {                              // the screen has changed since the last picture
     int was = cardDepth(slideShown), is = cardDepth(ui);
@@ -5045,7 +5076,7 @@ void drawCards(unsigned long now) {
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
 #define PACE_SLOTS 9                   // the eight screens, and "a card moving"
-struct Pace { uint32_t n, sum; uint16_t worst; uint64_t part[PP_COUNT]; };
+struct Pace { uint32_t n, sum, unsent; uint16_t worst; uint64_t part[PP_COUNT]; };
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
 static const char* const SCREEN_NAME[8] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send" };
@@ -5061,14 +5092,18 @@ void paceNote(int slot, unsigned long ms) {
   pace[slot].n++; pace[slot].sum += (uint32_t)ms;
   if (ms > pace[slot].worst) pace[slot].worst = ms > 65535UL ? 65535 : (uint16_t)ms;
   for (int i = 0; i < PP_COUNT; i++) pace[slot].part[i] += paceLap[i];
+  if (paceUnsent) pace[slot].unsent++;
 }
 void paceReset() { memset(pace, 0, sizeof(pace)); memset(&touchTally, 0, sizeof(touchTally)); paceSkip = true; }
 void pacePrint() {
-  static const char* const PART[PP_COUNT] = { "keys and network", "microphone", "touch", "other sensors", "the world's rules", "scenery", "creature and things", "foreground", "cards", "dimming", "stretching", "sending", "the rest" };
-  Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s.\n", stripsOn ? "in strips (the trial way)" : "the usual way");
+  static const char* const PART[PP_COUNT] = { "keys and network", "microphone", "touch", "other sensors", "the world's rules", "scenery", "creature and things", "foreground", "cards", "dimming", "comparing", "stretching", "sending", "the rest" };
+  Serial.printf("How long a picture takes (the pause that paces them to 30 a second is not counted). The picture is sent %s.%s\n", stripsOn ? "in strips (the trial way)" : "the usual way",
+                hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
   for (int i = 0; i < PACE_SLOTS; i++) {
     if (!pace[i].n) continue;
-    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures\n", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+    if (pace[i].unsent) Serial.printf(" (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
+    Serial.println();
     Serial.print("      of that:");
     for (int k = 0; k < PP_COUNT; k++) {
       unsigned long us = (unsigned long)(pace[i].part[k] / pace[i].n);
@@ -5856,6 +5891,7 @@ void updateMic(unsigned long now) {
 // ---------- Getting the picture onto the screen ----------
 // The world is 240x240. The screen is 412x412. Each screen pixel shows the nearest world pixel.
 void buildMap() {
+  sentOK = false;                                        // (the same canvas would now look different on the glass)
   for (int i = 0; i < OUT_PX; i++) {
     if (viewZoom) mapXY[i] = (uint8_t)(17 + i / 2);              // exact 2x: world 17..222 is visible
     else          mapXY[i] = (uint8_t)((i * WORLD) / OUT_PX);    // whole world, stretched 1.72x
@@ -5903,8 +5939,17 @@ void presentStrips() {
   tft->endWrite();
 }
 
+// (v0.11.14) A sum over the canvas that changes when any dot does, or when two dots change places
+uint64_t canvasSum() {
+  uint32_t a = 1, b = 0;
+  const uint16_t* end = cbuf + WORLD * WORLD;
+  for (const uint16_t* p = cbuf; p < end; p++) { a += *p; b += a; }
+  return ((uint64_t)b << 32) | a;
+}
+
 void presentFrame() {
   if (!cbuf || !outBuf) return;
+  sentOK = false;                                        // (v0.11.14) whoever sends a picture, the one remembered is no longer the one on the glass
   if (stripsOn) { presentStrips(); return; }
   int prevSy = -1;
   uint16_t* prevRow = nullptr;
@@ -6863,6 +6908,8 @@ void handleInput(unsigned long now) {
                 break;
       case 'N': noNaps = !noNaps; Serial.printf("Naps %s.\n", noNaps ? "off until the next restart" : "back on"); break;
       case 'P': pacePrint(); break;                          // how long the pictures take, screen by screen, and where the time goes
+      case '4': hideOn = !hideOn; stillOn = hideOn; paceReset();   // (v0.11.14) to compare with P: the shortcuts behind a card that covers the glass
+                Serial.printf("Behind a card that covers the glass the world is %s. Counting starts over now.\n", hideOn ? "not painted, and an unchanged picture is not sent again (as built)" : "painted and every picture is sent, as before v0.11.14 (key 4 or a restart goes back)"); break;
       case '3': touchLogOn = !touchLogOn;                    // (v0.11.13) every touch printed as it happens
                 Serial.println(touchLogOn ? "Touch log on: every touch is printed as the toy sees it, in world dots (0 to 239 across and down). Key 3 again, or a restart, switches it off." : "Touch log off."); break;
       case '1': case '2': stripsOn = (ch == '2'); paceReset();   // (v0.11.13) a trial for the bench: the picture sent in strips, or the usual way
@@ -6924,6 +6971,7 @@ void setup() {
   buildMap();
   stripsOn = STRIPS_DEFAULT;               // (v0.11.13) the strips trial never outlasts a restart
   touchLogOn = false;                      // nor does the touch log
+  hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
   canvas.fillScreen(TFT_BLACK);
   presentFrame();
 
@@ -7041,7 +7089,7 @@ void setup() {
 void loop() {
   if (napping) { napStep(); return; }
   unsigned long now = millis();
-  memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
+  memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceUnsent = false; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
   float dt = (now - lastFrame) / 1000.0f;
   if (dt > 0.1f) dt = 0.1f;
   lastFrame = now;
@@ -7100,8 +7148,11 @@ void loop() {
   logTick(now);
   paceMark(PP_RULES);
 
+  bool hidden = false;                                   // (v0.11.14) is this picture a card that covers the whole glass?
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); paceMark(PP_SCENE); }
   else {
+  hidden = hideOn && worldHidden(now);
+  drawOff = hidden;                                      // then the world is worked out but not painted
   drawSky(now);
   sceneBack();
   drawClouds(dt);
@@ -7120,6 +7171,7 @@ void loop() {
   sceneFront();
   drawParticles(dt);
   updateFx(dt);
+  drawOff = false;
   paceMark(PP_FRONT);
   drawGameHud(now);
   drawCards(now);
@@ -7128,7 +7180,13 @@ void loop() {
   paceMark(PP_CARDS);
   { uint32_t d = paceDimUs < paceLap[PP_CARDS] ? paceDimUs : paceLap[PP_CARDS];        // the dimming, which has its own stopwatch,
     paceLap[PP_CARDS] -= d; paceLap[PP_DIM] += d; }                                    // is taken out of the cards' time
-  presentFrame();
+  if (hidden && stillOn) {                               // (v0.11.14) a card that covers the glass, unchanged since it was sent, is not sent again
+    uint64_t sum = canvasSum();
+    bool same = sentOK && sum == sentSum;
+    paceMark(PP_SAME);
+    if (same) paceUnsent = true;
+    else { presentFrame(); sentSum = sum; sentOK = true; }
+  } else presentFrame();
   otaConfirmTick();
   if (petAsleep() != (asleepSince != 0)) {
     asleepSince = petAsleep() ? now : 0;

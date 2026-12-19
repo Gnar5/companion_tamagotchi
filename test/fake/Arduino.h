@@ -89,6 +89,7 @@ namespace sim {
   // the microsecond clock: the millisecond clock times a thousand, plus what the checks add at every reading
   inline unsigned long usExtra = 0, usPerCall = 0;
   inline unsigned long micWaitMs = 0;         // the microphone takes this long to answer (one slow piece of the loop)
+  inline long dotsPainted = 0;                // dots written to the canvas through the drawing library since this was last zeroed
   inline uint64_t mac = 0x0000A1B2C3D4E5F6ULL;
   inline std::string serialOut;
   inline bool serialEcho = false;
@@ -686,7 +687,7 @@ enum textdatum_t { top_left, middle_center, middle_left, middle_right };
 class LGFX_Sprite {
   uint16_t* buf = nullptr; int W = 0, H = 0;
   const lgfx::IFont* font = &fonts::Font0; uint16_t textCol = 0xFFFF; int datum = top_left;
-  inline void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < W && y < H) buf[y * W + x] = (uint16_t)((c >> 8) | (c << 8)); }
+  inline void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < W && y < H) { buf[y * W + x] = (uint16_t)((c >> 8) | (c << 8)); sim::dotsPainted++; } }
  public:
   void setColorDepth(int) {}
   void setPsram(bool) {}

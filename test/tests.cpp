@@ -1777,7 +1777,7 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP123";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP1234";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
   ownTricksOn = true;                                  // and so are tricks of its own
   slideOn = getenv("SOAK_SLIDES") ? true : slideOnAsShipped;   // cards as on a unit (at once, since v0.11.13); SOAK_SLIDES=1: rising and leaving
@@ -5220,12 +5220,14 @@ static void t_v1113_stopwatch() {
     CHECK(pace[m].n == 10 && each && pace[m].part[PP_DIM] == 10 * 100 && pace[m].part[PP_CARDS] == 10 * 200,
           m == UI_MENU ? "the menu: the dimming is timed by itself and taken out of the cards' time" : "the status card: the same");
   }
+  hideOn = stillOn = false;                              // (v0.11.14's shortcuts behind these four cards have checks of their own)
   for (UiMode m : { UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
     goTo(m); run(100); paceClear(); pictures(10);
     bool each = true; for (int k : MARKED) if (pace[m].part[k] != 10 * 100) each = false;
-    CHECK(ui == m && pace[m].n == 10 && each && pace[m].part[PP_DIM] == 0,
+    CHECK(ui == m && pace[m].n == 10 && each && pace[m].part[PP_DIM] == 0 && pace[m].part[PP_SAME] == 0,
           m == UI_LOOK ? "Character: twelve pieces, no dimming" : m == UI_FRIENDS ? "Friends: the same" : m == UI_THREAD ? "the mail: the same" : "the things to send: the same");
   }
+  hideOn = stillOn = true;
   goTo(UI_WORLD); run(100); enterHouse(millis()); run(100); paceClear(); pictures(10);
   CHECK(ui == UI_HOUSE && pace[UI_HOUSE].n == 10 && pace[UI_HOUSE].part[PP_SCENE] == 10 * 100 && pace[UI_HOUSE].part[PP_ACTORS] == 0 && pace[UI_HOUSE].part[PP_FRONT] == 0
         && pace[UI_HOUSE].part[PP_CARDS] == 10 * 100 && pace[UI_HOUSE].part[PP_SEND] == 10 * 100, "inside the house: the room counts as the scenery, and there is no creature-and-things or foreground piece");
@@ -5250,7 +5252,7 @@ static void t_v1113_stopwatch() {
   goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10); sim::serialOut.clear();
   key('P');
   CHECK(said("The picture is sent the usual way.") && said("the world: 7 ms on average, 7 at most, over 10 pictures"), "serial key P: how the picture is sent, and each screen's pictures as before");
-  CHECK(said("of that: keys and network 0.1, microphone 7.1, touch 0.1, other sensors 0.1, the world's rules 0.1, scenery 0.1, creature and things 0.1, foreground 0.1, cards 0.1, dimming 0.0, stretching 0.1, sending 0.1, the rest 0.1"),
+  CHECK(said("of that: keys and network 0.1, microphone 7.1, touch 0.1, other sensors 0.1, the world's rules 0.1, scenery 0.1, creature and things 0.1, foreground 0.1, cards 0.1, dimming 0.0, comparing 0.0, stretching 0.1, sending 0.1, the rest 0.1"),
         "and under it where the time went, piece by piece, in milliseconds and tenths");
   CHECK(said("Counting starts over now.") && pace[UI_WORLD].n == 1, "counting starts over, and the picture in which it was printed is left out (two loops since: one counted)");
   sim::micWaitMs = 0;
@@ -5371,7 +5373,7 @@ static void t_v1113_strips() {
   CHECK(frameFaults == 0, "each is one whole picture: one send the usual way, 103 strips the other");
   CHECK(sim::glassFaults == 0, "and nothing went to the screen out of turn");
   // left on while it plays: one whole, right picture per loop
-  stripsOn = true; goTo(UI_WORLD); run(100);
+  stripsOn = true; stillOn = false; goTo(UI_WORLD); run(100);   // (every picture sent: not sending an unchanged one is v0.11.14's, checked there)
   { long wrong = 0; int whole = 0;
     for (int i = 0; i < 150; i++) {
       if (i == 40) goTo(UI_MENU);
@@ -5384,7 +5386,7 @@ static void t_v1113_strips() {
     }
     viewZoom = false; buildMap();
     CHECK(whole == 150 && wrong == 0 && sim::glassFaults == 0, "left on through the world, the menu, Friends and the zoomed view: 150 loops, 150 whole pictures, every dot right"); }
-  stripsOn = false; run(100);
+  stripsOn = false; stillOn = true; run(100);
   // (the rig does notice the screen being told things out of turn)
   { sim::glassFaults = 0;
     uint8_t two[4] = { 1, 2, 3, 4 };
@@ -5398,6 +5400,265 @@ static void t_v1113_strips() {
   run(100);
   CHECK(sim::glassFaults == 0, "(and the next pictures go out cleanly)");
   sim::glassOn = false;
+}
+
+// ---------- v0.11.14: less work behind a card that covers the glass ----------
+static uint64_t mix(uint64_t h, uint64_t v) { h ^= v; h *= 1099511628211ULL; return h; }
+static uint64_t bitsOf(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+// The picture and the state of the world, boiled down to one number
+static uint64_t worldDigest() {
+  uint64_t h = 1469598103934665603ULL;
+  for (int i = 0; i < 240 * 240; i++) h = mix(h, cbuf[i]);
+  h = mix(h, bitsOf(pet.x)); h = mix(h, (uint64_t)pet.dir); h = mix(h, (uint64_t)pet.mode); h = mix(h, bitsOf(pet.tx)); h = mix(h, (uint64_t)pet.nextAt);
+  for (auto& c : clouds) h = mix(h, bitsOf(c.x));
+  for (int i = 0; i < NPART; i++) { h = mix(h, bitsOf(parts[i].x)); h = mix(h, bitsOf(parts[i].y)); h = mix(h, bitsOf(parts[i].v)); }
+  for (auto& f : fx) { h = mix(h, f.on); h = mix(h, bitsOf(f.x)); h = mix(h, bitsOf(f.y)); h = mix(h, bitsOf(f.life)); }
+  h = mix(h, ball.on); h = mix(h, bitsOf(ball.x)); h = mix(h, bitsOf(ball.y));
+  h = mix(h, bitsOf(needFood)); h = mix(h, bitsOf(needFun)); h = mix(h, bitsOf(needLove)); h = mix(h, bitsOf(xpF));
+  h = mix(h, (uint64_t)weather); h = mix(h, (uint64_t)ui); h = mix(h, (uint64_t)sim::ms); h = mix(h, bitsOf(dayHour));
+  return h;
+}
+// A few minutes of use that goes in and out of every card while the weather turns, mail comes in and things are
+// tapped: one digest after every loop, and at the end the next number the random generator would give
+static std::vector<uint64_t> cardsScenario(long* hiddenLoops, long* paintedHidden) {
+  std::vector<uint64_t> d;
+  long hid = 0, painted = 0;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) {
+    long p0 = sim::dotsPainted; run(1);
+    bool full = cardDepth(ui) >= 2 && slideWas == 0;
+    if (full) { hid++; painted += sim::dotsPainted - p0; }
+    d.push_back(worldDigest()); } };
+  setWeather(W_RAIN); goTo(UI_WORLD); loops(40);
+  goTo(UI_FRIENDS); loops(45);
+  msgAdd("BBBBBB", MK_SNACK, MSG_UNREAD, epochNow() - 60); loops(20);             // mail comes in while Friends is open
+  friendsPick(FR_MAIL); loops(40);
+  friendsPick(FR_SEND); loops(30);
+  sendKind(MK_WAVE); loops(40);                                                  // something is sent from there
+  goTo(UI_WORLD); setWeather(W_STORM); loops(60);
+  goTo(UI_LOOK); loops(50);
+  setWeather(W_SNOW); loops(30);                                                 // the weather turns behind the card
+  goTo(UI_MENU); loops(30);
+  menuPick(MI_FRIENDS); loops(40);
+  sim::pwrKey = true; run(150); sim::pwrKey = false; loops(50);                  // PWR: home
+  setWeather(W_FOG); loops(30);
+  enterHouse(millis()); loops(30);
+  goTo(UI_WORLD); loops(20);
+  goTo(UI_STATUS); loops(25);
+  goTo(UI_THREAD); loops(35);
+  tap(200, 40); loops(20);
+  goTo(UI_SEND); loops(25);
+  goTo(UI_WORLD); setWeather(W_CLEAR); loops(60);
+  d.push_back((uint64_t)rand());
+  if (hiddenLoops) *hiddenLoops = hid;
+  if (paintedHidden) *paintedHidden = painted;
+  return d;
+}
+// The same scenario twice from the very same start (a copy of this process runs it one way, then this one the
+// other): the place where the two courses first differ, or -1 when every loop's picture and state are the same
+static long twoCourses(bool slides, long* hidLoops, long* paintedOn, long* paintedOff) {
+  std::string path = sim::dir + "/course_off.bin";
+  slideOn = slides;
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    hideOn = false;
+    long hid = 0, painted = 0;
+    std::vector<uint64_t> d = cardsScenario(&hid, &painted);
+    d.push_back((uint64_t)hid); d.push_back((uint64_t)painted);
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f) { fwrite(d.data(), 8, d.size(), f); fclose(f); }
+    _exit(0);
+  }
+  int status = 0; waitpid(pid, &status, 0);
+  std::vector<uint64_t> off;
+  { FILE* f = fopen(path.c_str(), "rb"); uint64_t v; if (f) { while (fread(&v, 8, 1, f) == 1) off.push_back(v); fclose(f); } }
+  hideOn = true;
+  long hid = 0, painted = 0;
+  std::vector<uint64_t> on = cardsScenario(&hid, &painted);
+  if (off.size() != on.size() + 2) return -2;
+  if (hidLoops) *hidLoops = hid;
+  if (paintedOn) *paintedOn = painted;
+  if (paintedOff) *paintedOff = (long)off[off.size() - 1];
+  if ((long)off[off.size() - 2] != hid) return -3;
+  for (size_t i = 0; i < on.size(); i++) if (on[i] != off[i]) return (long)i;
+  return -1;
+}
+static void t_v1114_hidden() {
+  slideBoot(3); slideOn = false;
+  CHECK(hideOn && stillOn && !drawOff, "as the sketch is built, the world is not painted behind a card that covers the glass");
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // which pictures count as covered: the four cards at rest, and nothing else
+  { int right = 0;
+    for (UiMode m : { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) { goTo(m); run(100); if (worldHidden(millis()) == (m == UI_LOOK || m == UI_FRIENDS || m == UI_THREAD || m == UI_SEND)) right++; }
+    goTo(UI_WORLD); run(100); enterHouse(millis()); run(100);
+    CHECK(right == 7 && ui == UI_HOUSE && !worldHidden(millis()), "Character, Friends, the mail and the things to send cover the glass; the world, the menu, the status card and the house do not");
+    goTo(UI_WORLD); run(100); }
+  // far fewer dots are painted, and the sky is one of the things left out
+  { long on = 0, off = 0;
+    goTo(UI_FRIENDS); run(100);
+    sim::dotsPainted = 0; pictures(10); on = sim::dotsPainted;
+    hideOn = false; sim::dotsPainted = 0; pictures(10); off = sim::dotsPainted; hideOn = true;
+    printf("      Friends, ten pictures: %ld dots painted with the world left out, %ld with it painted\n", on, off);
+    CHECK(on > 10 * 57600 && off - on >= 10 * 57600, "on Friends at least a whole canvas fewer dots are painted per picture (the sky alone is one), and the card still paints every dot");
+    goTo(UI_WORLD); run(100);
+    sim::dotsPainted = 0; pictures(10); on = sim::dotsPainted;
+    hideOn = false; sim::dotsPainted = 0; pictures(10); off = sim::dotsPainted; hideOn = true;
+    CHECK(on > 10 * 57600 && labs(on - off) < 3000, "in the world itself nothing is left out"); }
+  // the card really does paint every dot: a canvas scribbled on beforehand shows none of the scribble
+  { int left = 0;
+    for (UiMode m : { UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+      goTo(m); run(100);
+      for (int i = 0; i < 240 * 240; i++) cbuf[i] = 0xB5A7;
+      pictures(1);
+      for (int i = 0; i < 240 * 240; i++) if (cbuf[i] == 0xB5A7) left++;
+    }
+    CHECK(left == 0, "each of the four cards paints every dot of the canvas (a scribble put there first is gone after one picture)");
+    goTo(UI_WORLD); run(100); }
+  // with painting switched off, not one of the drawing helpers changes a dot (and with it on, each one does)
+  { goTo(UI_WORLD); run(100);
+    const size_t BYTES = 240 * 240 * 2;
+    std::vector<uint16_t> blank(240 * 240, 0x1234);
+    const Col red = { 255, 40, 40 };
+    struct H { const char* name; void (*go)(Col); };
+    const H helpers[] = {
+      { "fRect", [](Col c) { fRect(40, 40, 60, 30, c); } }, { "fCirc", [](Col c) { fCirc(120, 120, 20, c); } }, { "oCirc", [](Col c) { oCirc(120, 120, 20, c); } },
+      { "fEll", [](Col c) { fEll(120, 120, 30, 12, c); } }, { "fRR", [](Col c) { fRR(40, 40, 80, 40, 8, c); } }, { "fTri", [](Col c) { fTri(60, 60, 120, 60, 90, 120, c); } },
+      { "fArc", [](Col c) { fArc(120, 120, 20, 30, 0, 180, c); } }, { "dot", [](Col c) { dot(100, 100, c); } }, { "ln", [](Col c) { ln(20, 20, 200, 180, c); } },
+      { "lnThick", [](Col c) { lnThick(20, 30, 200, 190, c); } }, { "band", [](Col c) { band([](int) { return 150.0f; }, c); } },
+      { "blendPx", [](Col c) { for (int x = 50; x < 90; x++) blendPx(x, 77, (int)c.r, (int)c.g, (int)c.b, 200); } }, { "textAt", [](Col c) { canvas.setFont(&fonts::Font2); textAt("Hello", 120, 120, c); } },
+    };
+    int quiet = 0, paints = 0; std::string loud;
+    for (const H& h : helpers) {
+      memcpy(cbuf, blank.data(), BYTES); drawOff = true; h.go(red); drawOff = false;
+      if (memcmp(cbuf, blank.data(), BYTES) == 0) quiet++; else loud += std::string(" ") + h.name;
+      memcpy(cbuf, blank.data(), BYTES); h.go(red);
+      if (memcmp(cbuf, blank.data(), BYTES) != 0) paints++;
+    }
+    if (!loud.empty()) printf("      painted although painting was off:%s\n", loud.c_str());
+    CHECK(quiet == 13 && paints == 13, "the thirteen drawing helpers (boxes, circles, lines, the ground's bands, blended dots, text): each paints when painting is on and changes nothing when it is off");
+    run(100); }
+  // nothing at all of the world is painted there: in every picture the loop paints exactly as many dots as the card
+  // paints by itself, whatever is going on behind it (by day and by night: four scenes, eight kinds of weather, a
+  // bolt of lightning in the storm, the stars, and the creature asleep at home with its z's drifting up)
+  { long extra[2][2] = { { 0, 0 }, { 0, 0 } }; int asleepAtHome = 0, samples = 0; long least = 1L << 40;
+    for (int pass = 0; pass < 2; pass++) {
+      hideOn = pass == 0;
+      for (int night = 0; night < 2; night++) {
+        goTo(UI_WORLD); setHour(night ? 23.5f : 12.0f); run(3000);
+        for (int sc = 0; sc < SC_COUNT; sc++) {
+          ui = UI_WORLD; setScene(sc); setWeather(W_CLEAR); labelUntil = 0;
+          if (night) { pet.nextAt = millis(); run(45000); }                    // (a change of scene puts it outside, awake: give it time to go back to bed)
+          for (Weather w : { W_CLEAR, W_RAIN, W_SNOW, W_FOG, W_STORM, W_WIND, W_DUST, W_HOT }) {
+            ui = UI_WORLD; setWeather(w); labelUntil = 0; run(100);
+            goTo(UI_THREAD); labelUntil = 0; run(100);
+            for (int i = 0; i < 4; i++) {
+              if (w == W_STORM) flashUntil = millis() + 400;
+              sim::dotsPainted = 0; pictures(1); long inLoop = sim::dotsPainted;
+              sim::dotsPainted = 0; drawScreen(UI_THREAD, millis()); long own = sim::dotsPainted;   // the mail by itself, painted once more over the same picture
+              extra[pass][night] += labs(inLoop - own); samples++;
+              if (pass == 1 && inLoop - own < least) least = inLoop - own;
+              if (night && petInside && pet.mode == P_SLEEP) asleepAtHome++;
+            }
+          }
+        }
+      }
+    }
+    hideOn = true; goTo(UI_WORLD); setHour(12); setScene(0); setWeather(W_CLEAR); pet.nextAt = millis(); run(3000);
+    printf("      the mail, %d pictures: dots painted beyond the card's own: by day %ld, by night %ld; with the world painted never fewer than %ld more; asleep at home in %d of the night's\n", samples / 2, extra[0][0], extra[0][1], least, asleepAtHome / 2);
+    CHECK(asleepAtHome >= samples / 4, "(by night the creature is asleep in its house behind the card in most of those pictures)");
+    CHECK(extra[0][0] == 0 && extra[0][1] == 0, "under the mail, by day and by night, over every scene and eight kinds of weather: every picture paints exactly the card's own dots and not one of the world's");
+    CHECK(least >= 57600, "(with the world painted, every one of those pictures paints at least a canvas more)"); }
+  // the whole course of the toy is the same, picture for picture and state for state, with the world painted or not
+  { long hid = 0, pOn = 0, pOff = 0;
+    long at = twoCourses(false, &hid, &pOn, &pOff);
+    printf("      course: %ld loops behind a full card; dots painted in them: %ld left out, %ld painted\n", hid, pOn, pOff);
+    if (at != -1) printf("      the two courses differ first at loop %ld\n", at);
+    CHECK(at == -1, "a few minutes in and out of every card, with rain, storm, snow, fog, mail coming in and a wave sent: every loop's picture and the world's state are the same as with the world painted");
+    CHECK(hid > 300 && pOff - pOn > hid * 57600, "and in the loops behind a full card more than a canvas of dots is saved each time"); }
+}
+static void t_v1114_hidden_slides() {
+  slideBoot(3);
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // with slides switched on: while a card is on its way the world shows above it, so it has to be painted
+  slideOn = true; goTo(UI_WORLD); run(100);
+  { goTo(UI_FRIENDS); int seen = 0, hiddenWhileMoving = 0;
+    for (int i = 0; i < 12; i++) { bool h = worldHidden(millis()); run(1); if (slideWas) { seen++; if (h) hiddenWhileMoving++; } }
+    CHECK(seen >= 3 && hiddenWhileMoving == 0 && worldHidden(millis()), "with slides on, the world counts as showing in every picture in which the card is still moving, and as covered once it rests"); }
+  goTo(UI_WORLD); run(300);
+  long hid = 0, pOn = 0, pOff = 0;
+  long at = twoCourses(true, &hid, &pOn, &pOff);
+  if (at != -1) printf("      the two courses differ first at loop %ld\n", at);
+  CHECK(at == -1, "and the same few minutes with slides on: every loop's picture and state the same, world painted or not");
+  CHECK(hid > 200 && pOff - pOn > hid * 57600, "(with the saving in the loops where the card is at rest)");
+}
+
+static void t_v1114_still() {
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // the sum that stands for a picture
+  { for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 40503u + 977u);
+    uint64_t a = canvasSum();
+    cbuf[1234] ^= 1; uint64_t b = canvasSum(); cbuf[1234] ^= 1;
+    std::swap(cbuf[100], cbuf[20000]); uint64_t c = canvasSum(); std::swap(cbuf[100], cbuf[20000]);
+    uint16_t first = cbuf[0]; memmove(cbuf, cbuf + 1, (240 * 240 - 1) * 2); cbuf[240 * 240 - 1] = first; uint64_t e = canvasSum();
+    CHECK(a != b && a != c && a != e && b != c, "the sum of a picture changes when one dot changes by the least amount, when two dots change places, and when everything moves along by one"); }
+  sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
+  long wrong = 0;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) { run(1); wrong += glassWrong(glassWanted()); } };
+  // a card with nothing moving on it: sent once, then left alone
+  goTo(UI_WORLD); loops(10);
+  goTo(UI_THREAD); loops(3); paceClear();
+  { long f0 = sim::frames; loops(30);
+    CHECK(sim::frames == f0 && pace[UI_THREAD].n == 30 && pace[UI_THREAD].unsent == 30, "the mail, with nothing changing: thirty loops and not one picture sent");
+    CHECK(pace[UI_THREAD].part[PP_STRETCH] == 0 && pace[UI_THREAD].part[PP_SEND] == 0, "so no time goes on stretching or sending");
+    CHECK(wrong == 0, "and the glass shows the mail all the while"); }
+  // the moment something on it changes, it is sent
+  { long f0 = sim::frames; msgAdd("BBBBBB", MK_BALL, MSG_UNREAD, epochNow() - 5); loops(1);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "a message comes in: the very next picture is sent");
+    f0 = sim::frames; loops(10);
+    CHECK(sim::frames == f0 && wrong == 0, "and then it rests again"); }
+  // the same canvas looks different on the glass once the view is zoomed: it has to go again
+  { long f0 = sim::frames; viewZoom = true; buildMap(); loops(1);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "the picture style is switched (key z): sent again, though the canvas is the same");
+    viewZoom = false; buildMap(); loops(2); CHECK(wrong == 0, "(and back)"); }
+  // whichever way pictures are sent
+  { stripsOn = true; long f0 = sim::frames; loops(8); long sentStrips = sim::frames - f0;
+    stripsOn = false; f0 = sim::frames; loops(8);
+    CHECK(sentStrips == 0 && sim::frames == f0 && wrong == 0, "switching between strips and the usual way sends nothing by itself: the glass already has the picture"); }
+  // leaving and coming back: the world's pictures in between mean the card has to be sent afresh
+  { goTo(UI_WORLD); loops(5); long f0 = sim::frames; goTo(UI_THREAD); loops(4);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "back from the world to the same mail: sent once more, then left alone"); }
+  // every screen, in and out, with a label over a card and a card that moves by itself
+  { goTo(UI_FRIENDS); loops(20); friendNoteSet("Slow down!", 400); loops(20);
+    goTo(UI_LOOK); loops(30); goTo(UI_SEND); loops(15); goTo(UI_MENU); loops(15); goTo(UI_STATUS); loops(15);
+    goTo(UI_WORLD); loops(15); enterHouse(millis()); loops(15); goTo(UI_WORLD); loops(10);
+    key('1'); wrong += glassWrong(glassWanted()); key('2'); wrong += glassWrong(glassWanted()); goTo(UI_FRIENDS); loops(20); key('1'); loops(5);
+    CHECK(wrong == 0 && sim::glassFaults == 0, "through every screen, with a note on a card, the Character screen's creature moving, and both ways of sending: after every loop the glass shows exactly the canvas"); }
+  // the world, the menu, the status card and the house are always sent
+  { int always = 0;
+    for (UiMode m : { UI_WORLD, UI_MENU, UI_STATUS }) { goTo(m); loops(3); long f0 = sim::frames; loops(10); if (sim::frames == f0 + 10) always++; }
+    goTo(UI_WORLD); loops(3); enterHouse(millis()); loops(3); long f0 = sim::frames; loops(10); if (sim::frames == f0 + 10) always++;
+    CHECK(always == 4 && wrong == 0, "the world, the menu, the status card and the house: a picture sent in every loop, as before");
+    goTo(UI_WORLD); loops(3); }
+  sim::glassOn = false;
+  // the stopwatch says so
+  sim::usPerCall = 100; goTo(UI_THREAD); run(200); paceClear(); pictures(10); sim::serialOut.clear(); key('P');
+  CHECK(said("the mail: 0 ms on average, 0 at most, over 10 pictures (10 of them not sent again: nothing had changed)"), "serial key P: how many of a screen's pictures were not sent again");
+  CHECK(said("cards 0.1, dimming 0.0, comparing 0.1, stretching 0.0, sending 0.0, the rest 0.1"), "and the comparing has its own figure, with nothing under stretching and sending");
+  sim::usPerCall = 0;
+  // serial key 4: both shortcuts off, to compare
+  goTo(UI_THREAD); run(200); sim::serialOut.clear(); key('4');
+  CHECK(!hideOn && !stillOn && said("the world is painted and every picture is sent"), "serial key 4 switches both shortcuts off");
+  { paceClear(); long f0 = sim::frames; long p0 = sim::dotsPainted; pictures(10);
+    CHECK(sim::frames == f0 + 10 && pace[UI_THREAD].unsent == 0 && sim::dotsPainted - p0 > 10 * 2 * 57600, "then every picture is sent and the world is painted under the mail again"); }
+  sim::serialOut.clear(); key('P'); CHECK(said("The shortcuts behind full cards are off (key 4)."), "P says when they are off");
+  sim::serialOut.clear(); key('4');
+  CHECK(hideOn && stillOn && said("not painted, and an unchanged picture is not sent again"), "key 4 again switches them back on");
+  key('4'); boot(); run(300);
+  CHECK(hideOn && stillOn, "and a restart always begins with them on");
 }
 
 // =====================================================================
@@ -5545,6 +5806,8 @@ static std::vector<Test> tests = {
   { "v0.11.13: the stopwatch says where the time goes", { t_v1113_stopwatch } },
   { "v0.11.13: the picture sent in strips", { t_v1113_strips } },
   { "v0.11.13: the touch tally and log", { t_v1113_touchlog } },
+  { "v0.11.14: behind a card that covers the glass the world is not painted", { t_v1114_hidden, t_v1114_hidden_slides } },
+  { "v0.11.14: a picture that has not changed is not sent again", { t_v1114_still } },
 };
 
 int main(int argc, char** argv) {
