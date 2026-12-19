@@ -216,9 +216,11 @@
 #include <Update.h>               // over-the-air updates
 #include <esp_ota_ops.h>
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
+#include <BLE.h>                 // SIZE CHECK ONLY (this branch is never released or flashed): how much program space Bluetooth takes
+BLEStream bleProbe;
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.14"
+#define FW_VERSION      "0.0.0-ble-size"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -6971,6 +6973,7 @@ void setup() {
   buildMap();
   stripsOn = STRIPS_DEFAULT;               // (v0.11.13) the strips trial never outlasts a restart
   touchLogOn = false;                      // nor does the touch log
+  bleProbe.begin("Companion-size-check");   // size check only
   hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
   canvas.fillScreen(TFT_BLACK);
   presentFrame();
@@ -7087,6 +7090,7 @@ void setup() {
 }
 
 void loop() {
+  while (bleProbe.available()) { int c = bleProbe.read(); if (c >= 0) bleProbe.write((uint8_t)c); }   // size check only
   if (napping) { napStep(); return; }
   unsigned long now = millis();
   memset(paceLap, 0, sizeof(paceLap)); paceDimUs = 0; paceUnsent = false; paceLast = (uint32_t)micros();   // (v0.11.13) the stopwatch's marks start here
