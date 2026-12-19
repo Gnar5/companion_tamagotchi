@@ -5749,6 +5749,240 @@ static void t_v1114_still() {
   CHECK(hideOn && stillOn, "and a restart always begins with them on");
 }
 
+// ---------- v0.11.18: the diary's first day ----------
+// The clock is set before the weather report that brings the time zone. A unit that has never had a zone counts its
+// days from Greenwich until then.
+static int dayLinesFor(uint16_t day) { int n = 0; for (int i = 0; i < dDays.n; i++) if (dDays.d[i].day == day) n++; return n; }
+static int boopsInAll() { int n = 0; for (int i = 0; i < dDays.n; i++) n += dDays.d[i].boops; return n; }
+static void newOwner() { sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3; sim::portalPetName = "Biscuit"; }
+static void quiet() { noNaps = true; nextHideAt = millis() + 10 * 3600000UL; }
+static void waitForZone() { for (int i = 0; i < 600 && !zoneOK; i++) run(1000); run(3000); }
+
+static void t_v1118_evening() {                             // a new unit, 8 pm on Christmas Day, and the weather does not answer at first
+  onBattery();
+  setDate(12, 25); setHour(20.0f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;         // the place and the weather do not get through; the clock does
+  boot(); run(3000); quiet();
+  boopIt(); boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  CHECK(everSetUp && diaryOn && timeOK && !zoneOK && utcOffset == 0 && !haveWx && greenwich == here + 1,
+        "(a new unit set up at 8 pm, seven hours west of Greenwich: it knows the time, has no time zone yet, and Greenwich is already on tomorrow)");
+  CHECK(dDays.n == 1 && dDays.d[0].day == greenwich && dDays.d[0].boops == 2, "until its first weather report it can only count days from Greenwich: its first moments are on tomorrow's line");
+  uint32_t met = dCore.first[EV_MET]; int notes = dLog.n;
+  sim::plainWorks = true; sim::httpsWorks = true;
+  waitForZone();
+  CHECK(zoneOK && utcOffset == sim::wxUtcOff && haveWx, "(a later try gets through: its first weather report, and with it its time zone)");
+  CHECK(dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 2 && !(dDays.d[0].flags & DF_GUESS), "that line is now today's, with what was on it");
+  boopIt();
+  CHECK(dDays.n == 1 && dDays.d[0].boops == 3 && diaryDaysInOrder(), "and the evening goes on on the same line: one line for the day, where there were two, the later day first");
+  CHECK(dCore.first[EV_MET] == met && !anyGuess() && dLog.n >= notes, "the dated moments keep their times, and nothing is a guess");
+  run(40000);
+  if (!((dDays.d[0].flags & DF_SPECIAL) && dCore.count[EV_HOLIDAY] == 1)) printf("      special flag %d, holidays counted %d, notes %d\n", (int)(dDays.d[0].flags & DF_SPECIAL), (int)dCore.count[EV_HOLIDAY], noteCount(EV_HOLIDAY));
+  CHECK((dDays.d[0].flags & DF_SPECIAL) && dCore.count[EV_HOLIDAY] == 1 && noteCount(EV_HOLIDAY) == 1, "it is Christmas Day there, and the line says so, once");
+  saveCare(); diarySave(true);
+  sim::nvs["t_day"] = std::to_string((int)here); sim::nvs["t_met"] = std::to_string(met); sim::nvsSave();
+}
+static void t_v1118_evening_again() {                       // a restart later the same evening
+  onBattery();
+  boot();
+  bool zoneAtStart = zoneOK && utcOffset == sim::wxUtcOff;  // (before any visit to the internet)
+  run(3000); quiet();
+  uint16_t here = (uint16_t)atoi(sim::nvs["t_day"].c_str());
+  CHECK(diaryOn && zoneAtStart && zoneOK && !wantZoneFirst, "after a restart it has its time zone from the start");
+  CHECK(dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 3 && !dDaysDirty, "and the one line for its first day, as saved: a list in order is not written again at start-up");
+  CHECK(dCore.first[EV_MET] == (uint32_t)strtoul(sim::nvs["t_met"].c_str(), nullptr, 10) && dCore.count[EV_HOLIDAY] == 1, "the day they met and Christmas are as they were");
+  boopIt(); run(40000);
+  CHECK(dDays.n == 1 && dDays.d[0].boops == 4 && dCore.count[EV_HOLIDAY] == 1 && noteCount(EV_HOLIDAY) == 1, "a boop goes on that line, and Christmas is not marked twice");
+  // the weather failing and coming back changes nothing now that it has a zone
+  sim::plainWorks = false; sim::httpsWorks = false; key('r'); run(20000);
+  sim::plainWorks = true; sim::httpsWorks = true; key('r'); run(20000);
+  CHECK(dDays.n == 1 && dDays.d[0].day == here && !wantZoneFirst, "a weather report that fails and one that follows move nothing: only the first time zone ever does");
+  saveCare(); diarySave(true);
+}
+static void t_v1118_wrap() {                                // gift-wrapped
+  onBattery();
+  boot(); run(3000); quiet();
+  key('G'); run(1000); key('G');
+  CHECK(halted && !sim::nvs.count("utcOff") && !sim::nvs.count("ddays"), "the gift-wrap reset forgets the time zone with everything else, and the diary");
+}
+static void t_v1118_new_owner() {                           // the new owner's first evening, two days later
+  onBattery();
+  setDate(12, 27); setHour(21.0f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;
+  boot(); run(3000); quiet();
+  boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  CHECK(everSetUp && timeOK && !zoneOK && dDays.n == 1 && dDays.d[0].day == greenwich && greenwich == here + 1, "(a gift-wrapped unit set up by its new owner at 9 pm: like new, it has no time zone until its first weather report)");
+  sim::plainWorks = true; sim::httpsWorks = true;
+  waitForZone(); boopIt();
+  CHECK(zoneOK && dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 2 && dCore.count[EV_MET] == 1, "and its first evening is one line, under the day it is there");
+}
+
+static void t_v1118_gap() {                                 // the seconds between the clock and the weather report, taken apart by hand
+  onBattery();
+  setDate(12, 20); setHour(21.5f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false; sim::ntpWorks = false;      // at set-up nothing answers, the clock included
+  boot(); run(3000); quiet();
+  boopIt();
+  CHECK(everSetUp && diaryOn && !timeOK && !zoneOK && dDays.n == 1 && (dDays.d[0].flags & DF_GUESS), "(set up with nothing answering: no clock, and its first line's date is a guess)");
+  // a later visit as the internet task makes it, one request after another, while the main loop goes on drawing and counting.
+  // (The rig makes a whole visit in one step, which is why no check saw this before v0.11.18.)
+  bool hadWifi = haveWifi; haveWifi = false;                // (no visit of its own meanwhile)
+  sim::ntpWorks = true; sim::plainWorks = true; sim::httpsWorks = true;
+  WiFi.mode(WIFI_STA); WiFi.begin();
+  syncClock();                                              // first the clock...
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  CHECK(sim::wifiConnected && timeOK && !zoneOK && greenwich == here + 1, "(the clock is set; the weather report with the time zone is still to come)");
+  boopIt(); boopIt();                                       // ...and in the seconds before the weather report, two boops
+  CHECK(dDays.n == 2 && boopsInAll() == 3 && dayLinesFor(greenwich) == 1, "what happens in those seconds goes on a line for Greenwich's day, which is tomorrow here");
+  bool ok = refreshFromInternet();                          // ...then the place and the weather
+  applyNetResults(); wifiOff();                             // and the main loop takes in what the visit brought
+  haveWifi = hadWifi;
+  CHECK(ok && zoneOK && utcOffset == sim::wxUtcOff, "(the weather report is in, with the time zone)");
+  if (!(dDays.n == 1 && dDays.d[0].day == here)) { printf("      day lines:"); for (int i = 0; i < dDays.n; i++) printf(" %u%s (%d boops)", (unsigned)dDays.d[i].day, (dDays.d[i].flags & DF_GUESS) ? "?" : "", (int)dDays.d[i].boops); printf("; here it is day %u\n", (unsigned)here); }
+  CHECK(dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 3 && !anyGuess(), "one line for the evening, under today's date, with the boop from before the clock was set and the two from before the weather report");
+  boopIt(); run(2000);
+  CHECK(dDays.n == 1 && dDays.d[0].boops == 4, "and it goes on there");
+}
+
+static void t_v1118_gap2() {                                // the weather report is in, and the visit goes on for a few seconds more
+  onBattery();
+  setDate(12, 20); setHour(21.5f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;         // at set-up the clock answers, the place and the weather do not
+  boot(); run(3000); quiet();
+  boopIt(); boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  CHECK(timeOK && !zoneOK && dDays.n == 1 && dDays.d[0].day == greenwich && greenwich == here + 1 && !anyGuess(), "(set up at 9:30 pm with a clock and no time zone: one line, under Greenwich's day)");
+  bool hadWifi = haveWifi; haveWifi = false;
+  sim::plainWorks = true; sim::httpsWorks = true;
+  WiFi.mode(WIFI_STA); WiFi.begin();
+  bool where = locateByInternet(), wx = fetchWeather();     // a later visit: the place, then the weather report with the time zone...
+  CHECK(where && wx && zoneOK && utcOffset == sim::wxUtcOff && wantZoneFirst, "(the report is in; the visit is not over, so the main loop has not been told yet)");
+  boopIt();                                                 // ...and while the visit goes on (friends, the update check), a boop
+  CHECK(dDays.n == 2 && dDays.d[0].day == greenwich && dDays.d[1].day == here && !diaryDaysInOrder(), "it goes on a new line under today's date, after the line under tomorrow's: as every version before left them");
+  applyNetResults(); wifiOff(); haveWifi = hadWifi;         // the visit is over
+  if (!(dDays.n == 1 && dDays.d[0].day == here)) { printf("      day lines:"); for (int i = 0; i < dDays.n; i++) printf(" %u%s (%d boops)", (unsigned)dDays.d[i].day, (dDays.d[i].flags & DF_GUESS) ? "?" : "", (int)dDays.d[i].boops); printf("; here it is day %u\n", (unsigned)here); }
+  CHECK(!wantZoneFirst && dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 3 && diaryDaysInOrder(), "when the visit is over the two lines are one, under today's date, with all three boops");
+}
+static void t_v1118_guess() {                               // a day whose date is a guess is not this fix's to move
+  onBattery();
+  setDate(12, 20); setHour(20.0f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;
+  boot(); run(3000); quiet();
+  boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  DiaryDay g; memset(&g, 0, sizeof(g)); g.day = greenwich; g.flags = DF_GUESS; g.pets = 9;       // as a run without a clock might have left one
+  dDays.d[dDays.n++] = g;
+  CHECK(dDays.n == 2 && dDays.d[0].day == greenwich && !(dDays.d[0].flags & DF_GUESS) && greenwich == here + 1, "(a line under Greenwich's day, and beside it a line whose date is a guess, for the same day)");
+  sim::plainWorks = true; sim::httpsWorks = true;
+  waitForZone();
+  CHECK(zoneOK && dDays.n == 2 && dDays.d[0].day == here && dDays.d[0].boops == 1 && dDays.d[1].day == greenwich && (dDays.d[1].flags & DF_GUESS) && dDays.d[1].pets == 9,
+        "its first time zone moves the line whose date was known, and leaves the guessed one exactly as it was");
+  CHECK(!dDaysDirty, "and the day list is written to the settings store at once");
+  sim::nvsLoad(); sim::nvs["t_day"] = std::to_string((int)here); sim::nvsSave();
+}                                                           // (switched off here, with nothing else having happened)
+static void t_v1118_guess_again() {
+  onBattery();
+  boot();
+  uint16_t here = (uint16_t)atoi(sim::nvs["t_day"].c_str());
+  CHECK(diaryOn && zoneOK && dDays.n == 2 && dDays.d[0].day == here && dDays.d[0].boops == 1 && dDays.d[1].day == here + 1 && (dDays.d[1].flags & DF_GUESS),
+        "switched off straight after, and on again: the line is under today's date in what was saved");
+}
+static void t_v1118_morning() {                             // a new unit in the morning: Greenwich and here agree on the day
+  onBattery();
+  setDate(12, 21); setHour(10.0f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;
+  boot(); run(3000); quiet();
+  boopIt(); boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff);
+  CHECK(timeOK && !zoneOK && diaryDayAt(now, 0) == here && dDays.n == 1 && dDays.d[0].day == here, "(a new unit set up at 10 am: Greenwich is on the same day, so its line is right from the start)");
+  diarySave(true); bool clean = !dDaysDirty;
+  sim::plainWorks = true; sim::httpsWorks = true;
+  waitForZone();
+  CHECK(zoneOK && dDays.n == 1 && dDays.d[0].day == here && dDays.d[0].boops == 2 && clean && !dDaysDirty, "its first time zone moves nothing, and the list is not written again for it");
+  saveCare(); diarySave(true);
+}
+static void t_v1118_trip() {                                // the same unit, late that evening, taken two time zones east
+  onBattery();
+  setHour(23.5f);
+  boot(); run(3000); quiet();
+  boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, -25200);
+  CHECK(zoneOK && utcOffset == -25200 && dDays.d[dDays.n - 1].day == here, "(11:30 pm at home, its zone known)");
+  int n0 = dDays.n;
+  sim::wxUtcOff = -18000; key('r'); run(20000);             // the next weather report says it is 1:30 am where it is now: tomorrow
+  CHECK(utcOffset == -18000 && !wantZoneFirst && dDays.n == n0 && dDays.d[n0 - 1].day == here, "a known time zone that changes moves no line: what was filed under the day at home stays there");
+  boopIt();
+  CHECK(dDays.n == n0 + 1 && dDays.d[n0].day == here + 1 && dDays.d[n0].boops == 1 && diaryDaysInOrder(), "and what happens next goes under the day where it is now, in order");
+  int before = dDays.d[n0 - 1].boops;
+  sim::wxUtcOff = -25200; key('r'); run(20000);             // and home again within the hour: there it is still today
+  CHECK(utcOffset == -25200 && !wantZoneFirst && dDays.n == n0 + 1 && dDays.d[n0].day == here + 1 && dDays.d[n0].boops == 1 && dDays.d[n0 - 1].day == here && dDays.d[n0 - 1].boops == before,
+        "back west over midnight: Greenwich has nothing to do with it, and both lines stay as they are");
+  boopIt();
+  CHECK(dDays.n == n0 + 1 && dDays.d[n0 - 1].boops == before + 1 && diaryDaysInOrder(), "what happens now goes on today's line, which is still there");
+}
+static void t_v1118_repair() {                              // a day list an earlier version left out of order
+  onBattery();
+  sim::wxUtcOff = -25200; setDate(12, 23); setHour(19.0f);  // home again, two evenings later
+  boot(); run(20000); quiet();
+  boopIt();
+  uint16_t today = diaryDayOf(simNow());
+  int n0 = dDays.n - 1;                                     // (the lines before today's)
+  CHECK(utcOffset == -25200 && n0 >= 1 && dDays.d[n0].day == today && dDays.d[n0].boops == 1, "(a line for today)");
+  // as v0.11.17 and before left a first evening: tomorrow's line with the first moments on it, then today's
+  DiaryDay a; memset(&a, 0, sizeof(a)); a.day = (uint16_t)(today + 1); a.boops = 2;
+  DiaryDay b = dDays.d[n0]; b.boops = 5; b.pets = 1;
+  dDays.d[n0] = a; dDays.d[dDays.n++] = b;
+  int boops = boopsInAll();
+  CHECK(!diaryDaysInOrder() && dDays.n == n0 + 2, "(a saved day list with a later day before an earlier one, as the fault left it)");
+  dDaysDirty = true; diarySave(true);
+  sim::nvsLoad(); sim::nvs["t_n"] = std::to_string(n0); sim::nvs["t_boops"] = std::to_string(boops); sim::nvs["t_today"] = std::to_string((int)today); sim::nvsSave();
+}
+static void t_v1118_repaired() {
+  onBattery();
+  sim::wxUtcOff = -25200;
+  boot();
+  bool dirtyAtStart = dDaysDirty;
+  run(3000); quiet();
+  int n0 = atoi(sim::nvs["t_n"].c_str()); uint16_t today = (uint16_t)atoi(sim::nvs["t_today"].c_str());
+  if (!(dDays.n == n0 + 2 && diaryDaysInOrder())) { printf("      day lines:"); for (int i = 0; i < dDays.n; i++) printf(" %u (%d boops)", (unsigned)dDays.d[i].day, (int)dDays.d[i].boops); printf("; today %u, n0 %d\n", (unsigned)today, n0); }
+  CHECK(diaryOn && dDays.n == n0 + 2 && diaryDaysInOrder() && dDays.d[n0].day == today && dDays.d[n0].boops == 5 && dDays.d[n0].pets == 1 && dDays.d[n0 + 1].day == today + 1 && dDays.d[n0 + 1].boops == 2,
+        "at start-up the list is put in order: today first, then tomorrow, each line with what it held");
+  CHECK(dirtyAtStart && boopsInAll() == atoi(sim::nvs["t_boops"].c_str()), "nothing is lost, and the list is marked to be written again");
+  boopIt();
+  CHECK(dDays.n == n0 + 2 && dDays.d[n0].boops == 6 && diaryDaysInOrder(), "a boop goes on today's line");
+  diarySave(true);
+  CHECK(!dDaysDirty, "(written)");
+}
+static void t_v1118_repaired_again() {
+  onBattery();
+  sim::wxUtcOff = -25200;
+  boot();
+  CHECK(diaryOn && diaryDaysInOrder() && !dDaysDirty, "the next start finds it in order and writes nothing");
+}
+
+static void t_v1118_east() {                                // east of Greenwich, in the small hours: Greenwich is still on yesterday
+  onBattery();
+  sim::wxUtcOff = 9 * 3600;
+  setDate(12, 22); setHour(3.0f);
+  newOwner();
+  sim::plainWorks = false; sim::httpsWorks = false;
+  boot(); run(3000); quiet();
+  boopIt(); boopIt();
+  uint32_t now = simNow(); uint16_t here = diaryDayAt(now, sim::wxUtcOff), greenwich = diaryDayAt(now, 0);
+  CHECK(timeOK && !zoneOK && greenwich + 1 == here && dDays.n == 1 && dDays.d[0].day == greenwich, "(a new unit set up at 3 am, nine hours east of Greenwich: its first line is under yesterday's date)");
+  sim::plainWorks = true; sim::httpsWorks = true;
+  waitForZone(); run(5000);                                 // (its first weather is a dated moment, which begins today's line; at 3 am it is off to bed)
+  CHECK(zoneOK && utcOffset == 9 * 3600 && dDays.n == 2 && dDays.d[0].day == greenwich && dDays.d[0].boops == 2 && dDays.d[1].day == here && diaryDaysInOrder(),
+        "that line is left where it is (some of a line like it may really have been yesterday), and today's follows it, in order");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 // ---------- v0.11.15: strips from the start, a finger gone after 90 ms without word, the gear, and the rows trial ----------
@@ -6615,6 +6849,12 @@ static std::vector<Test> tests = {
   { "v0.11.17: only the rows that changed are sent", { t_v1117_rows } },
   { "v0.11.17: a band of two rows goes with every picture", { t_v1117_roll } },
   { "v0.11.17: a tap just under a button is the button's", { t_v1117_low } },
+  { "v0.11.18: a first evening is one day in the diary", { t_v1118_evening, t_v1118_evening_again, t_v1118_wrap, t_v1118_new_owner } },
+  { "v0.11.18: between the clock and the weather report", { t_v1118_gap } },
+  { "v0.11.18: the weather report is in and the visit goes on", { t_v1118_gap2 } },
+  { "v0.11.18: a guessed day is left alone", { t_v1118_guess, t_v1118_guess_again } },
+  { "v0.11.18: a morning, a trip, and a day list out of order", { t_v1118_morning, t_v1118_trip, t_v1118_repair, t_v1118_repaired, t_v1118_repaired_again } },
+  { "v0.11.18: east of Greenwich", { t_v1118_east } },
 };
 
 int main(int argc, char** argv) {

@@ -1,5 +1,11 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.17)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.18)
+// (v0.11.18: the diary's first day. The time zone comes with the weather report, after the clock is set. A unit
+//            that has never had one (new, or after the gift-wrap reset) counted its days from Greenwich until the
+//            report was in, and west of Greenwich in the evening that is already tomorrow: its first moments were
+//            filed under tomorrow's date and the rest of the evening under today's, two lines in the wrong order.
+//            Now, when its first time zone arrives, the line filed under Greenwich's day is moved to its own day
+//            and the day list is put in order. A day list already out of order is put in order at start-up.)
 // (v0.11.17: only the screen rows that changed are sent, as a matter of course. It was a trial behind serial key 5;
 //            on a board the world went from 53 ms a picture to 28, which is the 30 a second its pacing aims for,
 //            and the glass showed the same. New with it: a band of two rows that moves down the picture is sent
@@ -246,7 +252,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.17"
+#define FW_VERSION      "0.11.18"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -584,6 +590,8 @@ bool locatedThisBoot = false;      // with no city typed in, look up where we ar
 float lat = 0, lon = 0;
 bool haveLoc = false, haveWx = false, timeOK = false;
 long utcOffset = 0;
+bool zoneOK = false;               // (v0.11.18) it has had a time zone: saved by an earlier run, or come with a weather report in this one
+volatile bool wantZoneFirst = false;   // its first ever has just arrived (the internet task says so; the main loop acts on it)
 float tempF = 0, windMph = 0, gustMph = 0;
 int wxCode = 0;
 int sceneSel = 0;                  // 0 = match location, 1..4 = desert, northwest, beach, city
@@ -3982,10 +3990,11 @@ uint32_t diaryTime(bool& guess) {
   return t ? t : 1;
 }
 // Days are counted in local time, from a day a while before the first gift, so that they fit in two bytes
-uint16_t diaryDayOf(uint32_t t) {
-  long d = (long)(((long long)t + utcOffset) / 86400LL) - 20000L;
+uint16_t diaryDayAt(uint32_t t, long offset) {
+  long d = (long)(((long long)t + offset) / 86400LL) - 20000L;
   return d < 0 ? 0 : (d > 65000L ? (uint16_t)65000 : (uint16_t)d);
 }
+uint16_t diaryDayOf(uint32_t t) { return diaryDayAt(t, utcOffset); }
 void diaryMark(int bit, bool guess) {
   uint32_t m = (uint32_t)1 << (bit % 32);
   if (guess) dCore.guessed[bit / 32] |= m; else dCore.guessed[bit / 32] &= ~m;
@@ -4016,6 +4025,32 @@ void diaryNote(uint8_t kind, uint8_t a, uint16_t b, uint32_t t, bool guess);
 // today's line is made and after the clock is set: a line made before then could not know. Each special day is
 // marked once, however often this is asked.
 bool dSpecialAsk = false;
+bool diaryDaysInOrder() { for (int i = 1; i < dDays.n; i++) if (dDays.d[i].day < dDays.d[i - 1].day) return false; return true; }
+// (v0.11.18) Its first time zone has just arrived. The clock is set before the weather report that brings the zone,
+// so until now it counted days from Greenwich: for as long as the requests took, or, when the weather service did
+// not answer, until this later visit. West of Greenwich in the evening Greenwich is already on tomorrow. What
+// happened in that time was filed under tomorrow's date, and from here on the list would go on with today's: two
+// lines for one evening, the later day first. So a line filed under Greenwich's today, when that is a day ahead of
+// the unit's own, is moved to its own today: everything on it happened since Greenwich's midnight, which was this
+// afternoon here. Then the list is put in order, which makes one line of two for the same day.
+// East of Greenwich those moments are filed under yesterday. That line is left as it is: part of what is on it may
+// really have been yesterday, and it is in order where it stands. A day whose date is a guess is never touched here
+// (diaryClockSet puts those right). Only called from the main loop.
+void diaryZoneFirst() {
+  if (!diaryOn || !timeOK) return;                       // (no clock yet: every date so far is a guess, and is put right when it is set)
+  uint32_t now = (uint32_t)time(nullptr);
+  uint16_t theirs = diaryDayAt(now, 0), ours = diaryDayOf(now);       // today in Greenwich (no zone is an offset of none), and here
+  bool changed = false;
+  if (theirs > ours)
+    for (int i = dDays.n - 1; i >= 0 && i >= dDays.n - 3; i--)
+      if (dDays.d[i].day == theirs && !(dDays.d[i].flags & DF_GUESS)) { dDays.d[i].day = ours; changed = true; }
+  if (changed || !diaryDaysInOrder()) {
+    diaryDaysTidy();
+    dSpecialAsk = true;                                  // (the line was made before it could know what day it was here)
+    dDaysDirty = true;
+    diarySave(true);                                     // written at once, not at the day list's usual ten minutes: this comes once in a
+  }                                                      // unit's life, and a unit switched off before then would keep the line as it was
+}
 void diarySpecialDay(DiaryDay* d, uint32_t t) {
   if (!timeOK || diaryDayOf(t) != diaryDayOf((uint32_t)time(nullptr))) return;      // (a line for a day gone by: no telling)
   bool theDay = false;
@@ -4125,6 +4160,8 @@ void diaryLoad() {
   if (dDays.n > DIARY_DAYS) dDays.n = DIARY_DAYS;
   if (dLog.n > DIARY_NOTES) dLog.n = DIARY_NOTES;
   dCoreDirty = dDaysDirty = dLogDirty = false;
+  if (diaryOn && !diaryDaysInOrder()) { diaryDaysTidy(); dDaysDirty = true; }   // (v0.11.18) a list an earlier version left with a later day
+                                                                               // before an earlier one (see diaryZoneFirst) is put in order
   dRunFirst = 0; dRunNotes = 0; dRunDays = 0;
   diaryBootBase = lastSeenEpoch;
   if (!diaryOn) Serial.println("The diary in the settings store is from a newer version: leaving it alone.");
@@ -6514,7 +6551,10 @@ bool fetchWeather() {
                "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto";
   if (!httpGet(url, body)) return false;
   float v;
-  if (jsonNumber(body, 0, "utc_offset_seconds", v)) { utcOffset = (long)v; prefs.putLong("utcOff", utcOffset); }
+  if (jsonNumber(body, 0, "utc_offset_seconds", v)) {
+    if (!zoneOK) wantZoneFirst = true;                             // (v0.11.18) its first time zone: see diaryZoneFirst
+    utcOffset = (long)v; zoneOK = true; prefs.putLong("utcOff", utcOffset);
+  }
   int cur = jsonValueAt(body, 0, "current");
   if (cur < 0) return false;
   float t, code;
@@ -6926,6 +6966,7 @@ bool refreshFromInternet() {
 // Things the internet task learned that change the world. Only ever called from the main loop.
 void applyNetResults() {
   if (wantTimeAway) { wantTimeAway = false; applyTimeAway(); }
+  if (wantZoneFirst) { wantZoneFirst = false; diaryZoneFirst(); }   // (v0.11.18; after the line above, which puts guessed days right)
   if (wantClockNote) { wantClockNote = false; char n[32]; snprintf(n, sizeof(n), "off by %ld s", -clockFixS); logLine("clock fixed", n); }
   if (wantResolveScene) { wantResolveScene = false; resolveScene(); }
   if (wantFriendResults) { wantFriendResults = false; friendResults(millis()); }
@@ -7358,6 +7399,7 @@ void setup() {
   lat = prefs.getFloat("lat", 0); lon = prefs.getFloat("lon", 0);
   haveLoc = prefs.getBool("haveLoc", false);
   utcOffset = prefs.getLong("utcOff", 0);
+  zoneOK = prefs.isKey("utcOff");          // (v0.11.18) false on a new unit and after the gift-wrap reset, until the first weather report
   needFood = prefs.getFloat("food", 82); needFun = prefs.getFloat("fun", 82); needLove = prefs.getFloat("love", 82);
   xpF = prefs.getFloat("xp", 0);
   level = levelFor(xpF);
