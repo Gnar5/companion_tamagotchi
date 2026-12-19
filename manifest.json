@@ -1,8 +1,8 @@
 {
-  "version": "0.11.14",
-  "bin": "firmware-0.11.14.bin",
-  "size": 1677392,
-  "md5": "f6b83f013cc050445f6bcab30a9b69f6",
+  "version": "0.11.15",
+  "bin": "firmware-0.11.15.bin",
+  "size": 1678160,
+  "md5": "5e90dc8055842f7618a11ac80b9a4c87",
   "units": "774924,D0C258,7743A0,7743E0",
-  "notes": "My cards got quicker again!"
+  "notes": "I'm smoother now, and quicker to tap!"
 }
