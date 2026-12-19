@@ -4578,8 +4578,9 @@ static void t_v1110_look() {
     CHECK(bad == 0 && ui == UI_LOOK, "every creature, level and choice on both tabs"); }
   setPet(3); level = 3; lookTab = 0;
   // taps beside everything do nothing; OK, PWR and a swipe down leave
-  { uint8_t p0 = petPal; int k0 = petKind; lookTap(120, 40, millis()); lookTap(20, 120, millis()); lookTap(120, 230, millis());
-    CHECK(ui == UI_LOOK && petPal == p0 && petKind == k0, "a tap on the preview or beside the cells changes nothing"); }
+  { uint8_t p0 = petPal; int k0 = petKind; lookTap(120, 40, millis()); lookTap(20, 120, millis()); lookTap(200, 190, millis());
+    CHECK(ui == UI_LOOK && petPal == p0 && petKind == k0, "a tap on the preview or beside the cells and the buttons changes nothing");   // (straight under OK is OK's since v0.11.17: its own checks)
+  }
   lookPick(LK_OK);
   CHECK(ui == UI_WORLD, "OK closes it");
   holdAt(120, 60, 1100); menuPick(MI_STYLE); lookPick(LK_TAB); pwrPress(150);
@@ -4681,8 +4682,9 @@ static void t_v1111_page() {
   friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send opens the things to send");
   friendsPick(FR_BACK); CHECK(ui == UI_THREAD, "the arrow there goes to the mail (as Back did)");
   friendsPick(FR_BACK);
-  { int sel = friendSel; friendsTap(120, 50, millis()); friendsTap(10, 120, millis()); friendsTap(120, 232, millis());
-    CHECK(ui == UI_FRIENDS && friendSel == sel, "a tap on the creature or beside everything does nothing"); }
+  { int sel = friendSel; friendsTap(120, 50, millis()); friendsTap(10, 120, millis()); friendsTap(190, 205, millis());
+    CHECK(ui == UI_FRIENDS && friendSel == sel, "a tap on the creature or beside everything does nothing");   // (straight under OK is OK's since v0.11.17: its own checks)
+  }
   { const Target* m = friendsTargetT(FR_MAIL); const Target* sd = friendsTargetT(FR_SEND);
     friendsTap(m->x + m->w + 2, m->y + 20, millis()); CHECK(ui == UI_THREAD, "a tap in the gap, nearer Mail, is Mail");
     friendsShow(UI_FRIENDS); friendsTap(sd->x - 2, sd->y + 20, millis()); CHECK(ui == UI_SEND, "nearer Send, Send"); }
