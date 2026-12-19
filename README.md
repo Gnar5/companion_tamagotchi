@@ -54,10 +54,23 @@ Then the whole thing moved to a single board with a bigger screen and a touch pa
 | v0.10.2 | Fix: an update's note was cut off at 31 letters; long labels now wrap to two lines on the round screen. |
 | v0.11.0 | Every touch does something: a slightly long press or a tap that slid a little is a tap, a slow swipe is a swipe, and a quick rub is petting (it used to count as a poke). The status card always shows what the next level brings, with the battery time, version and unit ID on a second page. A message that has not reached the relay shows "..." and goes out again after a restart. Away from home WiFi it tries the relay less and less often instead of every minute. A name for the creature and a "Let it talk" tick box on the setup page. Each check-in tells the relay its version, battery, level and last restart. Relay: units are added without deploying, and much stricter checks on what the voice may say (nothing needy, nothing that pries). |
 | v0.11.1 | A diary: from the day it is set up it writes down what happens to it (the first time for everything, how often, a line for each day, and dated moments such as levels, best scores and a friend's first message), ready for a scrapbook to open in January with Christmas already in it. Nothing shows it yet; serial key D prints it. Its voice is told what just happened to it and how many days it has been around. Lines of its own: 181 handwritten ones, each said only when it fits (what just happened, a special day, the weather, the time of day, its mood, its kind, its personality), never twice in a week, for when the relay has nothing for it to say (its lines for a special day, and for the weeks around Christmas, take turns with the relay's, which is kept off Santa on purpose); with "Let it talk" unticked it stays silent. Hints for a new owner, one at a time, and a small nub at the bottom of the screen that opens the menu until the hold has been used three times. Away from home it looks for its WiFi within 5 minutes while in use and within 10 of being moved (the waits had reached 20). A nap that copes with being carried is in, switched off until it is proven on a keyring (serial key V). |
+| v0.11.2 | Naps fixed for one personality in five: a creature whose habit is to wiggle now and then counted its own wiggle as company and never napped by day, so it ran flat in under 9 hours. Only music it hears or plays now keeps it up. |
+| v0.11.3 | The setup network carries the unit's ID (`Companion-Setup-D0C258`), shown on the setup screen, so that units opened together are not mixed up. |
+| v0.11.4 | Tapping the envelope plays the missed messages again (the paper plane, then the thing itself) instead of opening the thread, which only showed a list. They then count as read; the thread is under Menu > Friends. If the creature is indoors or asleep the thread opens as before. |
+| v0.11.5 | The first piece of the visual redesign, and two changes to how it behaves. What it says on its own shrinks to three dots after 45 seconds: tap the dots to read the line again, tap anywhere else to put them away. A short press of PWR in the world now opens the menu (it used to do a trick); on any other screen it still goes home, in the hop game it still jumps, and the press that wakes it from a nap only wakes it. Tricks are its own idea now: happy, and touched in the last five minutes, it does one by itself every three to six minutes. Under the hood: round-screen layout rules as shared code (content inside 90% of the radius, text inside 83%, tap targets at least 44 canvas pixels), which every redrawn screen will use. The desktop rig now draws text with the real fonts. |
+| v0.11.6 | Which creature it is can be changed on the Character screen for the first week after setup. After that it is who it is: the screen shows its kind greyed with the note "Change it in Setup", and only the Setup page can change it. Colors and hats stay free. A unit updated from an earlier version counts its week from the day it was set up; the gift-wrap reset gives the new owner a week of their own. |
+| v0.11.7 | Once its kind is settled the Character screen no longer shows it at all (v0.11.6 showed it greyed with a note); the Setup page is where it can still be changed. The colors row and the hat row share the room: half as tall again, with bigger letters. |
+| v0.11.8 | A new menu: one page of four illustrated tiles (Snack, Play, Friends, Style) with a small cog under them for the settings (Sound, Setup, Back). Unread messages show as a count on the corner of the Friends tile. It is the first screen laid out by the round-screen rules: every label inside 83% of the radius, every tile and button at least 44 canvas pixels and inside 90%, and the picture and the touch areas come from one list. A weather or time label no longer sits on top of the menu. |
+| v0.11.9 | The status card is a character profile on a round card: its portrait in a round window, its name, what it is like, its level with a bar for the way to the next one, a bar for each need in its own color (honey for food, mint for fun, berry for love), and what the next level brings. A tap turns to the second page (days together, battery, best score, XP in numbers, version, unit ID) and a tap there closes it; a sideways swipe turns the page either way. Laid out by the round-screen rules, and no label sits on top of it. |
+| v0.11.10 | The Character screen shows what there is to choose: a swatch for each color combo in its own colors, and a wardrobe of hats. What is not earned yet is greyed with the level that unlocks it (Sparkle colors at level 8, the hats at levels 2 to 5). Two tabs under a live preview, with the one in use ringed in honey; everything tapped is 44 canvas pixels or more. For the first week the colors tab also has a cell that turns it into the next kind of creature. |
+| v0.11.11 | Friends is a mailbox. A friend's page shows their creature, their name between two arrows, and two big buttons, Mail and Send (unread mail is a count on Mail). The mail is three large cards at a time, newest at the bottom: theirs in cream on the left, yours in blue on the right, each with a big picture of what was sent; one still waiting to go is darker with "...", one the relay refused has a red "!". The things to send are seven pictures in 44-pixel cells, the ones not earned yet greyed with their level. The way back is an arrow, and what it has to say ("Sent!", "No WiFi yet") shows on the top line. With this, all eight screens keep to the round-screen rules. |
+| v0.11.12 | Cards rise and leave. The menu, the status card, Character, Friends, the mail and the things to send come up from the bottom of the glass in about 150 ms and go back down the same way. Cards lie on each other: one opened from another rises over it, and going back uncovers it. The world keeps moving behind, and dims as the menu or the status card comes up. Only the pictures in between change: what a tap does and when a card closes are as before. Serial key `P` prints how long the pictures take, screen by screen. |
+| v0.11.13 | Quicker pictures. Measured on a board, v0.11.12 drew 12 pictures a second in the world and 6 to 8 on the cards, not the 30 its pacing aims for, and a touch is only looked for once per picture. So cards appear at once again (a 150 ms slide was a single extra picture that showed no movement; the slide's code stays, switched off), and the dimming behind the menu and the status card is worked out from three short tables instead of dot by dot, with the same result. For the bench: serial key `P` also says where a picture's time goes, piece by piece, and keys `2` and `1` switch to sending the picture to the screen in strips and back (a trial; a restart always begins the usual way). `P` also tallies touches (what the touch chip said and what was made of it), and key `3` prints every touch as it happens. |
+| v0.11.14 | Less work behind a card that covers the glass. Under Character, Friends, the mail and the things to send, the world is still worked out in every picture (its clouds drift, its rain falls) but is no longer painted, and a picture that is the same as the one last sent is not sent to the screen again. Nothing looks different: in the desktop rig the same minutes of use run both ways give the same picture and the same state after every loop. Serial key `4` switches both shortcuts off and on, to compare with `P`. |
 
 ### Where it is now
 
-- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.1, released Dec 13 to the two test boards only, a few hours after v0.11.0)
+- Current firmware: `firmware/companion_world_v0.5_ws146/` (v0.11.14, released Dec 19 to the four test boards only: 774924, D0C258, 7743A0, 7743E0). v0.11.4 (commit `4cb1d2d`) is the version the gifts ship on unless the redesign that starts with v0.11.5 is proven on the boards by Dec 21.
 - Known-running fallback: `firmware/fallback/companion_world_v0.4_ws146/` (v0.4.3)
 - Screen, touch, mic, WiFi setup, automatic location, battery charging, over-the-air updates (including going back after a bad one), naps, the house, hide and seek, and friend waves between two boards are confirmed on real hardware.
 - Dec 12, on the two test boards: distinct personalities per unit (Steady/rain and Mellow/fog), and the voice working end to end (Claude Haiku lines via the relay, refills, humming). v0.10.1 and v0.10.2 updated over the air to both.
@@ -74,6 +87,8 @@ Decided Dec 13: the keychain use comes first, every gift is in one friend group,
 
 - **v0.11.0 (Dec 13, the two test boards):** the fixes in the table above.
 - **v0.11.1 (Dec 13, the two test boards):** the hints, the diary, its own lines, recent happenings passed to the voice, and the travel nap (switched off), as in the table above.
+- **v0.11.2 (Dec 16, the two test boards):** the nap fix for creatures whose habit is a wiggle, found in D0C258's battery log (it never napped by day).
+- **v0.11.3 (Dec 16, the two test boards):** the setup network named for each unit.
 - **Dec 14 to 19:** bench checks on the boards, and fixes only. The travel nap is switched on for the gifts only if it proves itself in a pocket; otherwise it ships off and is switched on later. **Dec 19 to 20:** freeze.
 - **The voice:** read 200 logged lines, including the ones the relay turned down, and tune the prompt and the lists.
 - **Battery:** a pocket test (carried for an hour or two with the battery log on), and a day's log with the voice on.
@@ -104,6 +119,7 @@ Three tracks: reliability (hardware, battery, networking, firmware), design (the
 - A name of its own, from the setup page, that can be changed later without losing anything
 - Party hat and confetti on the owner's birthday and on its yearly gotcha day
 - Dances to loud, steady music
+- Does a trick of its own every few minutes (a spin, a jump, a little dance, blown kisses, a party popper, and a flip from level 6) when it is happy and someone has touched it lately
 - Sleeps inside its house from 10 pm to 6 am; tap the house to see it asleep in bed, tap anywhere else to bring it out for 10 minutes
 - Naps when left alone and still for 10 minutes: dark screen, sleeping processor, wakes when moved, touched or on PWR
 - Shelters indoors in a storm and peeks out of the door
@@ -147,28 +163,29 @@ If an upload will not start, unplug the battery, hold BOOT while plugging in USB
 
 ## First run
 
-The screen shows "Setup". On a phone, join the WiFi network `Companion-Setup` and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature, a name for the creature (optional), and leave "Let it talk" ticked or untick it. WiFi details are stored on the device, never in the code. Holding BOOT for 6 seconds brings the page back later; changing the creature's name or the tick box there changes nothing else. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
+The screen shows "Setup". On a phone, join the WiFi network the screen names, `Companion-Setup-` plus the unit's ID (for example `Companion-Setup-D0C258`, so that boxes opened side by side are not mixed up), and a page opens: pick the home WiFi, type a city (or leave it blank to find it automatically), a name, a birthday (optional), a scene and a creature, a name for the creature (optional), and leave "Let it talk" ticked or untick it. WiFi details are stored on the device, never in the code. Holding BOOT for 6 seconds brings the page back later; changing the creature's name or the tick box there changes nothing else. With no setup within 3 minutes it runs in demo mode (2-minute days, cycling weather).
 
 ## Controls
 
 | Do this | It does this |
 |---|---|
 | Tap the creature | Boop. Five fast pokes makes it grumpy for a bit. |
+| Tap the three dots above its head | Shows again what it said (a line it says on its own shrinks to three dots after 45 seconds). A tap anywhere else puts them away. |
 | Tap, tap, hold the creature | A secret trick |
 | Tap the house | Go inside. Tap the bowl for a snack; tap the door or swipe down to come back out. |
 | Rub the creature | Petting: hearts, fills Love. A quick little rub counts too. |
 | Tap the ground | It walks to that spot |
 | Tap the sky | Time and temperature; tap again for the day count |
 | Swipe left or right | Throws a ball |
-| Swipe up | Status card: Food, Fun, Love, level, and what the next level brings. Tap the card (or swipe sideways) for its second page: battery, time on battery, version and unit ID. Tap beside the card to close it. |
+| Swipe up | Status card: its portrait, name, level with a bar to the next one, Food, Fun and Love, and what the next level brings. Tap the card (or swipe sideways) for its second page: days together, battery, time on battery, XP, version and unit ID. A tap there, a swipe down or PWR closes it; left alone it closes after 15 seconds. |
 | Swipe down | Closes a card, or shows the time |
-| Hold 1 second | Menu: Snack, Play, Friends / Character, Sound, Setup. A tap beside the buttons closes it; left alone it closes after 20 seconds. |
+| Hold 1 second | Menu: four tiles (Snack, Play, Friends, Style) and a cog for the settings (Sound, Setup). A tap beside them closes it; left alone it closes after 20 seconds. |
 | Tap the nub (three dots at the bottom) | Opens the menu too. The nub is there until the hold has been used three times. |
-| Menu > Friends | Pick a friend (arrows or swipe). **Chat** opens your thread with them (swipe down for older); **Send** opens the grid: wave, love, fart, then flowers (level 2), ball (3), snack (4), song (5). A message still waiting to go out shows "..." in the thread (and "!" if the relay refused this unit). |
-| Tap the envelope | Opens the thread with whoever sent the unread message. |
+| Menu > Friends | Pick a friend (arrows or swipe). **Mail** opens your mail with them, three cards at a time (swipe down for older, up for newer); **Send** opens the things to send: wave, love, fart, then flowers (level 2), ball (3), snack (4), song (5). A message still waiting to go out shows "..." on its card (and a red "!" if the relay refused this unit). The arrow goes back; OK or PWR goes home. |
+| Tap the envelope | Plays the missed messages again (the paper plane, then the thing itself); they then count as read. |
 | Shake the toy | It gets dizzy |
 | Pick it up or move it | Wakes it from a nap |
-| PWR button, tap | It does a trick (in the hop game: jump) |
+| PWR button, tap | Opens the menu. On any other screen it goes home; in the hop game it jumps; the press that wakes it from a nap only wakes it. |
 | PWR button, hold 2 s | Saves and powers off |
 | BOOT button | Tap = time. Hold 6 s = setup screen. |
 
@@ -194,6 +211,10 @@ J hum now (if a hum has come in)
 D print the diary
 A start the hints over (and bring the menu nub back)
 V travel naps on/off: when on, it naps 10 minutes after the last touch even while it is being carried
+P how long the pictures take: milliseconds for each screen, under each where that time goes, piece by piece, and a tally of touches; then starts counting over
+2 send the picture to the screen in strips (a trial, to compare with P)   1 the usual way again (so does a restart)
+3 touch log on or off: every touch printed as the toy sees it (off after a restart)
+4 the shortcuts behind full-screen cards off or on (on after a restart), to compare with P
 U check for an over-the-air update now, and install it if there is one
 G reset for giving the unit away (type it twice): forgets the WiFi, name, city, progress and log
 ```
@@ -215,5 +236,5 @@ Companions in different homes reach each other through a small Cloudflare Worker
 
 - The battery percent is an estimate from voltage. The board has no fuel-gauge chip.
 - Weather requests skip certificate checking, since only public weather data is fetched. Update requests always check GitHub's certificate.
-- What leaves the toy: its city or rough location to the weather service (Open-Meteo; with no city typed in, ip-api.com is asked where it is), a daily check of this repository for updates, and the relay check-ins described above. Where the voice is on, the check-in that asks for lines says what the creature was just doing, in the fixed wordings described under Friends; with "Let it talk" unticked none of that is sent. The diary stays on the device. Sound from the microphone is only ever measured on the device, to notice music and voices; none of it is stored or sent anywhere.
+- What leaves the toy: its city or rough location to the weather service (Open-Meteo; with no city typed in, ip-api.com is asked where it is), a daily check of this repository for updates, and the relay check-ins described above. With "Let it talk" ticked, a check-in that asks for lines also says what the creature was just doing, in the fixed wordings described under Friends (whether or not the relay has the voice switched on for that unit); unticked, none of that is sent. The diary stays on the device. Sound from the microphone is only ever measured on the device, to notice music and voices; none of it is stored or sent anywhere.
 - No license has been chosen yet.

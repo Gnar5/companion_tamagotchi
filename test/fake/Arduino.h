@@ -52,6 +52,7 @@ namespace sim {
   // touch
   inline bool tDown = false, tLift = false;
   inline bool tpIntStuck = false;             // the touch pin held low with nothing to report
+  inline int tMute = 0;                       // the touch chip has nothing to say for this many readings, finger or no finger
   inline int tX = 0, tY = 0;
   // motion and sound
   inline float accelG = 1.0f;
@@ -69,9 +70,26 @@ namespace sim {
   inline size_t nvsFree = 400;                                               // what the settings store says it has free (entries)
   inline bool nvsFailBytes = false;                                          // true: writing a block of bytes fails
   inline int portalsShown = 0, wifiErased = 0;
+  inline std::string portalName;                   // the WiFi network the setup page was offered on
   inline std::vector<std::string> urls;
   // screen
   inline long frames = 0; inline uint32_t frameSum = 0;
+  // (v0.11.13) What the screen is told, call by call, as the real driver would see it: a window is opened, the dots
+  // go into it in order (in one go or in several), and the write is ended. Anything out of turn is counted as a
+  // fault. With glassOn, every dot is also kept as the glass would show it (412x412, plain RGB565), for the checks
+  // that compare whole pictures; without it only every seventh dot is read, as before, to keep long runs quick.
+  inline bool glassOn = false;
+  inline std::vector<uint16_t> glass;
+  inline long glassFaults = 0; inline std::string glassWhy;
+  inline int gwX = 0, gwY = 0, gwW = 0, gwH = 0;
+  inline long gwAt = -1;                      // dots in the open window so far (-1: no window open)
+  inline bool gwWriting = false; inline uint32_t gwSum = 0;
+  inline long gwCalls = 0;                    // how many separate sends the last whole picture took
+  inline long gwCallsNow = 0;
+  // the microsecond clock: the millisecond clock times a thousand, plus what the checks add at every reading
+  inline unsigned long usExtra = 0, usPerCall = 0;
+  inline unsigned long micWaitMs = 0;         // the microphone takes this long to answer (one slow piece of the loop)
+  inline long dotsPainted = 0;                // dots written to the canvas through the drawing library since this was last zeroed
   inline uint64_t mac = 0x0000A1B2C3D4E5F6ULL;
   inline std::string serialOut;
   inline bool serialEcho = false;
@@ -88,7 +106,11 @@ namespace sim {
   // The friend relay: tests plug in a function that answers POST /sync (status, and the reply text)
   inline std::function<int(const std::string& url, const std::string& body, std::string& reply)> relay;
   inline std::vector<std::string> relayPosts;    // the bodies sent to the relay
-  struct Drawn { std::string t; int x, y, w, h; }; // a piece of text the sketch drew: what it said, and the box it filled
+  // A piece of text the sketch drew: what it said, the box the library lays it out in (x, y, w, h: the full
+  // width of the text and the full height of the font), which font, and the box of the dots it really lit
+  // (ix0..ix1, iy0..iy1; ix1 < ix0 when it lit none, as for a line of spaces).
+  struct Drawn { std::string t; int x, y, w, h; const char* font; int ix0, iy0, ix1, iy1; };
+  inline long oddLetters = 0;                    // letters drawn or measured that the fonts do not have (not plain ASCII)
   inline std::vector<Drawn> texts;               // the most recent ones (a test clears this, runs a frame, then looks)
 }
 inline bool simUsbHost = false;
@@ -99,6 +121,8 @@ inline long long sim_time_now() { return sim::clockSet ? sim::epochAtBoot + (lon
 inline unsigned long millis() { return sim::ms; }
 inline void delay(unsigned long d) { sim::ms += d; }
 inline void delayMicroseconds(unsigned long) {}
+// 32 bits wide, as on the board, where it starts over every 71.6 minutes
+inline unsigned long micros() { sim::usExtra += sim::usPerCall; return (unsigned long)(uint32_t)(sim::ms * 1000UL + sim::usExtra); }
 inline long random(long n) { return n <= 0 ? 0 : rand() % n; }
 inline long random(long a, long b) { return b <= a ? a : a + rand() % (b - a); }
 inline void randomSeed(unsigned long) {}
@@ -295,6 +319,7 @@ struct TwoWire {
       }
     } else if (a == 0x53) {
       bool event = sim::tDown || sim::tLift;
+      if (tpReg == 0x2000 && sim::tMute > 0) { sim::tMute--; event = false; }
       if (tpReg == 0x2000 && n >= 4) { d[0] = event ? 0x01 : 0x00; d[1] = 0x08; d[2] = event ? 10 : 0; d[3] = 0; }
       else if (tpReg == 0x0003 && n >= 10) {
         d[4] = 1; d[5] = (uint8_t)(sim::tX & 0xFF); d[6] = (uint8_t)(sim::tY & 0xFF);
@@ -468,9 +493,9 @@ class WiFiManager {
     if (!portalEnabled) return false;
     return startConfigPortal(name);
   }
-  bool startConfigPortal(const char*) {
+  bool startConfigPortal(const char* name) {
     WiFi.on = true;
-    sim::portalsShown++;
+    sim::portalsShown++; sim::portalName = name ? name : "";
     if (apCb) apCb(this);
     if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
     delay(40000);                                    // someone fills in the page
@@ -585,6 +610,7 @@ class I2SClass {
   void setPins(int, int, int, int = -1) {}
   bool begin(int, int, int, int) { return true; }
   size_t readBytes(char* buf, size_t n) {
+    if (sim::micWaitMs) delay(sim::micWaitMs);
     int32_t* p = (int32_t*)buf; size_t cnt = n / 4;
     float rms = sim::micLevel <= 0 ? 0 : powf(10.0f, (sim::micLevel * 55.0f + 30.0f) / 20.0f) - 1.0f;
     for (size_t i = 0; i < cnt; i++) { int32_t v = (int32_t)rms << 14; p[i] = ((i / 2) % 2) ? v : -v; }
@@ -597,25 +623,63 @@ class I2SClass {
 #define GFX_NOT_DEFINED -1
 class Arduino_DataBus { public: virtual ~Arduino_DataBus() {} };
 class Arduino_ESP32QSPI : public Arduino_DataBus { public: Arduino_ESP32QSPI(int, int, int, int, int, int) {} };
+namespace sim {
+  inline void glassFault(const char* why) { glassFaults++; if (glassWhy.empty()) glassWhy = why; }
+  // n dots into the open window, handed over either as numbers (host) or as the bytes that go down the wire, high byte first
+  inline void glassRun(uint32_t n, const uint16_t* host, const uint8_t* wire) {
+    gwCallsNow++;
+    if (gwAt < 0) { glassFault("dots sent with no window open"); return; }
+    long room = (long)gwW * gwH - gwAt;
+    if ((long)n > room) { glassFault("more dots sent than the window holds"); n = (uint32_t)room; }
+    auto at = [&](uint32_t i) -> uint16_t { return host ? host[i] : (uint16_t)((wire[2 * i] << 8) | wire[2 * i + 1]); };
+    for (uint32_t i = (uint32_t)((7 - gwAt % 7) % 7); i < n; i += 7) gwSum += at(i);   // every seventh dot of the picture: touches the whole of what was handed over, so a bad buffer is caught
+    if (n) { (void)at(0); (void)at(n - 1); }
+    if (glassOn) {
+      if (glass.size() != 412u * 412u) glass.assign(412u * 412u, 0);
+      for (uint32_t i = 0; i < n; i++) { long k = gwAt + (long)i; glass[(size_t)(gwY + k / gwW) * 412u + (size_t)(gwX + k % gwW)] = at(i); }
+    }
+    gwAt += (long)n;
+  }
+}
 class Arduino_GFX {
  public:
   virtual ~Arduino_GFX() {}
   bool begin(int32_t = 0) { return true; }
   void invertDisplay(bool) {}
-  void draw16bitRGBBitmap(int, int, uint16_t* buf, int w, int h) {
-    uint32_t sum = 0;
-    for (int i = 0; i < w * h; i += 7) sum += buf[i];      // touch the whole frame so a bad buffer is caught
-    sim::frameSum = sum; sim::frames++;
+  virtual void startWrite() { if (sim::gwWriting) sim::glassFault("a write started before the last was ended"); sim::gwWriting = true; sim::gwCallsNow = 0; }
+  virtual void endWrite() {
+    if (!sim::gwWriting) sim::glassFault("a write ended that was never started");
+    if (sim::gwAt >= 0) {
+      if (sim::gwAt != (long)sim::gwW * sim::gwH) sim::glassFault("a window left before it was full");
+      else if (sim::gwW == 412 && sim::gwH == 412) { sim::frameSum = sim::gwSum; sim::frames++; sim::gwCalls = sim::gwCallsNow; }
+    }
+    sim::gwAt = -1; sim::gwWriting = false;
+  }
+  virtual void draw16bitRGBBitmap(int, int, uint16_t*, int, int) {}
+};
+class Arduino_TFT : public Arduino_GFX {
+ public:
+  void writeAddrWindow(int16_t x, int16_t y, uint16_t w, uint16_t h) {
+    if (!sim::gwWriting) sim::glassFault("a window opened outside a write");
+    if (sim::gwAt >= 0 && sim::gwAt != (long)sim::gwW * sim::gwH) sim::glassFault("a new window before the last was full");
+    if (x < 0 || y < 0 || w == 0 || h == 0 || x + w > 412 || y + h > 412) { sim::glassFault("a window that is not on the glass"); sim::gwAt = -1; return; }
+    if (x % 4 || (x + w) % 4) sim::glassFault("this screen takes its columns in fours");
+    sim::gwX = x; sim::gwY = y; sim::gwW = w; sim::gwH = h; sim::gwAt = 0; sim::gwSum = 0;
+  }
+  void writePixels(uint16_t* data, uint32_t n) { sim::glassRun(n, data, nullptr); }
+  void writeBytes(uint8_t* data, uint32_t n) { if (n & 1) sim::glassFault("half a dot sent"); sim::glassRun(n / 2, nullptr, data); }
+  void draw16bitRGBBitmap(int x, int y, uint16_t* buf, int w, int h) override {
+    startWrite(); writeAddrWindow((int16_t)x, (int16_t)y, (uint16_t)w, (uint16_t)h); writePixels(buf, (uint32_t)w * (uint32_t)h); endWrite();
   }
 };
-class Arduino_SPD2010 : public Arduino_GFX { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
+class Arduino_SPD2010 : public Arduino_TFT { public: Arduino_SPD2010(Arduino_DataBus*, int) {} };
 
 // ---------- The in-memory canvas (a small software renderer standing in for LovyanGFX) ----------
-namespace lgfx { struct IFont { int w, h; }; }
-namespace fonts {
-  inline const lgfx::IFont Font0 = { 6, 8 }, Font2 = { 7, 16 }, Font4 = { 14, 26 };
-  inline const lgfx::IFont FreeSansBold9pt7b = { 10, 18 }, FreeSansBold12pt7b = { 13, 24 };
-}
+// Text is the exception: it is drawn with the library's own letters. real_fonts.h holds the five fonts the
+// firmware uses (fonts::Font0, Font2, Font4, FreeSansBold9pt7b, FreeSansBold12pt7b), dumped from the real
+// library, and textWidth() and drawString() below follow the library's own layout rules, so a piece of text
+// is as wide here as on the board and lights the same dots. test/fonts/ has the dump and the comparison.
+#include "real_fonts.h"
 #define TFT_WHITE 0xFFFF
 #define TFT_BLACK 0x0000
 enum textdatum_t { top_left, middle_center, middle_left, middle_right };
@@ -623,7 +687,7 @@ enum textdatum_t { top_left, middle_center, middle_left, middle_right };
 class LGFX_Sprite {
   uint16_t* buf = nullptr; int W = 0, H = 0;
   const lgfx::IFont* font = &fonts::Font0; uint16_t textCol = 0xFFFF; int datum = top_left;
-  inline void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < W && y < H) buf[y * W + x] = (uint16_t)((c >> 8) | (c << 8)); }
+  inline void px(int x, int y, uint16_t c) { if (x >= 0 && y >= 0 && x < W && y < H) { buf[y * W + x] = (uint16_t)((c >> 8) | (c << 8)); sim::dotsPainted++; } }
  public:
   void setColorDepth(int) {}
   void setPsram(bool) {}
@@ -698,19 +762,48 @@ class LGFX_Sprite {
   void setFont(const lgfx::IFont* f) { font = f; }
   void setTextDatum(int d) { datum = d; }
   void setTextColor(uint16_t c) { textCol = c; }
-  int textWidth(const char* t) { return (int)strlen(t) * font->w; }
-  int fontHeight() { return font->h; }
-  void drawString(const char* t, int x, int y) {         // letters are drawn as little blocks: enough to see where text lands
-    int w = textWidth(t), h = font->h;
-    if (datum == middle_center) { x -= w / 2; y -= h / 2; }
-    else if (datum == middle_left) y -= h / 2;
-    else if (datum == middle_right) { x -= w; y -= h / 2; }
-    if (sim::texts.size() > 400) sim::texts.erase(sim::texts.begin(), sim::texts.begin() + 200);
-    sim::texts.push_back({ t, x, y, w, h });
-    int n = (int)strlen(t);
-    for (int i = 0; i < n; i++) {
-      if (t[i] == ' ') continue;
-      fillRect(x + i * font->w + 1, y + h / 4, font->w - 2, h / 2, textCol);
+  // One letter of the text at p, which is moved past it. Letters the fonts do not have (anything outside plain
+  // ASCII: an accented letter arrives as a UTF-8 sequence and counts as one) get the font's stand-in.
+  static const lgfx::Glyph* nextGlyph(const lgfx::IFont* f, const unsigned char*& p) {
+    while (*p && *p < 0x20) p++;                          // the library skips control characters
+    if (!*p) return nullptr;
+    unsigned c = *p++;
+    if (c >= 0xC0) { while ((*p & 0xC0) == 0x80) p++; sim::oddLetters++; return &f->g[95]; }
+    if (c > 126) { sim::oddLetters++; return &f->g[95]; }
+    return &f->g[c - 32];
+  }
+  int textWidth(const char* t) {                         // LGFXBase::text_width at size 1
+    if (!t) return 0;
+    int left = 0, right = 0;
+    const unsigned char* p = (const unsigned char*)t;
+    while (const lgfx::Glyph* g = nextGlyph(font, p)) {
+      if (left == 0 && right == 0 && g->xoff < 0) left = right = -g->xoff;
+      right = left + std::max<int>(g->adv, g->width + g->xoff);
+      left += g->adv;
     }
+    return right;
+  }
+  int fontHeight() { return font->h; }
+  void drawString(const char* t, int x, int y) {         // LGFXBase::draw_string at size 1, no background
+    if (!t) return;
+    int w = textWidth(t), h = font->h, sumX = 0;
+    const unsigned char* p = (const unsigned char*)t;
+    if (const lgfx::Glyph* g = nextGlyph(font, p)) { if (g->xoff < 0) sumX = -g->xoff; }
+    if (datum != top_left) y -= h >> 1;
+    if (datum == middle_center) x -= w >> 1;
+    else if (datum == middle_right) x -= w;
+    int ix0 = 1 << 20, iy0 = 1 << 20, ix1 = -(1 << 20), iy1 = -(1 << 20);   // the dots actually lit (may be none)
+    p = (const unsigned char*)t;
+    while (const lgfx::Glyph* g = nextGlyph(font, p)) {
+      int gx = x + sumX + g->bx, gy = y + g->by;
+      const uint32_t* rows = font->rows + g->row;
+      for (int r = 0; r < g->bh; r++) for (int c = 0; c < g->bw; c++) if (rows[r] >> c & 1) {
+        px(gx + c, gy + r, textCol);
+        ix0 = std::min(ix0, gx + c); ix1 = std::max(ix1, gx + c); iy0 = std::min(iy0, gy + r); iy1 = std::max(iy1, gy + r);
+      }
+      sumX += g->adv;
+    }
+    if (sim::texts.size() > 400) sim::texts.erase(sim::texts.begin(), sim::texts.begin() + 200);
+    sim::texts.push_back({ t, x, y, w, h, font->name, ix0, iy0, ix1, iy1 });
   }
 };

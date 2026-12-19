@@ -11,10 +11,15 @@ This compiles the real sketch on a computer against fake hardware and checks how
 ./run.sh "v0.11.1"           # only the checks that came with v0.11.1
 SOAK_DEMO=1 SOAK_SEED=2 ./run.sh soak     # the soak in demo mode, with another seed
 SOAK_NAPS=1 SOAK_MIN=600 ./run.sh soak    # a long soak that leaves it alone now and then, so it naps
+SOAK_SLIDES=1 ./run.sh soak               # the soak with cards rising and leaving (off on a unit since v0.11.13)
 SKETCH=/path/to/other.ino ./run.sh        # test a different copy of the sketch
 ```
 
 Everything is built with the address and undefined-behavior checkers on, so bad memory use stops the run.
+
+It is built in the C++ dialect the board's compiler uses (`gnu++2b`), so what that compiler warns about by default shows up here as well. The GitHub build has to show no compiler warnings, so **a warning inside the sketch stops the run before any check** (the compiler's output is kept in `out/build.log`). Warnings in the checks themselves are shown and do not stop it.
+
+A full run can be split over two cores: `GROUP_MOD=2 GROUP_REM=0 ./out/tests` beside `GROUP_MOD=2 GROUP_REM=1 ./out/tests` (after one `./run.sh` has built it) runs every second group each; the two totals add up to the full run.
 
 ## What is here
 
@@ -24,7 +29,9 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 | `fake/*.h`, `fake/*.hpp` | One-line stubs so the sketch's `#include` lines resolve to the fake board. |
 | `tests.cpp` | The checks, a random soak, and the picture dumps. It includes the sketch directly, so tests can read and set the sketch's own variables. |
 | `run.sh` | Builds and runs. |
-| `sheet.py` | Tiles dumped frames into one picture: `python3 sheet.py out/sheet.png sleep_desert storm_city ...` |
+| `fake/real_fonts.h` | The firmware's five fonts, letter by letter, generated from the real library. See `fonts/README.md`. |
+| `fonts/` | How `real_fonts.h` is made, and the proof that the rig's text matches the library's (`fonts/verify.sh`). Not needed to run the checks. |
+| `sheet.py` | Tiles dumped frames into one labelled picture, each stretched to 412x412 the way the firmware stretches it and cut to the round glass: `python3 sheet.py out/sheet.png --title "..." sleep_desert "status_card=Status card" ...` (`--zones` draws the safe zones) |
 
 ## How it works
 
@@ -33,8 +40,11 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 - **Losing power or going to deep sleep** throws `SimHalt`; a test sees `halted` and the reason.
 - **Light sleep (naps)** moves the clock by the timer wake-up, or wakes at once for a pressed PWR button or a finger if those wake-ups are on. `sim::holdPwr`, `sim::holdBl`, `sim::wakeTouch`, `sim::sleptMs` show what the sketch set up; `sim::accelX` tilts the board; `sim::tpIntStuck` holds the touch pin low with nothing to report. Deep sleep with a nap's wake-ups still set is reported as a halt reason, so that mistake fails checks.
 - **The internet task is not a real task.** `netMirror()` in `tests.cpp` does what `netTask()` does in the sketch. If `netTask()` changes, change `netMirror()` to match.
-- **Text is drawn as blocks**, not letters, each a fixed width for its font. That is enough to see where text lands, but not whether real letters fit or how they look. Every piece of text a frame draws is also recorded (`sim::texts`: what it said and the box it filled), so a check can ask what was on the screen and where: `drawNow()`, then `drew("...")`, `textInside(left, right)` or `textOnRound()`.
+- **Text is drawn with the real fonts.** The canvas draws the same letters, with the same widths, as the five LovyanGFX fonts the firmware uses (`fake/real_fonts.h`, dumped from the library itself; `fonts/` has the dump, the comparison with the real library, and what is and is not covered). So `textWidth()` gives the board's answer, the sketch picks the same font and the same line breaks as on the board, and a picture shows whether text fits. Everything that is not text (circles, rounded boxes, arcs) is still the rig's own approximation. Every piece of text a frame draws is also recorded (`sim::texts`: what it said, its font, the box the library lays it out in, and the box of the dots it really lit), so a check can ask what was on the screen and where: `drawNow()`, then `drew("...")`, `textInside(left, right)` or `textOnRound()`. `sim::oddLetters` counts letters the fonts do not have.
 - **Its own lines, the hints and the menu nub are switched off after each start-up** (`boot()` does it), so that checks about other things are not interrupted by a speech bubble or a label. A check that is about them calls `theirOwn()` to switch them back on. The soak runs with all of them on.
+- **The screen is told things in order, and the rig checks the order.** The fake screen follows what the real driver is asked to do: a write is started, a window is opened, the dots go into it (in one go, or strip after strip), and the write is ended. Dots with no window open, more dots than the window holds, a window left before it is full, columns not in fours (this screen's rule) and half a dot each count in `sim::glassFaults` (`sim::glassWhy` says what the first one was); the soak checks that it stayed at zero. A whole 412x412 picture adds one to `sim::frames`, and `sim::gwCalls` says in how many sends it went. With `sim::glassOn = true` every dot is also kept in `sim::glass` as the glass would show it, so a check can compare whole pictures; it is off by default because it slows long runs.
+- **How much is painted.** `sim::dotsPainted` counts every dot the drawing library writes to the canvas. The checks for v0.11.14 use it to show that under a card that covers the glass none of the world is painted, and they run the same minutes of use twice from the very same start (a copy of the process takes one course, the process itself the other) to show that the picture and the world's state after every loop are the same with the world painted or not.
+- **The microsecond clock** (`micros()`) is the millisecond clock times a thousand, 32 bits wide as on the board. `sim::usPerCall` moves it on by that much at every reading, which is how the stopwatch's checks give each piece of the loop a known time; `sim::micWaitMs` makes the microphone slow to answer, for one piece that really takes time.
 - **The settings store can run short or fail**: `sim::nvsFree` is what it says it has free (on the board that count includes a spare page of 126), and `sim::nvsFailBytes` makes writing a block fail.
 - **The setup page is faked**: `sim::portalOwner`, `sim::portalPetName`, `sim::portalPet` and the rest are what the person "types", `sim::portalTalk` is the "Let it talk" tick box, and `sim::portalTalkBox = false` is a page with no such box at all.
 - The sketch's `usbHostSeen()` reads `simUsbHost` when `SIM_USB_HOST` is defined, which is how tests plug a computer in.
@@ -42,7 +52,7 @@ Everything is built with the address and undefined-behavior checkers on, so bad 
 
 ## What it cannot tell you
 
-That the sketch compiles in the Arduino IDE with the real libraries, how anything looks on the real glass, what the real touch chip, buttons, mic, speaker or battery do, frame rate, or whether secure connections work from the board. Those are only proven on hardware.
+That the sketch compiles in the Arduino IDE with the real libraries, how anything looks on the real glass (the pictures show the right letters in the right places, stretched as the firmware stretches them, but not the glass itself: its brightness, its dot size, the rim of the case, or how small text reads at arm's length), what the real touch chip, buttons, mic, speaker or battery do, frame rate, or whether secure connections work from the board. Those are only proven on hardware.
 
 ## Adding a check
 

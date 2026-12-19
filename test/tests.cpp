@@ -11,6 +11,8 @@ extern "C" {                                        // the certificate bundle th
 #define RELAY_URL ""   // friends off unless a test turns them on (relayOn)
 #include <set>
 #include SKETCH
+// What the sketch itself starts with, read before any boot() changes them for the checks
+static const bool slideOnAsShipped = slideOn, stripsOnAsShipped = stripsOn;
 
 static int g_checks = 0, g_fails = 0;
 static bool halted = false;
@@ -47,7 +49,9 @@ static void boot() {
   // Checks that are about other things run without its own lines, hints and nub (those have checks of their own,
   // which switch them back on with theirOwn())
   ownLinesOn = false; hintDone = 0xFFFF; menuHolds = 255;
-}
+  ownTricksOn = false;                                   // nor tricks of its own (v0.11.5), which have checks of their own
+  slideOn = false;                                       // and cards appear at once (v0.11.12 slides them in over 150 ms; those have their own
+}                                                        // checks too): what a check measures after a tap is the settled screen
 static void theirOwn() { ownLinesOn = true; hintsLoad(); }
 static void makeSetUp() { sim::nvsLoad(); sim::wifiSaved = true; sim::nvs["setupDone"] = "1"; sim::nvsSave(); }
 static bool nearly(float a, float b) { return fabsf(a - b) < 0.02f; }
@@ -57,6 +61,18 @@ static int scr(float w) { int v = (int)lroundf(w); if (v < 0) v = 0; if (v > 239
 static void touchAt(float wx, float wy) { sim::tDown = true; sim::tX = scr(wx); sim::tY = scr(wy); }
 static void lift() { sim::tDown = false; sim::tLift = true; }
 static void tap(float wx, float wy) { touchAt(wx, wy); run(70); lift(); run(130); }
+// Taps the middle of something on the menu (a tile, the cog, a settings row), found in the list the menu itself
+// keeps of what can be tapped. False when the menu has no such thing on the page that is showing.
+static bool lookPick(int id) {                          // the same for the Character screen: a cell, the tab button, OK
+  lookLayout();
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
+static bool menuPick(int id) {
+  menuLayout();
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
 static void holdAt(float wx, float wy, unsigned long ms) { touchAt(wx, wy); run(ms); lift(); run(130); }
 static void swipe(float x0, float y0, float x1, float y1, int ms) {
   int steps = ms / 33; if (steps < 3) steps = 3;
@@ -255,10 +271,11 @@ static void t_home_sleep() {
   CHECK(doorAnim == 0.0f, "fully out within a couple of seconds");
   run(10UL * 60000UL + 30000UL);
   CHECK(petInside && petAsleep(), "ten minutes later it has gone back in");
-  // PWR tap wakes it without doing a trick
+  // PWR tap wakes it, and (v0.11.5) opens the menu like any other PWR tap in the world
   float xp0 = xpF;
   pwrPress(150); run(700);
-  CHECK(!petInside && xpF == xp0, "a PWR tap wakes it (no trick while it was asleep)");
+  CHECK(!petInside && xpF == xp0 && ui == UI_MENU, "a PWR tap wakes it and opens the menu (no trick)");
+  ui = UI_WORLD;
   // tapping the house itself wakes it too
   awakeUntil = 0; run(25000);
   CHECK(petInside, "back indoors");
@@ -319,11 +336,11 @@ static void t_home_storm() {
   CHECK(!petInside && ball.on, "it comes out for the ball");
   run(20000);
   CHECK(petInside, "then back in");
-  // PWR tap: pops out for a moment
+  // PWR tap: the menu, as anywhere in the world (until v0.11.5 it popped out for a moment); it stays sheltered
   pwrPress(150); run(900);
-  CHECK(!petInside, "PWR tap in a storm: it pops out");
-  run(15000);
-  CHECK(petInside, "and returns");
+  CHECK(ui == UI_MENU && petInside, "PWR tap in a storm: the menu, and it stays in");
+  pwrPress(150); run(300);
+  CHECK(ui == UI_WORLD && petInside, "PWR again: back to the world, still sheltering");
   // a boop on the house is harmless
   tap(doorX(), groundY(doorX()) - 20); run(500);
   CHECK(!halted && ui == UI_HOUSE, "tapping the house in a storm: in to see it (v0.7)");
@@ -348,25 +365,48 @@ static void t_home_game_and_snack() {
 }
 
 // ---------- PWR and BOOT buttons ----------
+static void houseTapAt();
 static void t_pwr_tap() {
   bootLive(12);
   run(1600); fullNeeds(); needFun = 50; xpF = 0;
   float fun0 = needFun;
+  // v0.11.5: in the world a PWR tap opens the menu. It used to do a trick.
   pwrPress(150);
-  CHECK(needFun > fun0 && trickBusyUntil > millis(), "a PWR tap does a trick");
-  CHECK(xpF > 0, "tricks earn a little XP");
+  CHECK(ui == UI_MENU && menuPage == 0, "a PWR tap in the world opens the menu, at its first page");
+  CHECK(needFun <= fun0 && xpF == 0 && trickBusyUntil <= millis() && dCore.count[EV_TRICK] == 0, "and does no trick: no Fun, no XP, nothing in the diary");
+  CHECK(uiUntil > millis() + MENU_OPEN_MS - 2000, "the menu stays open as long as it does after a hold");
   pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR again closes it");
+  { uint8_t holds0 = menuHolds; pwrPress(150); CHECK(ui == UI_MENU && menuHolds == holds0, "opening it with PWR is not counted as having found the hold (the nub stays)"); pwrPress(150); }
+  // From every other screen it goes home, as before
+  int home = 0;
+  for (UiMode m : { UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+    ui = m; uiUntil = millis() + 60000; run(200);
+    pwrPress(150);
+    if (ui == UI_WORLD) home++;
+  }
+  CHECK(home == 6, "from the menu, the status card, Character, Friends, a thread and the send grid, PWR goes home");
+  houseTapAt(); run(1500);
+  if (ui == UI_HOUSE) { pwrPress(150); CHECK(ui == UI_WORLD, "and from inside the house"); }
+  else CHECK(false, "(the house did not open)");
+  CHECK(!halted, "short presses never power it off");
+  // A trick asked for (serial key q) is still play
+  run(4000); ui = UI_WORLD; fun0 = needFun = 50; xpF = 0;
+  key('q');
+  CHECK(needFun > fun0 && trickBusyUntil > millis(), "key q does a trick");
+  CHECK(xpF > 0, "tricks that are asked for earn a little XP");
+  key('q');
   CHECK(nearly(playKindXp[PLAY_OTHER], 0.5f), "tricks cannot be spammed (one every 1.6 s)");
   int seenSpin = 0, seenHop = 0, seenDance = 0;
-  for (int i = 0; i < 12; i++) {
+  for (int i = 0; i < 30; i++) {
     run(3500);
-    pwrPress(120);
+    key('q');
     if (spinUntil > millis()) seenSpin++;
     if (hopT >= 0) seenHop++;
     if (danceUntil > millis()) seenDance++;
   }
+  if (!(seenSpin > 0 && seenHop > 0 && seenDance > 0)) printf("      spins %d, hops %d, dances %d, inside %d, ui %d\n", seenSpin, seenHop, seenDance, (int)petInside, (int)ui);
   CHECK(seenSpin > 0 && seenHop > 0 && seenDance > 0, "the tricks vary: spins, jumps and dances all turn up");
-  CHECK(!halted, "short presses never power it off");
   // menu and cards
   run(4000);
   holdAt(120, 60, 1100);
@@ -376,12 +416,13 @@ static void t_pwr_tap() {
   // the game
   key('g'); run(2500);
   pwrPress(100);
-  CHECK(petLift > 0 || jumpV > 0, "in the hop game the PWR button jumps");
+  CHECK((petLift > 0 || jumpV > 0) && ui == UI_WORLD, "in the hop game the PWR button jumps (and opens nothing)");
   key('g'); run(300);
   // sulking: no tricks
   run(4000); grumpyUntil = millis() + 8000; trickBusyUntil = 0; float fun1 = needFun = 50;
-  pwrPress(150);
+  key('q');
   CHECK(needFun <= fun1, "no tricks while it is sulking");
+  ui = UI_WORLD;
   // 900 ms+ is not a tap
   grumpyUntil = 0; trickBusyUntil = 0; fun1 = needFun = 50;
   pwrPress(1300);
@@ -829,11 +870,11 @@ static void t_regress_touch() {
   holdAt(120, 60, 1100);
   CHECK(ui == UI_MENU && menuPage == 0, "hold: menu");
   needFood = 50;
-  tap(120, 70);
+  menuPick(MI_SNACK);
   CHECK(ui == UI_WORLD && treat.on, "Snack button drops a cookie");
   run(9000);
   CHECK(needFood > 60, "and it eats it");
-  holdAt(120, 60, 1100); tap(120, 116); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_PLAY); run(300);
   CHECK(gameOn, "Play starts the hop game");
   int jumps = 0;
   for (int i = 0; i < 400 && gameOn; i++) {
@@ -846,14 +887,12 @@ static void t_regress_touch() {
   if (gameOn) { key('g'); run(200); }
   CHECK(bestScore > 0, "best score is kept");
   // Character screen
-  holdAt(120, 60, 1100); tap(100, 162); run(200);
-  CHECK(menuPage == 1, "More turns the page");
-  tap(120, 70); run(200);
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); run(200);
   CHECK(ui == UI_LOOK, "Character screen opens");
-  int pk = petKind; tap(185, lookRowY(0)); run(100);
-  CHECK(petKind == (pk + 1) % PK_COUNT, "arrows change the creature");
+  int pk = petKind; lookPick(LK_CELL + PAL_COUNT); run(100);
+  CHECK(petKind == (pk + 1) % PK_COUNT, "the creature cell changes the creature (it is the first week)");
   dumpFrame("character_screen");
-  tap(120, 203); run(100);
+  lookPick(LK_OK); run(100);
   CHECK(ui == UI_WORLD, "OK closes it");
   // shake
   sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200);
@@ -962,7 +1001,11 @@ static void t_nap_touch_pwr() {
   float xp0 = xpF; unsigned long tb0 = trickBusyUntil;
   pwrPress(200); run(300);
   CHECK(!napping && said("Woke from a nap: PWR"), "a PWR tap wakes it");
-  CHECK(trickBusyUntil != tb0 || xpF != xp0, "and does its trick");
+  CHECK(trickBusyUntil == tb0 && xpF == xp0 && ui == UI_WORLD, "and that is all: the press that wakes it does no trick and opens no menu (v0.11.5)");
+  pwrPress(200); run(100);
+  CHECK(ui == UI_MENU, "the next PWR tap opens the menu");
+  pwrPress(200); run(100);
+  CHECK(ui == UI_WORLD, "and the one after closes it");
   // the touch pin stuck low: it falls back to looking for touches on each timer wake
   run(11UL * 60000UL);
   CHECK(napping, "napping again");
@@ -1081,14 +1124,15 @@ static void t_levels_rewards() {
   for (int i = 0; i < 40 && !flipped; i++) { trickBusyUntil = 0; grumpyUntil = 0; hopT = -1; doTrick(millis()); if (hopHeight == 24) flipped = true; run(1700); }
   CHECK(flipped, "level 6: the flip joins the tricks");
   // Sparkle colors only at level 8
-  ui = UI_LOOK; uiUntil = millis() + 60000; petPal = 0;
-  for (int i = 0; i < 6; i++) lookTap(190, lookRowY(1), millis());
-  CHECK(petPal == 2, "below level 8: four color combos (six steps from Classic lands on the third)");
+  openLook(millis()); petPal = 0;
+  lookPick(LK_CELL + 2);
+  CHECK(petPal == 2, "a tap on a swatch picks that color combo");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 2 && lookCellLockLevel(4) == 8, "below level 8 the fifth, Sparkle, cannot be picked: it waits for level 8");
   addXp(560 - xpF);
   CHECK(level == 8, "level 8");
-  petPal = 0;
-  for (int i = 0; i < 4; i++) lookTap(190, lookRowY(1), millis());
-  CHECK(petPal == 4 && strcmp(PALS[petKind][petPal].name, "Sparkle") == 0, "level 8: Sparkle is the fifth");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 4 && strcmp(PALS[petKind][petPal].name, "Sparkle") == 0 && lookCellLockLevel(4) == 0, "level 8: Sparkle can be picked");
   ui = UI_WORLD;
 }
 static void t_house_day() {
@@ -1112,6 +1156,7 @@ static void t_house_day() {
   CHECK(ui == UI_WORLD, "tap the door: back out");
   run(2500);
   CHECK(!petInside, "and it comes back out");
+  pet.x = 80; pet.mode = P_IDLE; pet.nextAt = millis() + 600000;   // (away from the house: a tap on a creature standing at its own wall is a boop)
   houseTapAt();
   CHECK(ui == UI_HOUSE, "in again");
   run(61000);
@@ -1294,10 +1339,16 @@ static void relayOn() {
 }
 static int relayPostsSince(size_t from) { return (int)(sim::relayPosts.size() - from); }
 // From the Friends screen or a thread: open Send and tap one kind
+// Taps the middle of something on a Friends screen (the friend's page, the mail, or the things to send), found in
+// the list that screen keeps of what can be tapped. False when the screen showing has no such thing.
+static bool friendsPick(int id) {
+  friendsLayout(ui);
+  for (int i = 0; i < targetN; i++) if (targets[i].id == id) { tap(targets[i].x + targets[i].w / 2.0f, targets[i].y + targets[i].h / 2.0f); return true; }
+  return false;
+}
 static void sendKind(int k) {
-  if (ui == UI_THREAD) tap(159, 200); else if (ui == UI_FRIENDS) tap(159, 155);
-  int row = k / 3, col = k % 3, x = row < 2 ? 72 + col * 48 : 120, y = 84 + row * 42;
-  tap(x, y);
+  if (ui == UI_THREAD || ui == UI_FRIENDS) friendsPick(FR_SEND);
+  friendsPick(FR_KIND + k);
 }
 
 static void t_friends() {
@@ -1317,14 +1368,14 @@ static void t_friends() {
   // The Friends screen
   holdAt(120, 60, 1100); CHECK(ui == UI_MENU, "menu");
   dumpFrame("menu_friends");
-  tap(162, 162); run(200);
+  menuPick(MI_FRIENDS); run(200);
   CHECK(ui == UI_FRIENDS, "Menu > Friends opens the Friends screen");
   dumpFrame("friends_screen");
   CHECK(friendSel == 0, "the first friend is picked");
   swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "swipe: next friend");
-  tap(185, 118); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
+  friendsPick(FR_NEXT); CHECK(friendSel == 0, "arrow: next friend (wraps round)");
   size_t p0 = sim::relayPosts.size();
-  tap(159, 155); CHECK(ui == UI_SEND, "Send opens the grid");
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send opens the grid");
   dumpFrame("send_grid");
   sendKind(0);
   CHECK(outboxN == 1 && strcmp(outbox[0].who, "BBBBBB") == 0 && outbox[0].kind == 0, "Wave: queued for Sam");
@@ -1344,8 +1395,8 @@ static void t_friends() {
   run(5000);
   CHECK((int)g_relay.received.size() == sentBefore + 1 && g_relay.received.back() == "BBBBBB:2" && outboxN == 0, "and it goes out straight after");
   CHECK(msgLogN == 3 && (msgLog[0].flags & MSG_MINE) && msgLog[2].kind == MK_FART, "the ledger has all three, as sent by us");
-  tap(81, 200); CHECK(ui == UI_FRIENDS, "Back from the thread");
-  tap(120, 203); run(100);
+  friendsPick(FR_BACK); CHECK(ui == UI_FRIENDS, "Back from the thread");
+  friendsPick(FR_OK); run(100);
   CHECK(ui == UI_WORLD, "OK closes it");
 
   // Waves coming in, while awake: within 5 minutes
@@ -1438,10 +1489,10 @@ static void t_friends_nap() {
 static void t_friends_off() {
   bootLive(12); run(2000);
   CHECK(sim::relayPosts.empty() && !friendsOn(), "no relay set: friends are off, no requests");
-  holdAt(120, 60, 1100); tap(162, 162); run(200);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(200);
   CHECK(ui == UI_FRIENDS, "the Friends screen still opens");
   dumpFrame("friends_soon");
-  tap(159, 155); CHECK(outboxN == 0 && ui == UI_FRIENDS, "and sends nothing");
+  CHECK(!friendsPick(FR_SEND) && outboxN == 0 && ui == UI_FRIENDS, "and sends nothing (there is no Send to tap)");
   run(30 * 60000);
   CHECK(sim::relayPosts.empty(), "not even later");
 }
@@ -1451,10 +1502,10 @@ static void t_messages() {
   relayOn();
   bootLive(12); run(2000);
   CHECK(level < 2, "starts at level 1");
-  holdAt(120, 60, 1100); tap(162, 162); tap(159, 155);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); friendsPick(FR_SEND);
   CHECK(ui == UI_SEND, "Send grid");
   sendKind(MK_FLOWERS);
-  CHECK(outboxN == 0 && strstr(friendNote, "unlocks at level 2"), "flowers are locked at level 1, and it says when they unlock");
+  CHECK(outboxN == 0 && strstr(friendNote, "Needs level 2"), "flowers are locked at level 1, and it says when they unlock");
   addXp(LEVEL_XP[4] - xpF + 1); run(100);
   CHECK(level == 5, "level 5");
   ui = UI_SEND; uiUntil = millis() + 60000;
@@ -1487,9 +1538,26 @@ static void t_messages() {
   CHECK(grumpySeen && flowersSeen && ballSeen && treatSeen && danceSeen, "each one does its thing: a face, flowers held, a ball, a snack, a dance");
   CHECK(needFood > 60 && needFun > 60 - 0.01f, "the snack fed it, and the ball and the song were fun");
   CHECK(unreadCount(nullptr) == 6, "still unread until the thread is opened");
-  tap(186, 52); run(100);
-  CHECK(ui == UI_THREAD && strcmp(friends[friendSel].id, "BBBBBB") == 0, "tapping the envelope opens Sam's thread");
-  CHECK(unreadCount(nullptr) == 0, "and marks it read");
+  // v0.11.4: the envelope plays the missed ones again (it used to open the thread)
+  {
+    run(8000); labelBuf[0] = 0; labelUntil = 0;
+    int lv0 = level; float xp0 = xpF;
+    std::set<std::string> again;
+    tap(186, 52); run(100);
+    CHECK(ui == UI_WORLD, "tapping the envelope stays in the world");
+    CHECK(unreadCount(nullptr) == 0, "and marks them read");
+    CHECK(inboxN + (waveT >= 0 ? 1 : 0) == 6, "all six are lined up to play again");
+    for (int i = 0; i < 12 * 60 * 10 && again.size() < 6; i++) {
+      lastMotionAt = millis(); run(100);
+      if (millis() < labelUntil) for (auto w : wants) if (!strcmp(w, labelBuf)) again.insert(w);
+    }
+    CHECK(again.size() == 6, "each of the six plays again, with who sent it");
+    CHECK(level == lv0 && xpF - xp0 < 15.0f, "a second showing earns no message XP (the replayed snack and ball are real, within the daily cap)");
+    run(8000);
+    CHECK(inboxN == 0 && unreadCount(nullptr) == 0, "and then the envelope is gone");
+    friendSel = 0; openThread(millis()); run(100);
+    CHECK(ui == UI_THREAD && strcmp(friends[friendSel].id, "BBBBBB") == 0, "(the thread, from Friends)");
+  }
   dumpFrame("thread");
   CHECK(threadCount("BBBBBB") == 10, "the thread holds all ten, both ways");
   swipe(120, 80, 120, 160, 200); CHECK(threadScroll == 3, "swipe down: older");
@@ -1648,17 +1716,15 @@ static void t_v071() {
   bootLive(12); run(2000);
   // hats stop at the ends
   addXp(95 - xpF); CHECK(level == 4, "level 4");
-  ui = UI_LOOK; uiUntil = millis() + 60000; hatSel = HAT_CROWN;
-  lookTap(183, lookRowY(2), millis());
-  CHECK(hatSel == HAT_CROWN, "on the newest hat the right arrow does nothing");
-  lookTap(57, lookRowY(2), millis()); CHECK(hatSel == HAT_PARTY, "left goes back");
-  hatSel = HAT_NONE; lookTap(57, lookRowY(2), millis());
-  CHECK(noHat && hatNow() == HAT_NONE, "left of Holidays is No hat");
-  lookTap(57, lookRowY(2), millis());
-  CHECK(noHat, "on No hat the left arrow does nothing");
+  openLook(millis()); lookTab = 1; hatSel = HAT_CROWN; noHat = false;     // the wardrobe: No hat, Holidays, Flower, Party, Crown, Spinner
+  lookPick(LK_CELL + 5);
+  CHECK(hatSel == HAT_CROWN && lookCellLockLevel(5) == 5, "at level 4 the spinner cannot be picked yet: it waits for level 5");
+  lookPick(LK_CELL + 3); CHECK(hatSel == HAT_PARTY && !noHat, "a tap on the party hat puts it on");
+  lookPick(LK_CELL + 0);
+  CHECK(noHat && hatNow() == HAT_NONE, "the first cell is No hat");
   CHECK(hatNow() == HAT_NONE, "No hat: no Santa hat in December either");
-  lookTap(183, lookRowY(2), millis());
-  CHECK(!noHat && hatSel == HAT_NONE && hatNow() == HAT_SANTA, "right goes back to Holidays");
+  lookPick(LK_CELL + 1);
+  CHECK(!noHat && hatSel == HAT_NONE && hatNow() == HAT_SANTA, "the second is Holidays: in December, the Santa hat");
   noHat = true; prefs.putBool("nohat", true);
   CHECK(prefs.getBool("nohat", false), "No hat is saved");
   noHat = false;
@@ -1711,8 +1777,11 @@ static void t_soak() {
   sim::otaManifest = manifest(NEWER); sim::otaMd5 = "ffffffffffffffffffffffffffffffff";   // an update that always fails its checksum
   long wentIn = 0; bool wasIn = false;
   unsigned long end = sim::ms + (unsigned long)minutes * 60000UL;
-  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAK";
+  const char keys[] = "scmxrwdnbtfgjhHoeuiklqvzLTUNFDVAKP1234";
   theirOwn();                                          // its own lines, hints and the nub are all on, as on a real unit
+  ownTricksOn = true;                                  // and so are tricks of its own
+  slideOn = getenv("SOAK_SLIDES") ? true : slideOnAsShipped;   // cards as on a unit (at once, since v0.11.13); SOAK_SLIDES=1: rising and leaving
+  sim::glassFaults = 0; sim::glassWhy.clear();
   long pokes = 0; float xpPrev = xpF; int bad = 0;
   bool naps = getenv("SOAK_NAPS") != nullptr;        // leave it alone now and then, long enough to nap
   long naps0 = 0; bool wasNapping = false;
@@ -1744,7 +1813,7 @@ static void t_soak() {
     else if (friendsSoak && a < 97) {                                  // friends: waves in, the Friends screen, a moody relay
       int f = rand() % 4;
       if (f == 0) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", rand() % 2 ? "BBBBBB" : "ZZZZZZ", rand() % 9, rand() % 999); g_relay.waiting.push_back(l); }
-      else if (f == 1) { holdAt(120, 60, 1100); tap(162, 162); tap(rand() % 240, rand() % 240); tap(rand() % 2 ? 81 : 159, 155); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
+      else if (f == 1) { holdAt(120, 60, 1100); menuPick(MI_FRIENDS); tap(rand() % 240, rand() % 240); friendsPick(rand() % 2 ? FR_MAIL : FR_SEND); tap(rand() % 240, rand() % 240); if (rand() % 2) swipe(120, 80, 120, 160, 200); }
       else if (f == 2) { g_relay.status = rand() % 3 ? 200 : 403; g_relay.why = "wrong key"; g_relay.talk = rand() % 2; if (rand() % 3 == 0) key('Y'); }
       else { g_relay.roster.clear(); int n = rand() % 14; for (int i = 0; i < n; i++) { char l[40]; snprintf(l, sizeof(l), "f %06X %d %d Name%d", 0x100000 + i, rand() % 20, rand() % 20, i); g_relay.roster.push_back(l); } }
     }
@@ -1770,8 +1839,13 @@ static void t_soak() {
   (void)naps0;
   printf("    went indoors %ld times, napped %ld times, %lu simulated minutes asleep in naps\n", wentIn, napsAll, sim::sleptMs / 60000UL);
   printf("    soak: %d simulated minutes, %ld pokes, %ld pictures drawn, ended level %d with %.0f XP\n", minutes, pokes, sim::frames, level, xpF);
-  CHECK(!halted, "never switched itself off or stopped");
-  if (halted) printf("    halted: %s\n", haltWhy.c_str());
+  // One switch-off is right: a unit that has never been set up, on its battery, untouched for ten minutes, is taken
+  // to have been switched on by accident in its gift box (see "never set up and left alone"). A soak in demo mode
+  // that leaves it alone for long stretches can end that way.
+  bool giftBox = halted && !everSetUp && said("never set up and left alone");
+  if (giftBox) printf("    (never set up, and left alone on its battery for ten minutes: it switched itself off after %lu simulated minutes, as it should)\n", (unsigned long)(sim::ms / 60000UL));
+  CHECK(!halted || giftBox, "never switched itself off or stopped (other than as a unit left alone before it is set up should)");
+  if (halted && !giftBox) printf("    halted: %s\n", haltWhy.c_str());
   CHECK(!(bad & 1), "needs stayed between 0 and 100");
   CHECK(!(bad & 2), "creature stayed on the screen");
   CHECK(!(bad & 4), "door animation stayed in range");
@@ -1782,6 +1856,8 @@ static void t_soak() {
   CHECK(!(bad & 128), "friends, inbox and outbox stayed in range");
   CHECK(!(bad & 256), "the diary, what just happened and its own lines stayed within their limits");
   CHECK(!(bad & 512), "nothing was written in the diary before it was set up");
+  if (sim::glassFaults) printf("    the screen was sent something out of turn %ld times, first: %s\n", sim::glassFaults, sim::glassWhy.c_str());
+  CHECK(sim::glassFaults == 0, "every picture went to the screen whole and in order, whichever way it was sent");
   { int own = 0; for (int i = 0; i < OWN_N; i++) if (ownSaid[i]) own++;
     int kindsSeen = 0; for (int k = 1; k < EV_KINDS; k++) if (dCore.first[k]) kindsSeen++;
     bool sorted = true; for (int i = 1; i < dDays.n; i++) if (dDays.d[i].day < dDays.d[i - 1].day) sorted = false;
@@ -1869,7 +1945,7 @@ static void t_v11_touch() {
   // Buttons forgive a finger that slides
   grumpyUntil = 0; parkPet(150); holdAt(120, 60, 1000);
   CHECK(ui == UI_MENU, "menu open");
-  touchAt(108, 114); run(70); touchAt(132, 118); run(60); lift(); run(130);
+  touchAt(146, 72); run(70); touchAt(170, 76); run(60); lift(); run(130);   // (across the Play tile, top right since v0.11.8)
   CHECK(gameOn, "a menu button pressed with a sliding finger still works (Play)");
   endGame(millis());
   // The menu stays open 20 seconds
@@ -1901,7 +1977,7 @@ static void t_v11_status() {
   CHECK(textInside(42, 198), "nothing on the second page runs past the card (the battery line used to)");
   swipe(160, 120, 80, 120, 150);
   CHECK(ui == UI_STATUS && statusPage == 0, "a sideways swipe turns the page too");
-  tap(20, 120);
+  tap(5, 120);                                                          // (the card is round since v0.11.9: beside it is the rim)
   CHECK(ui == UI_WORLD, "a tap beside the card closes it");
   swipe(120, 150, 120, 80, 200); tap(120, 120); pwrPress(150);
   CHECK(ui == UI_WORLD, "so does the PWR button");
@@ -1938,7 +2014,7 @@ static void t_v11_status() {
 static void t_v11_wait1() {
   relayOn();
   bootLive(12); run(2000);
-  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(4000);                       // Menu > Friends
   CHECK(friendN == 2, "roster in");
   sim::wifiInRange = false; WiFi.mode(WIFI_OFF);                         // the WiFi goes away
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
@@ -1954,7 +2030,7 @@ static void t_v11_wait2() {
   run(60000);
   CHECK(g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:1", "and it goes out once WiFi is back, exactly once");
   CHECK(outboxN == 0 && !(msgLog[0].flags & MSG_PENDING), "then it is no longer waiting");
-  holdAt(120, 60, 1100); tap(162, 162); run(1500); tap(81, 155); run(300); drawNow();
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(1500); friendsPick(FR_MAIL); run(300); drawNow();
   CHECK(ui == UI_THREAD && !drew("...") && !drew("!"), "and the thread shows it like any other");
   // The relay says no: "!" beside it, and it keeps trying
   g_relay.status = 403; g_relay.why = "not in the group";
@@ -2000,7 +2076,7 @@ static void t_v11_backoff() {
   // Back in range: opening Friends tries at once, and the waits start over
   sim::wifiInRange = true;
   size_t posts = sim::relayPosts.size();
-  holdAt(120, 60, 1100); tap(162, 162); run(6000);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(6000);
   CHECK(relayPostsSince(posts) >= 1 && friendFails == 0, "back in range: opening Friends tries at once, and the waits start over");
   ui = UI_WORLD; posts = sim::relayPosts.size();
   for (int i = 0; i < 1900; i++) { lastMotionAt = millis(); run(100); }
@@ -2010,7 +2086,7 @@ static void t_v11_backoff() {
   for (int i = 0; i < 9000; i++) { lastMotionAt = millis(); run(100); }   // 15 minutes away
   CHECK(friendFails >= 3, "away again");
   sim::wifiInRange = true; posts = sim::relayPosts.size();
-  holdAt(120, 60, 1100); tap(162, 162); run(300); ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
   CHECK(g_relay.received.size() == 1, "sending something tries at once");
 }
 
@@ -2171,7 +2247,7 @@ static void t_pictures_v11() {
   charging = true; runMin = 623; lastRunMin = 623; card(1, "v11_status_2_charging");   // (the fake board starts on USB power)
   batPresent = false; charging = false; runMin = 0; lastRunMin = 0; bestScore = 0; card(1, "v11_status_2_no_battery");
   // The thread: one that went out, one still waiting, and what a refusal looks like
-  holdAt(120, 60, 1100); tap(162, 162); run(4000);                       // Menu > Friends
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(4000);                       // Menu > Friends
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_WAVE); run(6000);
   sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
   ui = UI_SEND; uiUntil = millis() + 60000; sendKind(MK_HEART); run(25000);
@@ -2357,7 +2433,7 @@ static void t_v111_reach_send() {
   noNaps = true;
   awayUntilBackedOff();
   // Away, and it sends something: a try at once (as before), and the message waits
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   CHECK(ui == UI_FRIENDS, "the Friends screen");
   for (int i = 0; i < 25; i++) { uiUntil = millis() + 60000; run(1000); }      // (opening Friends tried at once; that try fails)
   CHECK(!WiFi.on && ui == UI_FRIENDS, "(the try that opening Friends made has failed)");
@@ -2368,7 +2444,7 @@ static void t_v111_reach_send() {
   CHECK(outboxN == 1 && friendFails == fails0 + 1 && !WiFi.on, "no WiFi: the message waits");
   // Sent while a try was already under way: that try was not for it, so it gets one of its own
   ui = UI_WORLD; run(1000);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);           // (opening Friends starts a try)
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);           // (opening Friends starts a try)
   CHECK(ui == UI_FRIENDS && WiFi.on && netFriendsOnly, "(a try is under way)");
   { int tries = 0; bool was = WiFi.on; unsigned long t0 = millis();
     sendKind(MK_HEART);
@@ -2380,7 +2456,7 @@ static void t_v111_reach_send() {
   { for (int i = 0; i < 300 && WiFi.on; i++) run(100);
     fetchNow = true; run(2000);
     CHECK(WiFi.on && !netFriendsOnly, "(the weather is looking for WiFi)");
-    holdAt(120, 60, 1100); tap(162, 162); run(300);
+    holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
     int tries = 0; bool was = WiFi.on; unsigned long t0 = millis();
     while (millis() - t0 < 50000UL && !halted) { uiUntil = millis() + 60000; run(100); if (WiFi.on && !was) tries++; was = WiFi.on; }
     CHECK(ui == UI_FRIENDS && tries == 1, "Friends opened while the weather was looking: its own look follows at once, not ten minutes later"); }
@@ -2388,7 +2464,7 @@ static void t_v111_reach_send() {
   sim::wifiInRange = true;
   size_t got = g_relay.received.size();
   ui = UI_WORLD; run(500);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   sendKind(MK_FART); run(8000);
   CHECK(outboxN == 0 && g_relay.received.size() == got + 3 && friendFails == 0, "home again: sending looks at once and everything that waited goes out");
 }
@@ -2486,7 +2562,7 @@ static void t_v111_events() {
   CHECK(ctxPart(c, "pet") == PET_NAME[petKind] && !ctxPart(c, "season").empty() && ctxPart(c, "lv") == std::to_string(level), "after everything it sent before");
   // No more than five, each short, and the whole thing within bounds
   key('t'); run(300);
-  pwrPress(200); run(2500);
+  key('q'); run(2500);
   sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200); sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(4000);
   key('g'); run(500); gameScore = 23; key('g'); run(500);
   c = ask(); ev = ctxPart(c, "ev");
@@ -2505,7 +2581,7 @@ static void t_v111_events() {
   g_relay.waiting.push_back("w BBBBBB 1 10");
   for (int i = 0; i < 4 * 60 * 10 && !dCore.count[EV_MSG_IN] && !halted; i++) { lastMotionAt = millis(); run(100); }
   run(6000);
-  holdAt(120, 60, 1100); tap(162, 162); run(300);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300);
   sendKind(MK_FLOWERS); run(300);
   CHECK(outboxN == 0 || level < 2, "(flowers need level 2)");
   sendKind(MK_WAVE); run(6000);
@@ -2701,7 +2777,7 @@ static void t_v111_diary_noclock3() {
   CHECK(!timeOK && guessed(EV_SNACK) && dDays.n == 3 && (dDays.d[2].flags & DF_GUESS), "(restarted, still away: the guesses were kept as guesses)");
   key('f'); run(9000);
   CHECK(dDays.n == 3 && dDays.d[2].snacks == 2 && dCore.count[EV_SNACK] == 2, "still away: the same guessed day carries on");
-  pwrPress(200); run(2500);
+  key('q'); run(2500);
   CHECK(guessed(EV_TRICK) && dCore.count[EV_TRICK] == 1, "(and something new: a trick)");
   sim::wifiInRange = true; fetchNow = true; run(8000);
   CHECK(timeOK && !guessed(EV_TRICK), "home: this run's guess is put right");
@@ -3236,11 +3312,12 @@ static void t_v111_own_talk() {
   // Twenty minutes on, it has something to say about a trick
   ownRemarkAt = millis() - 21 * 60000UL;
   { int tricks0 = dCore.count[EV_TRICK];
-    pwrPress(200);
+    key('q');
     int idx = -1; for (int k = 0; k < 300 && idx < 0 && !halted; k++) { run(100); if (bubbleUp()) idx = ownIndex(sayText); }
     if (idx < 0 || !recentN || OWN[idx].arg != recent[0].kind) { printf("      tricks %d -> %d, said '%s' (%d), recent:", tricks0, (int)dCore.count[EV_TRICK], sayText, idx); for (int r = 0; r < recentN; r++) printf(" %d%s@%lus", (int)recent[r].kind, recent[r].told ? "t" : "", (millis() - recent[r].at) / 1000); printf("\n"); }
-    CHECK(idx >= 0 && OWN[idx].when == OW_AFTER && recentN && OWN[idx].arg == recent[0].kind && (OWN[idx].arg == EV_TRICK || OWN[idx].arg == EV_LEVEL),
-          "twenty minutes on, it remarks again: on the newest thing (its trick, or the level the trick earned it)"); }
+    CHECK(idx >= 0 && OWN[idx].when == OW_AFTER && recentN && OWN[idx].arg == recent[0].kind && dCore.count[EV_TRICK] == tricks0 + 1 &&
+          (OWN[idx].arg == EV_TRICK || OWN[idx].arg == EV_LEVEL || OWN[idx].arg == EV_DANCE),
+          "twenty minutes on, it remarks again: on the newest thing (its trick, the dance if that was the trick, or the level it earned)"); }
   run(125000);
   // A remark waits while it is busy with something else, and is dropped if the moment has passed
   ownRemarkAt = millis() - 21 * 60000UL; lastTouchAt = millis();
@@ -3385,7 +3462,7 @@ static void t_v111_own_off() {
       case 0: parkPet(120); tap(pet.x, petMidY()); break;
       case 1: key('f'); break;
       case 2: key('t'); break;
-      case 3: pwrPress(200); break;
+      case 3: key('q'); break;
       default: key('g'); run(300); key('g'); break;
     }
     for (int j = 0; j < 40; j++) { run(100); if (bubbleUp()) spoke = true; }
@@ -3463,7 +3540,7 @@ static void t_v111_hints() {
   sim::serialOut.clear(); key('A');
   CHECK(hintDone == 0 && hintSeen == 0 && menuHolds == 0 && said("Hints start over") && sim::nvs["hdone"] == "0", "key A starts the hints over");
   hintDone = (uint16_t)~(1 << H_SEND);
-  holdAt(120, 60, 1100); tap(162, 162); run(300); sendKind(MK_WAVE); run(500);
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); sendKind(MK_WAVE); run(500);
   CHECK(hintDone == 0xFFFF, "sending something ends the last one");
   ui = UI_WORLD; run(300);
   // Hints wait their turn: not over the menu, a game, a bubble, another label, or at night
@@ -3645,6 +3722,80 @@ static void t_v111_travel2() {                              // kept through a re
   CHECK(napping && !napTravel, "and it naps when left alone, as ever");
 }
 
+// ---------- v0.11.2: a unit whose habit is a wiggle naps like the rest ----------
+// Found in D0C258's battery log (Dec 14): it never napped by day and ran flat in under 9 hours. Its habit
+// ("wiggles now and then") set the dance timer every 40 to 90 seconds, and the nap rule counted dancing as company.
+static void t_v112_wiggle() {
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(3000);
+  nextHideAt = millis() + 100 * 3600000UL;
+  quirk = 3; fullNeeds();
+  tap(120, 60); run(500);
+  int wiggles = 0; bool wasDancing = false;
+  for (int i = 0; i < 9 * 60 * 4 && !napping; i++) {           // nine minutes, looked at every quarter second
+    fullNeeds(); run(250);
+    bool d = millis() < danceUntil; if (d && !wasDancing) wiggles++; wasDancing = d;
+  }
+  CHECK(wiggles >= 4, "its habit: it wiggled every minute or so while left alone");
+  CHECK(!napping, "nine minutes after the last touch it is still up");
+  for (int i = 0; i < 2 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  CHECK(napping && logHas(",nap,"), "ten minutes after the last touch it naps, wiggles and all");
+  tap(120, 60);
+  CHECK(!napping, "(a touch wakes it)");
+  // A morning left alone on the desk: mostly asleep, as the other habits are
+  unsigned long slept0 = sim::sleptMs;
+  for (int i = 0; i < 120; i++) { fullNeeds(); run(60000); }
+  CHECK(sim::sleptMs - slept0 > 100UL * 60000UL, "two hours left alone: asleep for most of them");
+}
+static void v112Habit(int q) {
+  // This habit naps ten minutes after the last touch, and music still keeps it up
+  sim::usbPower = false; sim::batV = 3.95f;
+  bootLive(12); run(3000);
+  nextHideAt = millis() + 100 * 3600000UL;
+  quirk = q; fullNeeds();
+  tap(120, 60); run(500);
+  for (int i = 0; i < 11 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  char what[64]; snprintf(what, sizeof(what), "habit %d: naps ten minutes after the last touch", q);
+  CHECK(napping, what);
+  tap(120, 60); run(500);
+  sim::micLevel = 0.9f;
+  for (int i = 0; i < 15; i++) { fullNeeds(); run(60000); }
+  snprintf(what, sizeof(what), "habit %d: music playing nearby keeps it up", q);
+  CHECK(!napping, what);
+  sim::micLevel = 0;
+  for (int i = 0; i < 11 * 60 && !napping; i++) { fullNeeds(); run(1000); }
+  snprintf(what, sizeof(what), "habit %d: music stopped, it naps again", q);
+  CHECK(napping, what);
+}
+static void t_v112_habit0() { v112Habit(0); }
+static void t_v112_habit1() { v112Habit(1); }
+static void t_v112_habit2() { v112Habit(2); }
+static void t_v112_habit3() { v112Habit(3); }
+static void t_v112_habit4() { v112Habit(4); }
+
+// ---------- v0.11.3: each unit's setup network has its own name ----------
+static void t_v113_ssid_a() {
+  boot();
+  std::string want = std::string("Companion-Setup-") + unitId;
+  CHECK(strlen(unitId) == 6, "the unit ID is six characters");
+  CHECK(sim::portalName == want, "the setup network is Companion-Setup plus the unit ID");
+  CHECK(said(("Join the WiFi network \"" + want + "\"").c_str()), "the setup screen names the same network");
+  CHECK(said((std::string("Unit ID ") + unitId).c_str()), "and it matches the ID it reports");
+}
+static void t_v113_ssid_b() {
+  sim::mac = 0x0000F1E2D3C4B5A6ULL;                    // another board, opened beside the first (that one is C3B2A1)
+  boot();
+  CHECK(sim::portalName == std::string("Companion-Setup-") + unitId && sim::portalName != "Companion-Setup-C3B2A1",
+        "another board offers a network of its own name");
+}
+static void t_v113_ssid_c() {
+  bootLive(12); run(3000);
+  int portals = sim::portalsShown;
+  bootPress(6200); run(500);
+  CHECK(sim::portalsShown == portals + 1 && sim::portalName == std::string("Companion-Setup-") + unitId,
+        "holding BOOT later opens setup on the same named network");
+}
+
 // ---------- pictures:  ./run.sh "pictures: v0.11.1" ----------
 static void t_pictures_v111() {
   bootLive(12); run(2500);
@@ -3662,6 +3813,1854 @@ static void t_pictures_v111() {
   menuHolds = 0; setHour(23.2f); awakeUntil = millis() + 600000UL; run(3000); parkPet(120); showLabelFor(HINT_TEXT[H_STATUS], 3200); run(100); dumpFrame("v111_night_hint");
 }
 
+// ---------- The rig's own text: the real fonts ----------
+// The numbers below were read from the real library (LovyanGFX 1.3.1, compiled for the desktop by
+// fonts/verify.sh): how wide each piece of text is, how tall its font, and the box of the dots it lights.
+// They pin the rig's text to the library's, so that nobody can quietly go back to guessing.
+struct FontAnchor { const lgfx::IFont* f; int datum, x, y; const char* t; int w, h, x0, y0, x1, y1; };
+static void t_rig_fonts() {
+  boot();
+  static const FontAnchor A[] = {
+    { &fonts::Font0, middle_center, 120, 120, "Hold a finger down for more", 162, 8, 39, 116, 199, 123 },
+    { &fonts::Font2, middle_center, 120, 120, "Biscuit the kitten", 106, 16, 67, 115, 171, 124 },
+    { &fonts::Font2, middle_left, 30, 100, "You: wave", 62, 16, 30, 95, 90, 104 },
+    { &fonts::Font4, middle_center, 120, 60, "12:45", 63, 26, 92, 49, 150, 65 },
+    { &fonts::FreeSansBold9pt7b, middle_center, 120, 120, "Sam's kitten", 106, 18, 68, 112, 171, 124 },
+    { &fonts::FreeSansBold9pt7b, middle_right, 200, 150, "Send", 44, 18, 157, 142, 198, 154 },
+    { &fonts::FreeSansBold12pt7b, middle_center, 120, 70, "Friends 3", 108, 23, 68, 59, 173, 76 },
+    { &fonts::FreeSansBold12pt7b, top_left, 10, 10, "Character", 113, 23, 11, 10, 122, 27 },
+    { &fonts::Font2, middle_center, 120, 120, "WWWWWWWWWWWW", 120, 16, 60, 115, 178, 124 },
+    { &fonts::Font2, middle_center, 120, 120, "iiiiiiiiiiii", 48, 16, 97, 116, 141, 124 },
+    { &fonts::FreeSansBold9pt7b, middle_center, 120, 120, "Jj", 15, 18, 114, 112, 126, 128 },
+  };
+  int wrongW = 0, wrongH = 0, wrongBox = 0, wrongDots = 0;
+  for (const FontAnchor& a : A) {
+    canvas.setFont(a.f); canvas.setTextDatum(a.datum); canvas.setTextColor(0xFFFF);
+    canvas.fillScreen(0);
+    sim::texts.clear();
+    int w = canvas.textWidth(a.t);
+    canvas.drawString(a.t, a.x, a.y);
+    if (w != a.w) { wrongW++; printf("      \"%s\" in %s is %d wide here, %d in the library\n", a.t, a.f->name, w, a.w); }
+    if (canvas.fontHeight() != a.h) wrongH++;
+    const sim::Drawn& d = sim::texts.back();
+    if (d.ix0 != a.x0 || d.iy0 != a.y0 || d.ix1 != a.x1 || d.iy1 != a.y1) { wrongBox++; printf("      \"%s\" in %s lights %d,%d to %d,%d here; %d,%d to %d,%d in the library\n", a.t, a.f->name, d.ix0, d.iy0, d.ix1, d.iy1, a.x0, a.y0, a.x1, a.y1); }
+    int x0 = 999, y0 = 999, x1 = -1, y1 = -1;                 // and the dots are really on the canvas, where it says
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) if (cbuf[y * 240 + x]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x0 != a.x0 || y0 != a.y0 || x1 != a.x1 || y1 != a.y1) wrongDots++;
+    if (std::string(d.font) != a.f->name || d.w != a.w || d.h != a.h) wrongBox++;
+  }
+  CHECK(wrongW == 0, "every piece of text is as wide as the real library makes it");
+  CHECK(wrongH == 0, "every font is as tall as in the library (8, 16, 26, 18 and 23)");
+  CHECK(wrongBox == 0, "each piece of text is recorded with its font and the box of the dots it lit, as the library lights them");
+  CHECK(wrongDots == 0, "and those dots are on the canvas");
+  canvas.setFont(&fonts::Font2);
+  CHECK(canvas.textWidth("WWWW") > 2 * canvas.textWidth("iiii"), "letters have their own widths: W is far wider than i");
+  canvas.setFont(&fonts::Font0);
+  CHECK(canvas.textWidth("WWWW") == 24 && canvas.textWidth("iiii") == 24, "except in the smallest font, where every letter is 6 wide");
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  CHECK(canvas.textWidth("") == 0 && canvas.textWidth("a b") == canvas.textWidth("ab") + 5, "an empty text has no width, and a space has one (5 in this font)");
+  long odd0 = sim::oddLetters;
+  canvas.drawString("Biscuit", 120, 120);
+  CHECK(sim::oddLetters == odd0, "plain letters are all in the fonts");
+  int plain = canvas.textWidth("Jos"), withAccent = canvas.textWidth("Jos\xC3\xA9");
+  CHECK(sim::oddLetters == odd0 + 1 && withAccent > plain, "a letter the fonts lack is counted, as one letter, and takes room");
+}
+
+// ---------- v0.11.5: round-screen layout rules ----------
+// What a frame gets wrong against the rules: text whose dots leave 83% of the radius, and targets (what the
+// screen listed as tappable while drawing) that are under 44 pixels on the short side, leave 90% of the
+// radius, or overlap. Call drawNow() first. It sees text and targets only: a card or a picture that strays
+// outside 90% has to be caught by eye on a picture sheet (sheet.py --zones draws both circles).
+struct RoundFaults {
+  int textOut = 0, small = 0, targetOut = 0, overlap = 0;
+  int total() const { return textOut + small + targetOut + overlap; }
+};
+static RoundFaults roundFaults(bool say = false) {
+  RoundFaults f;
+  std::vector<std::string> seen;
+  for (auto& d : sim::texts) {
+    if (d.ix1 < d.ix0) continue;                               // lit nothing
+    if (roundHolds(d.ix0, d.iy0, d.ix1 - d.ix0 + 1, d.iy1 - d.iy0 + 1, SAFE_TEXT)) continue;
+    char key[96]; snprintf(key, sizeof(key), "%s@%d,%d", d.t.c_str(), d.ix0, d.iy0);
+    if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;   // the same text in the same place, drawn again in the next frame
+    seen.push_back(key); f.textOut++;
+    if (say) {
+      float worst = 0;
+      for (int x : { d.ix0, d.ix1 }) for (int y : { d.iy0, d.iy1 }) worst = std::max(worst, hypotf(x - ROUND_MID, y - ROUND_MID));
+      printf("        text \"%s\" (%s) reaches %.0f%% of the radius\n", d.t.c_str(), d.font, worst / ROUND_R * 100);
+    }
+  }
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    if (std::min(t.w, t.h) < TARGET_MIN) { f.small++; if (say) printf("        target %d is %dx%d: under %d on the short side\n", t.id, t.w, t.h, TARGET_MIN); }
+    if (!roundHolds(t.x, t.y, t.w, t.h, SAFE_CONTENT)) { f.targetOut++; if (say) printf("        target %d (%d,%d %dx%d) leaves 90%% of the radius\n", t.id, t.x, t.y, t.w, t.h); }
+    for (int j = i + 1; j < targetN; j++) {
+      const Target& u = targets[j];
+      if (t.x < u.x + u.w && u.x < t.x + t.w && t.y < u.y + u.h && u.y < t.y + t.h) { f.overlap++; if (say) printf("        targets %d and %d overlap\n", t.id, u.id); }
+    }
+  }
+  return f;
+}
+[[maybe_unused]] static bool roundOk() { return roundFaults(true).total() == 0; }   // for a screen built to the rules: says what is wrong when something is
+
+static void t_v115_round_math() {
+  boot();
+  // Rows: as wide as the circle allows at their height, and no wider
+  int bad = 0, rowsTried = 0, uneven = 0;
+  for (float frac : { SAFE_CONTENT, SAFE_TEXT, 1.0f }) for (int h : { 1, 8, 16, 24, 44, 60 }) for (int y = -4; y < 244; y++) {
+    int x = 0, w = 0;
+    bool fits = roundRow(y, h, frac, x, w);
+    bool couldFit = roundHolds(119, y, 2, h, frac);              // a 2-pixel sliver down the middle fits
+    if (fits != couldFit && !(fits && w == 1)) bad++;
+    if (!fits) continue;
+    rowsTried++;
+    if (!roundHolds(x, y, w, h, frac)) bad++;                   // the row it gives is inside
+    if (roundHolds(x - 1, y, w + 1, h, frac) || roundHolds(x, y, w + 1, h, frac)) bad++;   // and one pixel wider either way is not
+    if (x + (x + w - 1) != 239) uneven++;                       // and it is centred
+  }
+  CHECK(bad == 0 && rowsTried > 2000, "a row is exactly as wide as the circle allows at its height, for every height and position");
+  CHECK(uneven == 0, "and sits in the middle");
+  int x, w, wTop, wMid;
+  roundRow(98, 44, SAFE_CONTENT, x, w); wMid = w;
+  roundRow(20, 24, SAFE_CONTENT, x, w); wTop = w;
+  CHECK(wMid >= 210 && wMid <= 212 && wTop > 80 && wTop < 110, "middle rows are wide (about 211) and top rows narrow (about 95)");
+  CHECK(!roundRow(2, 24, SAFE_CONTENT, x, w) && !roundRow(230, 24, SAFE_CONTENT, x, w), "no row fits above or below the safe circle");
+  roundRow(108, 24, SAFE_TEXT, x, w);
+  CHECK(w >= 196 && w <= 199, "text gets about 197 pixels across the middle (83% of the radius)");
+  CHECK(roundHolds(44, 44, 152, 152, SAFE_CONTENT) && !roundHolds(43, 43, 154, 154, SAFE_CONTENT), "the biggest square inside 90%: 152 across");
+  CHECK(roundHolds(100, 100, 40, 40, SAFE_TEXT) && !roundHolds(0, 100, 40, 40, 1.0f) && !roundHolds(100, 100, 0, 40, 1.0f), "a box is inside only if all four corners are");
+
+  // Targets: a tap finds the one it is on, or the nearest within a fingertip
+  targetsClear();
+  targetAdd(1, 46, 46, 70, 70); targetAdd(2, 124, 46, 70, 70); targetAdd(3, 46, 124, 70, 70); targetAdd(4, 124, 124, 70, 70);
+  CHECK(targetAt(80, 80) == 1 && targetAt(160, 80) == 2 && targetAt(80, 160) == 3 && targetAt(160, 160) == 4, "a tap on a target finds it");
+  CHECK(targetAt(118, 80) == 1 && targetAt(122, 80) == 2, "a tap in the gap goes to the nearer one");
+  CHECK(targetAt(20, 20) == -1 && targetAt(120, 220) == -1, "a tap well away from all of them finds none");
+  CHECK(targetAt(43, 80) == 1 && targetAt(40, 80) == -1, "just beside a target still counts (4 pixels), further does not");
+  for (int i = 0; i < 40; i++) targetAdd(9, 0, 0, 1, 1);
+  CHECK(targetN == TARGET_MAX, "the list cannot overflow");
+  targetsClear(); CHECK(targetN == 0 && targetAt(80, 80) == -1, "an emptied list answers nothing");
+}
+
+// The checker itself: it passes a frame built to the rules and names each kind of fault
+static void t_v115_round_checker() {
+  boot();
+  auto frame = [](void (*draw)()) { canvas.fillScreen(0); sim::texts.clear(); targetsClear(); draw(); };
+  frame([] {
+    canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_center); canvas.setTextColor(0xFFFF);
+    canvas.drawString("Snack", 81, 81); canvas.drawString("Play", 159, 81);
+    targetAdd(1, 46, 46, 70, 70); targetAdd(2, 124, 46, 70, 70); targetAdd(3, 46, 124, 70, 70); targetAdd(4, 124, 124, 70, 70);
+  });
+  CHECK(roundFaults().total() == 0, "a 2x2 of 70-pixel tiles with labels in the middle breaks no rule");
+  frame([] { canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_center); canvas.drawString("Snack", 120, 16); });
+  CHECK(roundFaults().textOut == 1 && roundFaults().total() == 1, "text near the top edge: caught");
+  frame([] { canvas.setFont(&fonts::FreeSansBold9pt7b); canvas.setTextDatum(middle_left); canvas.drawString("Last time on battery 10h 23m", 12, 120); });
+  CHECK(roundFaults().textOut == 1, "a line too long for the middle of the screen: caught");
+  frame([] { canvas.setFont(&fonts::Font2); canvas.setTextDatum(middle_center); canvas.drawString("          ", 120, 6); });
+  CHECK(roundFaults().total() == 0, "a line of spaces lights nothing and is no fault");
+  frame([] { targetAdd(1, 60, 100, 120, 24); });
+  CHECK(roundFaults().small == 1 && roundFaults().total() == 1, "a target 24 pixels tall: caught");
+  frame([] { targetAdd(1, 100, 100, 43, 60); });
+  CHECK(roundFaults().small == 1, "a target 43 pixels wide: caught (44 is the floor)");
+  frame([] { targetAdd(1, 100, 100, 44, 44); });
+  CHECK(roundFaults().total() == 0, "44 by 44 in the middle is fine");
+  frame([] { targetAdd(1, 20, 20, 60, 60); });
+  CHECK(roundFaults().targetOut == 1 && roundFaults().total() == 1, "a target in the corner, past 90% of the radius: caught");
+  frame([] { targetAdd(1, 60, 60, 60, 60); targetAdd(2, 110, 90, 60, 60); });
+  CHECK(roundFaults().overlap == 1 && roundFaults().total() == 1, "two targets that overlap: caught");
+}
+
+// Where the eight screens stand against the rules. In v0.11.5 this was only a measurement of v0.11.4's screens (three
+// pieces of text past 83%, and no screen listing what could be tapped). They were replaced one by one (menu, status
+// card, Character, Friends); since v0.11.11 all of them are, and this is a check.
+static void t_v115_round_audit() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR);
+  struct Shot { const char* name; int texts, faults, targets; };
+  std::vector<Shot> shots;
+  auto look = [&](const char* name) {
+    labelUntil = 0;                                            // no weather or time label left over the screen
+    drawNow();
+    printf("      %s\n", name);
+    RoundFaults f = roundFaults(true);
+    int n = 0; std::vector<std::string> seen;
+    for (auto& d : sim::texts) if (std::find(seen.begin(), seen.end(), d.t) == seen.end()) { seen.push_back(d.t); n++; }
+    shots.push_back({ name, n, f.total(), targetN });
+    char file[48]; snprintf(file, sizeof(file), "v115_now_%s", name); dumpFrame(file);
+  };
+  unsigned long now = millis();
+  ui = UI_MENU; menuPage = 0; uiUntil = now + 600000UL; look("menu_1");
+  menuPage = 1; look("menu_2");
+  openStatus(millis()); uiUntil = millis() + 600000UL; look("status_1");
+  statusPage = 1; look("status_2");
+  ui = UI_LOOK; uiUntil = millis() + 600000UL; look("character");
+  ui = UI_FRIENDS; uiUntil = millis() + 600000UL; friendSel = 0; look("friends");
+  ui = UI_SEND; uiUntil = millis() + 600000UL; look("send");
+  ui = UI_THREAD; uiUntil = millis() + 600000UL; look("thread");
+  ui = UI_WORLD; run(200);
+  int total = 0, listed = 0;
+  for (auto& s : shots) { total += s.faults; if (s.targets > 0) listed++; }
+  printf("      %d faults over %zu screens; %d of them list what can be tapped\n", total, shots.size(), listed);
+  CHECK(shots.size() == 8, "all eight screens were drawn and measured");
+  CHECK(total == 0, "none of the eight breaks a round-screen rule (v0.11.4 had three pieces of text past 83%)");
+  CHECK(listed == 8, "and every one lists what can be tapped (in v0.11.4 none did)");
+}
+
+// ---------- v0.11.5: what it said on its own shrinks to "..." after 45 seconds ----------
+static void t_v115_bubble() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0;
+  nextHideAt = millis() + 10 * 3600000UL; nextSayAt = millis() + 10 * 3600000UL;
+  static float stayX; stayX = 120;
+  // It stands still, someone is around, and no need comes up (parkPet() would also put the bubble away)
+  auto still = [] { fullNeeds(); pet.x = stayX; pet.mode = P_IDLE; pet.nextAt = millis() + 600000; gotoUntil = 0; labelUntil = 0; ball.on = false; lastTouchAt = millis(); bubbleUntil = 0; };
+  parkPet(120); still();
+  say("I counted every cloud today.", 0);                    // said on its own: it stays up
+  drawNow();
+  CHECK(saySticky && drew("I counted") && !saySmall(millis()), "a line it says on its own is shown in full");
+  int fullW = sayBox[2] - sayBox[0];
+  dumpFrame("v115_bubble_full");
+  for (int i = 0; i < 43; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(!saySmall(millis()) && drew("I counted"), "43 seconds on it is still there in full");
+  for (int i = 0; i < 3; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()) && saySticky && millis() < sayUntil, "after 45 seconds it has shrunk");
+  CHECK(!drew("I counted") && sim::texts.empty(), "the words are off the screen");
+  CHECK(strcmp(sayText, "I counted every cloud today.") == 0, "but it has not forgotten them");
+  int bw = sayBox[2] - sayBox[0] + 1, bh = sayBox[3] - sayBox[1] + 1;
+  CHECK(bw == TARGET_MIN && bh == TARGET_MIN && bw < fullW, "the \"...\" answers a tap over 44 by 44 pixels, small as it looks");
+  CHECK(roundHolds(sayBox[0], sayBox[1], bw, bh, SAFE_CONTENT), "and that is inside 90% of the radius");
+  CHECK(sayBox[3] < petTopY(), "above its head, not over it");
+  float dotX = (sayBox[0] + sayBox[2]) / 2.0f, dotY = sayBox[3] - 8 - 8;
+  uint16_t dot = cbuf[(int)lroundf(dotY) * 240 + (int)lroundf(dotX)], beside = cbuf[(int)lroundf(dotY) * 240 + (int)lroundf(dotX) + 4];
+  CHECK(dot != beside, "three dots are drawn in a small bubble");
+  dumpFrame("v115_bubble_small");
+
+  // A tap on the dots: the line again, and nothing else
+  { float x0 = pet.x; unsigned long t0 = millis();
+    still(); tap((sayBox[0] + sayBox[2]) / 2.0f, (sayBox[1] + sayBox[3]) / 2.0f); still(); drawNow();
+    CHECK(saySticky && !saySmall(millis()) && drew("I counted"), "a tap on the \"...\" shows the line again");
+    CHECK(pet.x == x0 && pokeAt[4] < t0 && ui == UI_WORLD, "and does nothing else (no boop, no walk)"); }
+  for (int i = 0; i < 42; i++) { still(); run(1000); }
+  CHECK(!saySmall(millis()), "the line stays for another 45 seconds");
+  for (int i = 0; i < 5; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()), "then shrinks again");
+  // A tap anywhere else: the dots go, and the tap does its usual thing
+  { unsigned long t0 = millis(); still(); tap(pet.x, petMidY()); run(300);
+    CHECK(!saySticky && millis() >= sayUntil && !sayText[0], "a tap somewhere else puts the \"...\" away");
+    CHECK(pokeAt[4] >= t0, "and still boops"); }
+
+  // Near the edge of the world the dots stay on the screen and still take a fingertip
+  parkPet(34); stayX = 34; still(); say("Edge of the world.", 0);
+  for (int i = 0; i < 46; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(saySmall(millis()) && sayBox[2] - sayBox[0] + 1 == TARGET_MIN && roundHolds(sayBox[0], sayBox[1], TARGET_MIN, TARGET_MIN, SAFE_CONTENT), "beside the left edge: still 44 across and inside 90%");
+  unsay(); parkPet(120); stayX = 120;
+
+  // A line with a time of its own never shrinks: it just ends
+  still(); say("Nice snack.", 60000);
+  for (int i = 0; i < 50; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(!saySticky && !saySmall(millis()) && drew("Nice snack."), "a timed line is still shown in full at 50 seconds");
+  for (int i = 0; i < 12; i++) { still(); run(1000); }
+  drawNow();
+  CHECK(millis() >= sayUntil && !drew("Nice snack."), "and is gone when its time is up");
+
+  // The full bubble is put away by a tap, as before; and a shrunk one still gives way to sleep
+  still(); say("Before the dots.", 0); drawNow();
+  tap((sayBox[0] + sayBox[2]) / 2.0f, (sayBox[1] + sayBox[3]) / 2.0f); run(200);
+  CHECK(!saySticky, "a tap on the full bubble still puts it away");
+  still(); say("Goodnight thought.", 0);
+  for (int i = 0; i < 46; i++) { still(); run(1000); }
+  if (!saySmall(millis())) printf("      sticky %d, text \"%s\", until in %ld ms, said %ld ms ago, asleep %d, inside %d\n", (int)saySticky, sayText, (long)(sayUntil - millis()), (long)(millis() - saidAt), (int)petAsleep(), (int)petInside);
+  CHECK(saySmall(millis()), "(shrunk)");
+  setHour(23.5f); awakeUntil = 0; run(120000);
+  CHECK(!saySticky && !sayText[0], "at bedtime the \"...\" goes with it");
+}
+
+// ---------- v0.11.5: tricks are its own idea now (PWR opens the menu) ----------
+// Minutes of it being watched or not, counting the tricks it does by itself
+static int ownTricksOver(int minutes, bool touched, float needs) {
+  int n = 0; unsigned long busy0 = trickBusyUntil;
+  for (int sec = 0; sec < minutes * 60 && !halted; sec++) {
+    needFood = needFun = needLove = needs;
+    if (touched) lastTouchAt = millis();
+    bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL;
+    run(1000);
+    if (trickBusyUntil != busy0) { n++; busy0 = trickBusyUntil; }
+  }
+  return n;
+}
+static void t_v115_own_tricks() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); noNaps = true;
+  ownTricksOn = true; xpF = 0; level = 1;
+  float xp0 = xpF;
+  unsigned long first = 0, prev = 0, minGap = 0xFFFFFFFFUL; int n = 0; unsigned long busy0 = trickBusyUntil, t0 = millis();
+  for (int sec = 0; sec < 40 * 60; sec++) {                    // forty minutes with someone there and all needs full
+    fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL;
+    run(1000);
+    if (trickBusyUntil != busy0) { busy0 = trickBusyUntil; n++; if (!first) first = millis() - t0; if (prev) minGap = std::min(minGap, millis() - prev); prev = millis(); }
+  }
+  printf("      forty minutes, happy, with someone there: %d tricks of its own, the first after %lu s, never closer than %lu s\n", n, first / 1000, minGap / 1000);
+  CHECK(n >= 6 && n <= 14, "happy and watched, it does a trick of its own every few minutes (7 to 13 in forty minutes)");
+  CHECK(first >= 100000UL && minGap >= (unsigned long)TRICK_OWN_MIN_S * 1000UL - 2000, "never sooner than three minutes after the last one");
+  CHECK(xpF == xp0 && nearly(playKindXp[PLAY_OTHER], 0) && dCore.count[EV_TRICK] == 0, "its own tricks earn no XP and are not written in the diary");
+  lastTouchAt = lastMotionAt = millis() - 6 * 60000UL;
+  CHECK(ownTricksOver(30, false, 100) == 0, "nobody has touched it for five minutes: no tricks to an empty room");
+  CHECK(ownTricksOver(30, true, 70) == 0, "not happy (needs at 70): no tricks");
+  CHECK(ownTricksOver(12, true, 100) >= 1, "happy and touched again: they come back");
+  ui = UI_MENU;
+  { int n2 = 0; unsigned long b = trickBusyUntil; for (int sec = 0; sec < 15 * 60; sec++) { fullNeeds(); lastTouchAt = millis(); ui = UI_MENU; uiUntil = millis() + 60000; run(1000); if (trickBusyUntil != b) { n2++; b = trickBusyUntil; } }
+    CHECK(n2 == 0, "none while the menu is open"); }
+  ui = UI_WORLD;
+  say("A line on the screen.", 0);
+  { int n3 = 0; unsigned long b = trickBusyUntil; for (int sec = 0; sec < 40; sec++) { fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextOwnTrickAt = millis(); run(1000); if (trickBusyUntil != b) { n3++; b = trickBusyUntil; } }
+    CHECK(n3 == 0, "none while its speech bubble is up"); }
+  unsay();
+  ownTricksOn = false;
+  CHECK(ownTricksOver(15, true, 100) == 0, "(and the rig's switch really switches them off)");
+  ownTricksOn = true;
+  // The flip that level 6 brings still turns up
+  level = 6; bool flipped = false;
+  for (int sec = 0; sec < 90 * 60 && !flipped; sec++) { fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL; run(1000); if (hopHeight == 24 && hopT >= 0) flipped = true; }
+  CHECK(flipped, "at level 6 the flip is among them");
+  // Asleep at night: none
+  setHour(23.5f); awakeUntil = 0; run(120000);
+  { unsigned long b = trickBusyUntil; nextOwnTrickAt = millis(); for (int sec = 0; sec < 300; sec++) { fullNeeds(); run(1000); }
+    CHECK(petAsleep() && trickBusyUntil == b, "none while it sleeps"); }
+}
+static void t_v115_own_tricks_demo() {
+  boot(); run(2000);                                           // never set up: the demo
+  ownTricksOn = true; noNaps = true;
+  bool was = everSetUp; int n = ownTricksOver(20, true, 100);
+  if (was || n) printf("      set up %d, tricks %d, halted %d (%s)\n", (int)was, n, (int)halted, haltWhy.c_str());
+  CHECK(!was && n == 0, "before it is set up it does none (a wrapped unit poked on the bench)");
+}
+
+// ---------- v0.11.6: which creature it is settles after the first week ----------
+static void lookOpen() { openLook(millis()); uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
+static void t_v116_kind_week() {
+  bootLive(12); run(4000);                                    // set up, on WiFi, the clock known: day 1
+  setPet(3);
+  CHECK(timeOK && bornEpoch && daysTogether() == 1 && !kindLocked(), "day 1: which creature it is can still be changed");
+  lookOpen();
+  CHECK(lookCells() == PAL_COUNT + 1, "the Character screen has a sixth cell on its colors tab: the next kind of creature");
+  CHECK(lookPick(LK_CELL + PAL_COUNT) && petKind != 3, "a tap on it changes the creature");
+  setPet(3);
+  sim::epochAtBoot += 6 * 86400LL + 23 * 3600LL;             // six days and 23 hours on
+  run(1000); lookOpen();
+  CHECK(!kindLocked() && !sim::nvs.count("klock"), "a week less an hour: still open");
+  CHECK(lookPick(LK_CELL + PAL_COUNT) && petKind != 3, "and the cell still works");
+  setPet(3);
+  sim::epochAtBoot += 2 * 3600LL;                             // past the week
+  run(1000); lookOpen();
+  CHECK(kindLocked() && sim::nvs.count("klock"), "after seven days it is settled, and that is written down");
+  CHECK(lookCells() == PAL_COUNT && !lookPick(LK_CELL + PAL_COUNT), "the creature cell is gone (v0.11.7: nothing about its kind is shown): five swatches");
+  CHECK(sim::texts.empty() || !drew("Kitten"), "and its kind is not named");
+  CHECK(roundFaults(true).total() == 0, "the screen keeps to the round-screen rules");
+  dumpFrame("v116_kind_settled");
+  int k0 = petKind;
+  for (int i = 0; i < 6; i++) { lookTab = 0; lookTap(170, 143, millis()); }   // where the creature cell was
+  CHECK(petKind == k0 && sim::nvs["pet"] == std::to_string(k0), "a tap where the creature cell was cannot change the creature");
+  petPal = 0; lookTab = 0; lookPick(LK_CELL + 1);
+  CHECK(petPal == 1, "colors are still free");
+  level = 5; noHat = true; lookTab = 1; lookPick(LK_CELL + 4);
+  CHECK(!noHat && hatSel == HAT_CROWN, "and so are hats");
+  lookPick(LK_OK);
+  CHECK(ui == UI_WORLD, "OK still closes the screen");
+  // Settled stays settled with no clock: switched on away from WiFi
+  sim::wifiInRange = false;
+  boot(); run(3000);
+  CHECK(demoMode && kindLocked(), "started up away from its WiFi: still settled");
+  lookOpen();
+  CHECK(lookCells() == PAL_COUNT, "and the screen has no creature cell");
+  ui = UI_WORLD;
+}
+// The Setup page can still change it, and the gift-wrap reset gives the new owner a week of their own
+static void t_v116_kind_setup() {
+  sim::portalUser = true; sim::portalOwner = "Sam"; sim::portalPet = 3;
+  boot(); run(4000);
+  sim::epochAtBoot += 9 * 86400LL; run(1000);
+  CHECK(everSetUp && petKind == 3 && kindLocked(), "nine days after setup: a settled kitten");
+  ui = UI_WORLD; sim::portalPet = 1; bootPress(6200); run(4000);
+  CHECK(petKind == 1 && kindLocked(), "the Setup page changes the creature, and it stays settled");
+  lookOpen(); int k0 = petKind;
+  CHECK(!lookPick(LK_CELL + PAL_COUNT) && petKind == k0, "the Character screen still cannot");
+  ui = UI_WORLD; netJob = 0; run(9000);
+  key('G'); run(1000); key('G');
+  CHECK(halted && !sim::nvs.count("klock"), "the gift-wrap reset forgets that it was settled");
+  gapNext = 30 * 86400;                                       // a month in the box
+  sim::wifiSaved = false;
+}
+static void t_v116_kind_setup_b() {
+  sim::portalUser = true; sim::portalOwner = "Robin"; sim::portalPet = 1;
+  boot(); run(4000);
+  CHECK(everSetUp && !kindLocked() && daysTogether() == 1, "the new owner sets it up: day 1, and the creature is open again");
+  lookOpen(); int k0 = petKind; lookPick(LK_CELL + PAL_COUNT);
+  CHECK(petKind != k0, "for them the creature cell works");
+  sim::epochAtBoot += 8 * 86400LL; run(1000);
+  CHECK(kindLocked(), "and their week ends in its turn");
+  ui = UI_WORLD;
+}
+// A unit updated from v0.11.4: whatever was saved is as it was, and the week counts from the day it was set up
+static void t_v116_kind_update() {
+  bootLive(12); run(4000);
+  setPet(2); petName = "Biscuit"; prefs.putString("pname", petName); level = 4; prefs.putUChar("level", 4);
+  sim::nvsLoad(); CHECK(!sim::nvs.count("klock"), "(a unit on v0.11.4 has no such setting)");
+  std::string born = sim::nvs["born"], pname = sim::nvs["pname"], pet = sim::nvs["pet"];
+  int moments = dCore.count[EV_MET];
+  sim::epochAtBoot += 3 * 86400LL;                            // three days old when the update lands
+  boot(); run(4000);
+  CHECK(!kindLocked() && sim::nvs["born"] == born && sim::nvs["pname"] == pname && sim::nvs["pet"] == pet && dCore.count[EV_MET] == moments, "three days after setup: still open, and its name, creature, first day and diary are as they were");
+  sim::epochAtBoot += 5 * 86400LL;                            // eight days old
+  boot(); run(4000);
+  CHECK(kindLocked() && petKind == 2 && sim::nvs["born"] == born && sim::nvs["pname"] == pname, "eight days after setup: settled, with nothing else touched");
+}
+// Never set up (the demo), or the clock never known: open
+static void t_v116_kind_demo() {
+  boot(); run(3000);
+  CHECK(!everSetUp && !kindLocked(), "before setup it is open");
+  sim::epochAtBoot += 20 * 86400LL; run(1000);
+  lookOpen(); int k0 = petKind; lookPick(LK_CELL + PAL_COUNT);
+  CHECK(!kindLocked() && petKind != k0, "and stays open however long it sits in the demo");
+  ui = UI_WORLD;
+  timeOK = true;                                              // (even if it somehow knew the time: there is no first day to count from)
+  CHECK(!kindLocked() && !sim::nvs.count("klock"), "with no setup and no first day, knowing the time settles nothing");
+  timeOK = false;
+}
+
+// ---------- v0.11.8: the menu: four illustrated tiles and a cog ----------
+static const Target* menuTarget(int id) { menuLayout(); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void t_v118_menu_layout() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0;
+  holdAt(120, 60, 1100); drawNow();
+  CHECK(ui == UI_MENU && menuPage == 0, "the hold opens the menu at its tiles");
+  CHECK(drew("Snack") && drew("Play") && drew("Friends") && drew("Style"), "four tiles: Snack, Play, Friends, Style");
+  CHECK(!drew("More") && !drew("Character") && !drew("Setup") && !drew("Back"), "one page: no More, and nothing that belongs behind the cog");
+  CHECK(targetN == 5, "five things can be tapped: the four tiles and the cog");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: every label inside 83%, every target at least 44 pixels and inside 90%, none overlapping");
+  { const Target* a = menuTarget(MI_SNACK); const Target* b = menuTarget(MI_PLAY); const Target* c = menuTarget(MI_FRIENDS); const Target* d = menuTarget(MI_STYLE); const Target* g = menuTarget(MI_COG);
+    CHECK(a && b && c && d && g && a->y == b->y && c->y == d->y && a->x == c->x && b->x == d->x && a->x < b->x && a->y < c->y, "a 2x2: Snack and Play above, Friends and Style below");
+    CHECK(a->w == 72 && a->h == 62 && a->w * 1.72f / 10 > 11, "tiles 72 by 62 pixels (12.4 by 10.7 mm on the glass)");
+    CHECK(g->w == TARGET_MIN && g->h == TARGET_MIN && g->y > c->y + c->h, "the cog sits under them and takes a fingertip (44 by 44), small as it looks");
+    for (auto& t : sim::texts) for (const Target* k : { a, b, c, d }) if (t.t == TILE_NAME[k->id - MI_SNACK] && (t.ix0 < k->x + 2 || t.ix1 > k->x + k->w - 3 || t.iy0 < k->y + 40 || t.iy1 > k->y + k->h - 3)) { printf("      \"%s\" lights %d..%d, %d..%d; its tile is %d..%d, %d..%d\n", t.t.c_str(), t.ix0, t.ix1, t.iy0, t.iy1, k->x, k->x + k->w - 1, k->y, k->y + k->h - 1); CHECK(false, "a tile's name leaves its tile"); }
+    for (auto& t : sim::texts) if (std::string(t.font) != "FreeSansBold9pt7b") CHECK(false, "a tile's name is not in the bold body font"); }
+  dumpFrame("v118_menu");
+  // every creature, with and without a hat, draws on its tile without trouble
+  for (int k = 0; k < PK_COUNT; k++) for (int h = 0; h < 2; h++) { setPet(k); noHat = h == 0; hatSel = HAT_CROWN; level = 6; drawNow(); }
+  CHECK(ui == UI_MENU && roundFaults().total() == 0, "all four creatures, hat or no hat, sit on the Style tile");
+  setPet(3); noHat = false; hatSel = 0;
+  // unread messages: a count on the Friends tile
+  ui = UI_WORLD; run(200);
+  for (auto l : { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30" }) g_relay.waiting.push_back(l);
+  for (int i = 0; i < 3000 && unreadCount(nullptr) < 3; i++) { lastMotionAt = millis(); run(100); }
+  run(8000); ui = UI_WORLD; labelUntil = 0; unsay();
+  holdAt(120, 60, 1100); drawNow();
+  { const Target* c = menuTarget(MI_FRIENDS); bool onTile = false;
+    for (auto& t : sim::texts) if (t.t == "3" && std::string(t.font) == "Font0" && t.ix0 > c->x + c->w - 20 && t.ix1 < c->x + c->w && t.iy0 >= c->y && t.iy1 < c->y + 20) onTile = true;
+    CHECK(unreadCount(nullptr) == 3 && onTile, "three unread messages: a 3 on the corner of the Friends tile");
+    CHECK(drew("Friends") && !drew("Friends 3"), "the count is a badge, not part of the name");
+    CHECK(roundFaults(true).total() == 0, "still inside the rules"); }
+  dumpFrame("v118_menu_unread");
+  // the settings, behind the cog
+  CHECK(menuPick(MI_COG), "(the cog)"); drawNow();
+  CHECK(ui == UI_MENU && menuPage == 1, "the cog opens the settings");
+  CHECK(drew("Settings") && drew("Sound") && drew("Setup") && drew("Back") && drew("Off"), "Sound (off, as it ships), Setup and Back");
+  CHECK(!drew("Snack") && targetN == 3, "three things to tap there, and no tiles");
+  CHECK(roundFaults(true).total() == 0, "the settings keep to the same rules");
+  dumpFrame("v118_settings");
+  ui = UI_WORLD;
+}
+static void t_v118_menu_does() {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  auto open = [] { ui = UI_WORLD; labelUntil = 0; run(300); holdAt(120, 60, 1100); };
+  open(); needFood = 50; menuPick(MI_SNACK);
+  CHECK(ui == UI_WORLD && treat.on, "Snack drops a cookie and closes the menu");
+  run(9000);
+  open(); needFood = 100; treat.on = false; menuPick(MI_SNACK); drawNow();
+  CHECK(ui == UI_WORLD && !treat.on && drew("Not hungry"), "full: no cookie, and it says so");
+  open(); menuPick(MI_PLAY); run(300);
+  CHECK(gameOn && ui == UI_WORLD, "Play starts the hop game");
+  key('g'); run(300);
+  open(); menuPick(MI_FRIENDS); run(200);
+  CHECK(ui == UI_FRIENDS, "Friends opens Friends");
+  open(); menuPick(MI_STYLE); run(200);
+  CHECK(ui == UI_LOOK, "Style opens the Character screen");
+  // behind the cog
+  open(); menuPick(MI_COG);
+  CHECK(ui == UI_MENU && menuPage == 1, "the cog: the settings");
+  bool s0 = soundOn; menuPick(MI_SOUND);
+  CHECK(soundOn != s0 && ui == UI_MENU && menuPage == 1 && sim::nvs["sound"] == (soundOn ? "1" : "0"), "Sound flips, is saved, and the settings stay open");
+  drawNow(); CHECK(drew(soundOn ? "On" : "Off"), "and the switch shows it");
+  menuPick(MI_SOUND);
+  CHECK(soundOn == s0 && sim::nvs["sound"] == (soundOn ? "1" : "0"), "and flips back");
+  CHECK(!menuPick(MI_SNACK), "(no tiles on the settings page)");
+  menuPick(MI_BACK);
+  CHECK(ui == UI_MENU && menuPage == 0, "Back returns to the tiles");
+  menuPick(MI_COG);
+  { const Target* t = menuTarget(MI_SETUP); menuTap(t->x + t->w / 2.0f, t->y + t->h / 2.0f, millis());
+    CHECK(wantPortal && ui == UI_WORLD, "Setup closes the menu and asks for the setup page");
+    wantPortal = false; }
+  // where a finger lands
+  open(); tap(16, 120);
+  CHECK(ui == UI_WORLD && !treat.on && !gameOn, "a tap beside everything closes the menu and does nothing else");
+  open(); needFood = 50; treat.on = false; tap(118, 75);
+  CHECK(treat.on, "a tap in the gap, nearer Snack, is Snack");
+  run(9000);
+  open(); tap(122, 75); run(300);
+  CHECK(gameOn, "a tap in the gap, nearer Play, is Play");
+  key('g'); run(300);
+  open(); tap(120, 180);
+  CHECK(ui == UI_MENU && menuPage == 1, "a tap just above the cog is the cog");
+  // it closes by itself, and always opens at the tiles
+  run(19000);
+  CHECK(ui == UI_MENU, "the settings are still open 19 seconds after the last tap");
+  run(2500);
+  CHECK(ui == UI_WORLD, "and closed by 21.5");
+  holdAt(120, 60, 1100);
+  CHECK(ui == UI_MENU && menuPage == 0, "opened again, it starts at the tiles");
+  menuPick(MI_COG); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR goes home from the settings");
+  pwrPress(150);
+  CHECK(ui == UI_MENU && menuPage == 0, "and PWR opens the menu at the tiles");
+  swipe(60, 120, 180, 120, 150);
+  CHECK(ui == UI_MENU && menuPage == 0, "a sideways swipe turns no page now (there is one)");
+  menuPick(MI_COG); swipe(180, 120, 60, 120, 150);
+  CHECK(ui == UI_MENU && menuPage == 1, "nor on the settings");
+  swipe(120, 80, 120, 170, 150);
+  CHECK(ui == UI_WORLD, "a swipe down closes it");
+  // a label that was showing does not sit on top of the menu
+  run(500); showLabelFor("12:30", 8000); drawNow();
+  CHECK(drew("12:30"), "(a label in the world)");
+  holdAt(120, 60, 1100); drawNow();
+  CHECK(ui == UI_MENU && !drew("12:30"), "the menu opens clean: no label over the tiles");
+  menuPick(MI_COG); drawNow();
+  CHECK(!drew("12:30"), "nor over the settings");
+  ui = UI_WORLD;
+}
+
+// ---------- v0.11.9: the status card as a character profile ----------
+static uint16_t px565(Col c) { uint16_t v = c565(c); return (uint16_t)((v >> 8) | (v << 8)); }   // a color as the canvas stores it
+static uint16_t pxAt(int x, int y) { return cbuf[y * 240 + x]; }
+static void cardOpen(int page = 0) { ui = UI_WORLD; labelUntil = 0; openStatus(millis()); statusPage = page; uiUntil = millis() + 600000UL; drawNow(); }
+static void t_v119_profile() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  petName = "Biscuit"; ownerName = "Sam"; level = 3; xpF = 62; needFood = 100; needFun = 60; needLove = 20; bestScore = 12;
+  swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(ui == UI_STATUS && statusPage == 0, "swipe up: the card, on its first page");
+  CHECK(drew("Biscuit the kitten") && drew("Lv 3") && drew("Lv 4: Crown + art"), "its name, its level, and what the next level brings");
+  { char like[40]; snprintf(like, sizeof(like), "%s, loves %s", pepWord(), favWord()); CHECK(drew(like), "and what it is like"); }
+  { char batt[20]; batteryText(batt, sizeof(batt));
+    CHECK(!drew(batt) && !drew("attery") && !drew("USB") && !drew("Version") && !drew("Unit ") && !drew("%"), "nothing about the toy on this page"); }
+  CHECK(roundFaults(true).total() == 0 && targetN == 1, "by the round-screen rules: all text inside 83%, and the card as the one thing to tap");
+  CHECK(pxAt(120, 16) == px565(C_CREAM) && pxAt(120, 224) == px565(C_CREAM) && pxAt(16, 120) == px565(C_CREAM), "a round card that fills the glass");
+  CHECK(pxAt(120, 11) != px565(C_CREAM) && pxAt(11, 120) != px565(C_CREAM) && pxAt(228, 120) != px565(C_CREAM) && CARD_R < ROUND_R * SAFE_CONTENT, "and stays inside 90% of the radius");
+  { int creature = 0;                                         // the portrait: something other than its backdrop, inside the round window
+    for (int y = 24; y <= 80; y++) for (int x = 92; x <= 148; x++) if (hypotf(x - 120, y - 52) < 28 && pxAt(x, y) != px565(C_STAGE)) creature++;
+    CHECK(creature > 250 && pxAt(120, 20) == px565(C_HONEY), "its portrait in a round window with a honey rim"); }
+  CHECK(pxAt(80, 147) == px565(C_HONEY) && pxAt(80, 162) == px565(C_MINT) && pxAt(80, 177) == px565(C_BERRY), "a bar for each need, each in its own color: honey, mint, berry");
+  CHECK(pxAt(190, 147) == px565(C_HONEY) && pxAt(190, 162) != px565(C_MINT) && pxAt(120, 177) != px565(C_BERRY) && pxAt(90, 177) == px565(C_BERRY), "as full as the need: food full, fun 60, love 20");
+  { int x0 = 0; for (auto& t : sim::texts) if (t.t == "Lv 3") x0 = t.ix1 + 8;     // the level bar: 62 XP is halfway from 35 to 90
+    CHECK(x0 && pxAt(x0 + 6, 130) == px565(C_STAGE) && pxAt((x0 + 196) / 2 - 8, 130) == px565(C_STAGE) && pxAt((x0 + 196) / 2 + 8, 130) != px565(C_STAGE) && pxAt(190, 130) != px565(C_STAGE), "the level bar is half full halfway to the next level"); }
+  dumpFrame("v119_profile");
+  // Every level's reward line, every creature and hat, every need from empty to full: all inside the rules
+  { int bad = 0;
+    for (int lv = 1; lv <= 20; lv++) { level = lv; xpF = LEVEL_XP[lv - 1] + 1; cardOpen(); if (roundFaults(true).total()) bad++; if (lv < 20 && !drew("Lv ")) bad++; }
+    CHECK(bad == 0, "levels 1 to 20: the level and the next reward always fit");
+    level = 20; xpF = 1950; bestScore = 12; cardOpen();
+    CHECK(drew("Lv 20") && drew("Best hop score 12") && !drew("Lv 21") && pxAt(190, 130) == px565(C_STAGE), "at level 20: a full bar, and the best hop score where the reward would be");
+    bad = 0; level = 6;
+    for (int k = 0; k < PK_COUNT; k++) for (int h = 0; h < 2; h++) for (float n : { 0.0f, 3.0f, 50.0f, 100.0f }) { setPet(k); noHat = h == 0; hatSel = HAT_CROWN; needFood = needFun = needLove = n; cardOpen(); if (roundFaults().total()) bad++; }
+    CHECK(bad == 0 && ui == UI_STATUS, "every creature, hat or no hat, needs from empty to full"); }
+  // Names, long and short (the same rule as before: the first form that fits)
+  { auto named = [&](const char* pn, const char* owner, int kind) { petName = pn; ownerName = owner; setPet(kind); cardOpen(); return roundFaults(true).total() == 0; };
+    CHECK(named("Biscuit", "Sam", 3) && drew("Biscuit the kitten"), "\"Biscuit the kitten\"");
+    CHECK(named("Mister Fluff", "Sam", 1) && drew("Mister Fluff") && !drew("the sasquatch"), "a long name on a long creature: the name alone");
+    CHECK(named("", "Sam", 1) && drew("Sam's sasquatch"), "not named: whose it is");
+    CHECK(named("", "Christopher Robi", 1) && drew("Your sasquatch"), "an owner's name too long: \"Your sasquatch\"");
+    CHECK(named("WWWWWWWWWWWW", "", 1) && drew("WWWWWWWWWWWW"), "twelve wide letters still fit inside the text circle");
+    CHECK(named("Biscuit 3", "Sam", 3) && drew("Biscuit 3 the kitten"), "a nine-letter name still gets \"the kitten\": the round card is wider here than the old one");
+    bool bold = true;
+    for (const char* n : { "Biscuit", "Mister Fluff", "Biscuit 3", "Bo" }) { named(n, "Sam", 1); for (auto& t : sim::texts) if (t.t.rfind(n, 0) == 0 && std::string(t.font) != "FreeSansBold9pt7b") bold = false; }
+    CHECK(bold, "and ordinary names are in bold, whichever form fits"); }
+  // Page 2: the toy
+  petName = "Biscuit"; ownerName = "Sam"; setPet(3); level = 3; xpF = 62; batPresent = true; charging = false; runMin = 187; bestScore = 12;
+  cardOpen(1);
+  CHECK(drew("together") && drew("On battery") && drew("3h 07m") && drew("Best hop score 12") && drew("Level 3   62/90 XP") && drew("Version " FW_VERSION) && drew(unitId), "page 2: days together, battery time, best score, XP in numbers, version, unit ID");
+  CHECK(!drew("Biscuit") && !drew("loves"), "and nothing of page 1");
+  CHECK(roundFaults(true).total() == 0, "page 2 keeps to the rules");
+  dumpFrame("v119_page2");
+  { int bad = 0;                                              // big numbers everywhere
+    runMin = 5999; lastRunMin = 5999; bestScore = 9999; level = 19; xpF = 1899;
+    for (int c = 0; c < 2; c++) { charging = c; cardOpen(1); if (roundFaults(true).total()) bad++; }
+    sim::epochAtBoot += 400 * 86400LL; run(1000); cardOpen(1);
+    if (roundFaults(true).total() || !drew("together")) bad++;
+    CHECK(bad == 0, "long battery times, a four-digit score, day 400: still inside"); }
+  ui = UI_WORLD;
+}
+static void t_v119_taps() {
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  auto open = [] { ui = UI_WORLD; labelUntil = 0; run(300); swipe(120, 150, 120, 80, 200); };
+  open(); tap(120, 120);
+  CHECK(ui == UI_STATUS && statusPage == 1, "a tap on the card: page 2");
+  tap(120, 120);
+  CHECK(ui == UI_WORLD, "a tap on page 2 closes it");
+  open(); tap(30, 120);
+  CHECK(ui == UI_STATUS && statusPage == 1, "the card is round: a tap near its edge is still on it");
+  open(); tap(5, 120);
+  CHECK(ui == UI_WORLD, "a tap on the rim beside it closes it");
+  open(); swipe(160, 120, 80, 120, 150);
+  CHECK(ui == UI_STATUS && statusPage == 1, "a sideways swipe turns to page 2");
+  swipe(80, 120, 160, 120, 150);
+  CHECK(ui == UI_STATUS && statusPage == 0, "and back");
+  swipe(120, 80, 120, 160, 200);
+  CHECK(ui == UI_WORLD, "a swipe down closes it");
+  open(); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR closes it");
+  open(); tap(120, 120); run(300); ui = UI_WORLD; run(300); open();
+  CHECK(ui == UI_STATUS && statusPage == 0, "it always opens on page 1");
+  run(13000); CHECK(ui == UI_STATUS, "still open after 13 seconds");
+  run(3000); CHECK(ui == UI_WORLD, "closed by itself by 16");
+  // no label sits on top of it
+  showLabelFor("12:30", 8000); drawNow();
+  CHECK(drew("12:30"), "(a label in the world)");
+  swipe(120, 150, 120, 80, 200); drawNow();
+  CHECK(ui == UI_STATUS && !drew("12:30"), "the card opens clean: no label on top of it");
+  ui = UI_WORLD;
+}
+
+// ---------- v0.11.10: the Character screen: swatches and a wardrobe ----------
+static const Target* lookTarget(int id) { lookLayout(); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void t_v1110_look() {
+  bootLive(12); run(4000);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = 3; petPal = 0; noHat = false; hatSel = HAT_NONE;
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); run(200); uiUntil = millis() + 600000UL; drawNow();
+  CHECK(ui == UI_LOOK && lookTab == 0, "Style on the menu opens the Character screen, on its colors");
+  CHECK(targetN == 8 && lookCells() == 6, "first week: five swatches, the creature cell, the tab button and OK");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: everything tapped is 44 pixels or more and inside 90%, all text inside 83%, nothing overlaps");
+  // real swatches: each cell shows that combo's own colors, and the one in use has the honey rim
+  { int right = 0, rims = 0;
+    for (int i = 0; i < PAL_COUNT; i++) { const Target* t = lookTarget(LK_CELL + i); int cx = t->x + 20, cy = t->y + 20;   // (20, 20: inside the big dot)
+      if (lookCellLockLevel(i) == 0 && pxAt(cx, cy) == px565(PALS[petKind][i].a) && pxAt(t->x + 30, t->y + 30) == px565(PALS[petKind][i].b)) right++;
+      if (pxAt(t->x + 22, t->y + 1) == px565(C_HONEY)) rims++; }
+    CHECK(right == PAL_FREE, "the four free combos are swatches in their own two colors");
+    CHECK(rims == 1 && pxAt(lookTarget(LK_CELL + petPal)->x + 22, lookTarget(LK_CELL + petPal)->y + 1) == px565(C_HONEY), "the one it wears has the honey rim, and only that one"); }
+  CHECK(drew("Lv 8") && lookCellLockLevel(4) == LV_SPARKLE, "Sparkle is greyed, with the level that unlocks it");
+  { const Target* t = lookTarget(LK_CELL + 4); bool grey = pxAt(t->x + 4, t->y + 22) != px565(C_CREAM) && pxAt(t->x + 4, t->y + 22) != px565(C_HONEY);
+    CHECK(grey, "(greyed: its cell is not cream)"); }
+  dumpFrame("v1110_colors_week1");
+  lookPick(LK_CELL + 2); drawNow();
+  CHECK(petPal == 2 && sim::nvs["pal"] == "2", "a tap on a swatch: that combo, saved");
+  CHECK(pxAt(lookTarget(LK_CELL + 2)->x + 22, lookTarget(LK_CELL + 2)->y + 1) == px565(C_HONEY) && pxAt(lookTarget(LK_CELL + 0)->x + 22, lookTarget(LK_CELL + 0)->y + 1) != px565(C_HONEY), "and the rim moves to it");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 2, "a tap on greyed Sparkle does nothing");
+  { int k0 = petKind; lookPick(LK_CELL + 5);
+    CHECK(petKind == (k0 + 1) % PK_COUNT && sim::nvs["pet"] == std::to_string(petKind), "the sixth cell turns it into the next creature, saved");
+    drawNow(); CHECK(roundFaults(true).total() == 0, "(and the screen still keeps to the rules)"); setPet(3); }
+  // the wardrobe
+  lookPick(LK_TAB); drawNow();
+  CHECK(lookTab == 1 && ui == UI_LOOK && lookCells() == 6, "the tab button: the wardrobe, six cells");
+  CHECK(roundFaults(true).total() == 0, "the wardrobe keeps to the rules");
+  CHECK(lookCellLockLevel(0) == 0 && lookCellLockLevel(1) == 0 && lookCellLockLevel(2) == 0 && lookCellLockLevel(3) == 0 && lookCellLockLevel(4) == 4 && lookCellLockLevel(5) == 5, "at level 3: No hat, Holidays, the flower and the party hat are open; the crown waits for level 4, the spinner for 5");
+  CHECK(drew("Lv 4") && drew("Lv 5") && !drew("Lv 2") && !drew("Lv 3"), "the two not earned yet say so, greyed");
+  dumpFrame("v1110_hats_lv3");
+  lookPick(LK_CELL + 3);
+  CHECK(hatSel == HAT_PARTY && !noHat && sim::nvs["hat"] == std::to_string(HAT_PARTY) && hatNow() == HAT_PARTY, "a tap on the party hat: it wears it, saved");
+  lookPick(LK_CELL + 4);
+  CHECK(hatSel == HAT_PARTY, "a tap on the greyed crown does nothing");
+  lookPick(LK_CELL + 0);
+  CHECK(noHat && sim::nvs["nohat"] == "1" && hatNow() == HAT_NONE, "No hat: none, saved");
+  lookPick(LK_CELL + 1);
+  CHECK(!noHat && hatSel == HAT_NONE, "Holidays: the hat of the day, when there is one");
+  level = 5; drawNow();
+  CHECK(!drew("Lv 4") && !drew("Lv 5") && lookCellLockLevel(5) == 0, "at level 5 nothing in the wardrobe is greyed");
+  lookPick(LK_CELL + 5);
+  CHECK(hatSel == HAT_SPINNER, "and the spinner can be worn");
+  dumpFrame("v1110_hats_lv5");
+  lookPick(LK_TAB);
+  CHECK(lookTab == 0, "the tab button again: back to the colors");
+  // every creature, every combo, every hat, both tabs: inside the rules
+  { int bad = 0;
+    for (int k = 0; k < PK_COUNT; k++) for (int tab = 0; tab < 2; tab++) for (int lv : { 1, 4, 8 }) for (int pick = 0; pick < 5; pick++) {
+      setPet(k); lookTab = tab; level = lv; petPal = (uint8_t)pick; noHat = pick == 0; hatSel = (uint8_t)(pick % HAT_COUNT); uiUntil = millis() + 600000UL; drawNow();
+      if (roundFaults(true).total()) bad++;
+    }
+    CHECK(bad == 0 && ui == UI_LOOK, "every creature, level and choice on both tabs"); }
+  setPet(3); level = 3; lookTab = 0;
+  // taps beside everything do nothing; OK, PWR and a swipe down leave
+  { uint8_t p0 = petPal; int k0 = petKind; lookTap(120, 40, millis()); lookTap(20, 120, millis()); lookTap(120, 230, millis());
+    CHECK(ui == UI_LOOK && petPal == p0 && petKind == k0, "a tap on the preview or beside the cells changes nothing"); }
+  lookPick(LK_OK);
+  CHECK(ui == UI_WORLD, "OK closes it");
+  holdAt(120, 60, 1100); menuPick(MI_STYLE); lookPick(LK_TAB); pwrPress(150);
+  CHECK(ui == UI_WORLD, "PWR goes home");
+  holdAt(120, 60, 1100); menuPick(MI_STYLE);
+  CHECK(ui == UI_LOOK && lookTab == 0, "opened again, it starts at the colors");
+  ui = UI_WORLD;
+}
+// After the first week the colors tab has no creature cell: five swatches, two of them centred under three
+static void t_v1110_look_settled() {
+  bootLive(12); run(4000);
+  setPet(3); sim::epochAtBoot += 9 * 86400LL; run(1000);
+  level = 8; lookOpen();
+  CHECK(kindLocked() && lookCells() == PAL_COUNT && targetN == PAL_COUNT + 2, "settled: five swatches, the tab button and OK");
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  { const Target* a = lookTarget(LK_CELL + 3); const Target* b = lookTarget(LK_CELL + 4);
+    CHECK(a && b && a->y == b->y && (a->x + b->x + b->w) == 240 - 1 + 1, "the two in the second row sit in the middle"); }
+  CHECK(!drew("Lv 8") && lookCellLockLevel(4) == 0, "at level 8 Sparkle is a swatch like the rest");
+  lookPick(LK_CELL + 4);
+  CHECK(petPal == 4, "and can be picked");
+  dumpFrame("v1110_colors_settled");
+  ui = UI_WORLD;
+}
+
+// ---------- v0.11.11: Friends is a mailbox ----------
+static const Target* friendsTargetT(int id) { friendsLayout(ui); for (int i = 0; i < targetN; i++) if (targets[i].id == id) return &targets[i]; return nullptr; }
+static void friendsShow(UiMode m) { ui = m; uiUntil = millis() + 600000UL; labelUntil = 0; drawNow(); }
+static const Col MAIL_BG = { 30, 34, 60 };
+static bool isBold(const sim::Drawn& d) { return std::string(d.font) == "FreeSansBold9pt7b"; }
+// What is written on the top line of a Friends screen: in the name pill of a friend's page, or over the mail or the things to send
+static const sim::Drawn* topText() {
+  int y0 = ui == UI_FRIENDS ? 90 : 34, y1 = ui == UI_FRIENDS ? 114 : 54;
+  for (auto& d : sim::texts) if (d.ix1 >= d.ix0 && d.iy0 >= y0 && d.iy1 <= y1) return &d;
+  return nullptr;
+}
+// The cards of mail on the screen, top to bottom, read back from what was drawn
+struct MailCard { std::string label, right; int y = 0; bool mine = false, bold = false; };
+static std::vector<MailCard> mailCards() {
+  std::vector<MailCard> v;
+  for (auto& d : sim::texts) {
+    bool isLabel = false;
+    for (int k = 0; k < MK_COUNT; k++) if (d.t == MSG_LABEL[k]) isLabel = true;
+    if (!isLabel || d.iy0 < MAIL_CARD_Y0 || d.iy1 >= MAIL_CARD_Y0 + 4 * MAIL_CARD_STEP) continue;
+    int y = MAIL_CARD_Y0 + ((d.iy0 + d.iy1) / 2 - MAIL_CARD_Y0) / MAIL_CARD_STEP * MAIL_CARD_STEP;
+    bool have = false;
+    for (auto& c : v) if (c.y == y) have = true;
+    if (have) continue;
+    MailCard c; c.label = d.t; c.y = y; c.bold = isBold(d);
+    c.mine = pxAt(200, y + MAIL_CARD_H / 2) != px565(MAIL_BG);   // ours reach further right
+    for (auto& e : sim::texts) if (e.iy0 >= y && e.iy1 < y + MAIL_CARD_H && e.ix0 > d.ix1) c.right = e.t;
+    v.push_back(c);
+  }
+  std::sort(v.begin(), v.end(), [](const MailCard& a, const MailCard& b) { return a.y < b.y; });
+  return v;
+}
+static int pixelsOf(Col c, int x0, int y0, int x1, int y1) { int n = 0; for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) if (pxAt(x, y) == px565(c)) n++; return n; }
+static void friendsBoot(int lv) {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = (uint8_t)lv; friendNoteUntil = 0;
+  holdAt(120, 60, 1100); menuPick(MI_FRIENDS); run(300); friendNoteUntil = 0; friendsShow(UI_FRIENDS);
+}
+// Messages come in and have played (so the world is quiet again), still unread
+static void mailArrives(std::initializer_list<const char*> lines) {
+  int want = unreadCount(nullptr) + (int)lines.size();
+  ui = UI_WORLD; run(200);
+  for (auto l : lines) g_relay.waiting.push_back(l);
+  for (int i = 0; i < 3000 && unreadCount(nullptr) < want; i++) { lastMotionAt = millis(); run(100); }
+  run(9000); ui = UI_WORLD; labelUntil = 0; unsay();
+}
+
+// A friend's page
+static void t_v1111_page() {
+  friendsBoot(1);
+  CHECK(ui == UI_FRIENDS && friendN == 2 && targetN == 5, "a friend's page: the two arrows, Mail, Send and OK");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: all text inside 83%, everything tapped at least 44 pixels and inside 90%, nothing overlapping");
+  CHECK(drew("Sam's kitten") && drew("Mail") && drew("Send") && drew("OK") && !drew("Chat"), "whose it is, Mail (it was Chat), Send and OK");
+  { const Target* m = friendsTargetT(FR_MAIL); const Target* sd = friendsTargetT(FR_SEND); const Target* ok = friendsTargetT(FR_OK); const Target* a = friendsTargetT(FR_PREV); const Target* b = friendsTargetT(FR_NEXT);
+    CHECK(m && sd && ok && a && b && m->y == sd->y && m->w == 88 && sd->w == 88 && m->h == TARGET_MIN && m->x + m->w < sd->x && ok->y >= m->y + m->h, "Mail and Send side by side, 88 by 44 pixels each (15 by 7.6 mm on the glass), OK under them");
+    CHECK(a && b && a->x < 70 && b->x > 170 && a->y == b->y && a->w == TARGET_MIN && a->h == TARGET_MIN, "the arrows at either end of the name take a fingertip each");
+    bool allBold = true;
+    for (auto& t : sim::texts) if (!isBold(t)) allBold = false;
+    CHECK(allBold, "everything written on it is in the bold body font");
+    const sim::Drawn* n = topText();
+    CHECK(n && n->t == "Sam's kitten" && n->ix0 > 50 && n->ix1 < 190, "the name sits between the arrows");
+    CHECK(n && m && n->iy1 < m->y - 4 && n->iy0 > 84, "in its pill, clear of the buttons under it"); }
+  CHECK(pxAt(120, 60) != px565(MAIL_BG) && pixelsOf(MAIL_BG, 100, 30, 140, 72) < 41 * 43 - 300, "their creature stands above its name");
+  dumpFrame("v1111_friends");
+  // what each thing does
+  friendsPick(FR_NEXT); CHECK(friendSel == 1, "the right arrow: the next friend");
+  friendsPick(FR_NEXT); CHECK(friendSel == 0, "again: round to the first");
+  friendsPick(FR_PREV); CHECK(friendSel == 1, "the left arrow: round the other way");
+  friendsPick(FR_PREV); CHECK(friendSel == 0, "and back");
+  swipe(150, 118, 80, 118, 150); CHECK(friendSel == 1, "a sideways swipe still turns to the next friend");
+  friendSel = 0;
+  friendsPick(FR_MAIL); CHECK(ui == UI_THREAD, "Mail opens the mail with that friend");
+  friendsPick(FR_BACK); CHECK(ui == UI_FRIENDS, "the arrow there comes back");
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send opens the things to send");
+  friendsPick(FR_BACK); CHECK(ui == UI_THREAD, "the arrow there goes to the mail (as Back did)");
+  friendsPick(FR_BACK);
+  { int sel = friendSel; friendsTap(120, 50, millis()); friendsTap(10, 120, millis()); friendsTap(120, 232, millis());
+    CHECK(ui == UI_FRIENDS && friendSel == sel, "a tap on the creature or beside everything does nothing"); }
+  { const Target* m = friendsTargetT(FR_MAIL); const Target* sd = friendsTargetT(FR_SEND);
+    friendsTap(m->x + m->w + 2, m->y + 20, millis()); CHECK(ui == UI_THREAD, "a tap in the gap, nearer Mail, is Mail");
+    friendsShow(UI_FRIENDS); friendsTap(sd->x - 2, sd->y + 20, millis()); CHECK(ui == UI_SEND, "nearer Send, Send"); }
+  friendsShow(UI_FRIENDS);
+  friendsPick(FR_OK); CHECK(ui == UI_WORLD, "OK closes it");
+  // one friend only: no arrows, and more room for the name
+  friendsShow(UI_FRIENDS);
+  { int n0 = friendN; friendN = 1; drawNow();
+    CHECK(targetN == 3 && !friendsTargetT(FR_PREV) && !friendsTargetT(FR_NEXT) && roundFaults(true).total() == 0, "with one friend there are no arrows");
+    dumpFrame("v1111_friends_one");
+    friendN = 0; drawNow();
+    CHECK(targetN == 1 && friendsTargetT(FR_OK) && drew("No friends here yet.") && roundFaults(true).total() == 0, "nobody yet: it says so, and only OK can be tapped");
+    friendN = n0; }
+  { const char* url0 = relayUrl; relayUrl = ""; drawNow();
+    CHECK(targetN == 1 && drew("Coming soon!") && roundFaults(true).total() == 0, "no relay: Coming soon!, and only OK");
+    relayUrl = url0; }
+  // names of every length, on all three screens
+  { Friend keep = friends[0]; int bad = 0, nameless = 0;
+    struct N { const char* name; const char* pname; };
+    for (N n : { N{ "Sam", "" }, N{ "Juniper", "" }, N{ "Juniper", "Biscuit" }, N{ "Jo", "Mr Whiskers" }, N{ "Christopher Robi", "Biscuit Three" }, N{ "", "" }, N{ "", "Biscuit Three" }, N{ "WWWWWWWWWWWWWWWW", "WWWWWWWWWWWW" }, N{ "iiiiiiiiiiiiiiii", "llllllllllll" } })
+      for (int many = 0; many < 2; many++) for (UiMode m : { UI_FRIENDS, UI_THREAD, UI_SEND }) {
+        strlcpy(friends[0].name, n.name, sizeof(friends[0].name)); strlcpy(friends[0].pname, n.pname, sizeof(friends[0].pname));
+        int n0 = friendN; if (!many) friendN = 1;
+        friendSel = 0; friendNoteUntil = 0; friendsShow(m);
+        char who[28], shortName[17]; friendLabel("BBBBBB", who, sizeof(who)); friendShort("BBBBBB", shortName, sizeof(shortName));
+        const sim::Drawn* t = topText();
+        if (roundFaults(true).total()) { bad++; printf("        (\"%s\" / \"%s\", screen %d)\n", n.name, n.pname, (int)m); }
+        if (!t || (m != UI_SEND && t->t != who && t->t != shortName) || (m == UI_SEND && t->t != std::string("Send to ") + shortName && t->t != "Send")) { nameless++; printf("        (\"%s\" / \"%s\", screen %d: top line \"%s\")\n", n.name, n.pname, (int)m, t ? t->t.c_str() : "nothing"); }
+        if (m == UI_FRIENDS && many && t && (t->ix0 <= 48 || t->ix1 >= 192)) { bad++; printf("        (\"%s\": the name runs under an arrow)\n", t->t.c_str()); }
+        friendN = n0;
+      }
+    CHECK(bad == 0, "names of every length, with one friend or several: all three screens stay inside the rules");
+    CHECK(nameless == 0, "and the top line is always the whole name or its short form, never a cut one");
+    // which form, in which letters
+    strlcpy(friends[0].name, "Juniper", sizeof(friends[0].name)); strlcpy(friends[0].pname, "Biscuit", sizeof(friends[0].pname));
+    friendsShow(UI_FRIENDS); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper's Biscuit" && std::string(t->font) == "Font2", "a long name on the page: whole, in the thinner letters (its own name is shown nowhere else)"); }
+    dumpFrame("v1111_friends_long");
+    friendsShow(UI_THREAD); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper" && isBold(*t), "over the mail: just whose it is, bold"); }
+    friendsShow(UI_SEND); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send to Juniper" && std::string(t->font) == "Font2", "over the things to send: Send to Juniper, thinner"); }
+    strlcpy(friends[0].name, "Christopher Robi", sizeof(friends[0].name));
+    friendsShow(UI_SEND); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send" && isBold(*t), "and with the longest name of all, just Send"); }
+    strlcpy(friends[0].name, "Juniper", sizeof(friends[0].name)); friends[0].pname[0] = 0;
+    friendsShow(UI_FRIENDS); { const sim::Drawn* t = topText(); CHECK(t && t->t == "Juniper's kitten" && isBold(*t), "Juniper's kitten fits between the arrows in bold (it did not in v0.11.10)"); }
+    friends[0] = keep; }
+  // what it has to say goes on the top line of whichever screen is showing, and fits there
+  { int bad = 0, shown = 0;
+    for (const char* note : { "Sent!", "Sending...", "Slow down!", "The relay said no", "Not sent yet", "No WiFi yet", "Needs level 5" })
+      for (UiMode m : { UI_FRIENDS, UI_THREAD, UI_SEND }) {
+        friendNoteSet(note, 5000); friendsShow(m);
+        const sim::Drawn* t = topText();
+        if (t && t->t == note) shown++;
+        if (roundFaults(true).total()) bad++;
+      }
+    CHECK(shown == 21 && bad == 0, "each of the seven things it can say, on each of the three screens: on the top line, inside 83%");
+    friendNoteSet("Sent!", 5000); friendsShow(UI_THREAD);
+    CHECK(drew("Sent!") && !drew("Sam's kitten"), "while it says something, that takes the title's place");
+    dumpFrame("v1111_mail_note");
+    run(5200); drawNow();
+    CHECK(!drew("Sent!") && drew("Sam's kitten"), "and the title is back when it is done"); }
+  ui = UI_WORLD;
+}
+
+// The mail with one friend
+static void t_v1111_mail() {
+  friendsBoot(5);
+  friendsPick(FR_MAIL); friendNoteUntil = 0; friendsShow(UI_THREAD);
+  CHECK(drew("Nothing yet.") && drew("Tap Send to say hi!") && targetN == 2 && mailCards().empty(), "no mail yet: it says so, with the way back and Send under it");
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Sam's kitten" && isBold(*t), "titled with whose it is, in bold (and now inside 83%: it reached 87%)"); }
+  { const Target* bk = friendsTargetT(FR_BACK); const Target* sd = friendsTargetT(FR_SEND);
+    CHECK(bk && sd && bk->y == sd->y && bk->x + bk->w < sd->x && bk->w == TARGET_MIN && sd->w >= 60 && !drew("Back"), "the way back is an arrow of its own 44 pixels; Send beside it is wider");
+    CHECK(pxAt(bk->x + 4, bk->y + 22) == px565(C_DUSK) && pixelsOf(C_INK, bk->x + 8, bk->y + 8, bk->x + 35, bk->y + 35) >= 40, "drawn as a grey pill with an arrow head"); }
+  dumpFrame("v1111_mail_empty");
+  // two come in from Sam, one from the other friend
+  mailArrives({ "w BBBBBB 3 4000", "w BBBBBB 1 90", "w CCCCCC 0 30" });
+  CHECK(unreadCount("BBBBBB") == 2 && unreadCount("CCCCCC") == 1, "(two from Sam and one from the axolotl, unread)");
+  friendSel = 0; friendsShow(UI_FRIENDS);
+  { const Target* m = friendsTargetT(FR_MAIL); bool badge = false;
+    for (auto& t : sim::texts) if (t.t == "2" && std::string(t.font) == "Font0" && t.ix0 > m->x + m->w - 14 && t.ix1 < m->x + m->w + 4 && t.iy0 >= m->y - 4 && t.iy1 < m->y + 14) badge = true;
+    CHECK(badge && pxAt(m->x + m->w - 5, m->y - 1) == px565(C_ALERT), "unread from this friend: a red 2 on the corner of Mail (theirs, not everyone's 3)");
+    { float gap = 99;
+      for (auto& t : sim::texts) if (t.t == "Mail") gap = std::min(gap, hypotf(std::max(0, (m->x + m->w - 5) - t.ix1), std::max(0, t.iy0 - (m->y + 5))) - 9);
+      CHECK(gap >= 2 && gap < 99, "and the count stands clear of the word (2 pixels or more)"); }
+    CHECK(pxAt(207, 92) == px565(C_ALERT) && pxAt(33, 92) != px565(C_ALERT), "and a dot on the arrow towards the other friend, who has one waiting too");
+    CHECK(roundFaults(true).total() == 0, "still inside the rules"); }
+  dumpFrame("v1111_friends_unread");
+  friendsPick(FR_NEXT); drawNow();
+  { bool badge = false;
+    for (auto& t : sim::texts) if (t.t == "1" && std::string(t.font) == "Font0") badge = true;
+    CHECK(badge && pxAt(33, 92) == px565(C_ALERT) && pxAt(207, 92) != px565(C_ALERT), "on the axolotl's page: a 1, and the dot is on the arrow back towards Sam"); }
+  friendsPick(FR_PREV);
+  friendsPick(FR_MAIL); run(200); friendNoteUntil = 0; friendsShow(UI_THREAD);
+  CHECK(unreadCount("BBBBBB") == 0 && unreadCount("CCCCCC") == 1, "opening the mail reads that friend's, and nobody else's");
+  { auto c = mailCards();
+    CHECK(c.size() == 2 && c[0].label == "Flowers" && c[1].label == "Love" && !c[0].mine && !c[1].mine, "two cards, oldest first: Flowers, then Love, both theirs");
+    CHECK(c.size() == 2 && c[0].right == "1h" && c[1].right == "1m", "each says how long ago");
+    CHECK(c.size() == 2 && c[0].bold && c[1].bold, "what was sent is written in bold");
+    CHECK(c.size() == 2 && c[0].y == MAIL_CARD_Y0 + MAIL_CARD_STEP && c[1].y == MAIL_CARD_Y0 + 2 * MAIL_CARD_STEP, "a short thread sits at the bottom, newest last");
+    if (c.size() == 2) {
+      int mid = c[1].y + MAIL_CARD_H / 2;
+      CHECK(pxAt(37, mid) == px565(C_CREAM) && pxAt(200, mid) == px565(MAIL_BG), "theirs are cream cards on the left");
+      int heart = pixelsOf({ 236, 64, 100 }, 35, c[1].y, 75, c[1].y + MAIL_CARD_H - 1);
+      printf("      the heart on a card covers %d pixels\n", heart);
+      CHECK(heart >= 150, "with a big picture of what it was: the heart covers 150 pixels or more (about 50 in the old rows)");
+    } }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_two");
+  // one of ours
+  sendKind(MK_BALL);
+  CHECK(ui == UI_THREAD && outboxN == 1, "something sent from the mail comes back to the mail");
+  run(5000); friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[2].label == "Ball" && c[2].mine && c[2].right == "now" && c[0].y == MAIL_CARD_Y0, "ours is the third card, at the bottom, with its age");
+    if (c.size() == 3) { int mid = c[2].y + MAIL_CARD_H / 2;
+      CHECK(pxAt(200, mid) == px565({ 64, 86, 140 }) && pxAt(37, mid) == px565(MAIL_BG), "ours are blue cards on the right"); } }
+  CHECK(roundFaults(true).total() == 0, "three cards: inside the rules");
+  { bool apart = true; const sim::Drawn* t = topText(); const Target* bk = friendsTargetT(FR_BACK); auto c = mailCards();
+    for (auto& k : c) if (!t || !bk || k.y <= t->iy1 + 2 || k.y + MAIL_CARD_H > bk->y - 2) apart = false;
+    for (size_t i = 1; i < c.size(); i++) if (c[i].y < c[i - 1].y + MAIL_CARD_H + 2) apart = false;
+    CHECK(apart && c.size() == 3, "the three cards sit between the title and the buttons, touching neither, nor each other"); }
+  dumpFrame("v1111_mail_three");
+  // waiting to go: no WiFi
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  sendKind(MK_HEART); drawNow();
+  CHECK(drew("Sending...") && !drew("Sam's kitten"), "sending: it says so on the top line");
+  run(25000); friendNoteUntil = 0; drawNow();
+  CHECK(outboxN == 1 && (msgLog[msgLogN - 1].flags & MSG_PENDING), "(no WiFi: it waits)");
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[0].label == "Love" && !c[0].mine && c[1].label == "Ball" && c[2].label == "Love" && c[2].mine, "three cards at a time, the newest three: their Love, our Ball, our Love");
+    CHECK(c.size() == 3 && c[2].right == "..." && pxAt(200, c[2].y + MAIL_CARD_H / 2) == px565({ 48, 60, 100 }), "the one waiting to go: \"...\", on a darker card");
+    CHECK(pxAt(120, 57) == px565({ 180, 186, 210 }) && pxAt(120, 167) != px565({ 180, 186, 210 }), "a small arrow over the cards: there is older mail above"); }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_waiting");
+  swipe(120, 80, 120, 160, 200); drawNow();
+  { auto c = mailCards();
+    CHECK(threadScroll == 1 && c.size() == 3 && c[0].label == "Flowers" && c[2].label == "Ball", "a swipe down: the older ones (as far as there are any)");
+    CHECK(pxAt(120, 57) != px565({ 180, 186, 210 }) && pxAt(120, 167) == px565({ 180, 186, 210 }), "now the arrow is under the cards: newer mail below"); }
+  dumpFrame("v1111_mail_older");
+  swipe(120, 160, 120, 80, 200); drawNow();
+  CHECK(threadScroll == 0 && mailCards().size() == 3 && mailCards()[2].right == "...", "a swipe up: back to the newest");
+  // the relay says no
+  sim::wifiInRange = true; g_relay.status = 403; g_relay.why = "wrong key";
+  for (int i = 0; i < 1500 && !relayRefusedLogged; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  drawNow();
+  CHECK(relayRefusedLogged && outboxN == 1 && drew("The relay said no"), "the relay refuses it: it says so on the top line");
+  { auto c = mailCards();
+    CHECK(c.size() == 3 && c[2].right == "!" && pxAt(55 + 134 - 5, c[2].y + MAIL_CARD_H / 2) == px565(C_ALERT), "and its card has a red \"!\""); }
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  dumpFrame("v1111_mail_refused");
+  g_relay.status = 200;
+  for (int i = 0; i < 1500 && outboxN; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(outboxN == 0 && c.size() == 3 && c[2].right != "!" && c[2].right != "..." && pxAt(200, c[2].y + MAIL_CARD_H / 2) == px565({ 64, 86, 140 }), "let in again, it goes, and its card is like any other"); }
+  // a new one while the mail is open is read at once, and shows
+  g_relay.waiting.push_back("w BBBBBB 5 2");
+  friendNextAt = millis();
+  for (int i = 0; i < 100 && threadCount("BBBBBB") < 5; i++) { uiUntil = millis() + 600000UL; run(100); }
+  run(300); friendNoteUntil = 0; drawNow();
+  { auto c = mailCards();
+    CHECK(threadCount("BBBBBB") == 5 && unreadCount("BBBBBB") == 0 && ui == UI_THREAD && c.size() == 3 && c[2].label == "Snack" && !c[2].mine, "mail that arrives while it is open is read, and is the bottom card"); }
+  // taps
+  { int n0 = msgLogN; threadTap(120, 100, millis()); threadTap(20, 120, millis()); threadTap(120, 40, millis());
+    CHECK(ui == UI_THREAD && msgLogN == n0 && outboxN == 0, "a tap on a card, the title or beside everything does nothing"); }
+  friendsPick(FR_SEND); CHECK(ui == UI_SEND, "Send: the things to send");
+  friendsPick(FR_BACK); CHECK(ui == UI_THREAD, "back to the mail");
+  swipe(120, 80, 120, 160, 200); friendsPick(FR_BACK); friendsPick(FR_MAIL);
+  CHECK(ui == UI_THREAD && threadScroll == 0, "opened again, the mail starts at the newest");
+  pwrPress(150); CHECK(ui == UI_WORLD, "PWR goes home");
+}
+
+// The things to send
+static void t_v1111_send() {
+  friendsBoot(1);
+  friendsPick(FR_SEND); friendNoteUntil = 0; friendsShow(UI_SEND);
+  CHECK(ui == UI_SEND && targetN == MK_COUNT + 1, "the seven things to send, and the way back");
+  CHECK(roundFaults(true).total() == 0, "by the round-screen rules: all text inside 83%, everything tapped at least 44 pixels and inside 90%, nothing overlapping");
+  { int cells = 0;
+    for (int i = 0; i < MK_COUNT; i++) { const Target* t = friendsTargetT(FR_KIND + i); if (t && t->w == TARGET_MIN && t->h == TARGET_MIN) cells++; }
+    CHECK(cells == MK_COUNT, "each is a 44-pixel cell (they were 44 by 38)"); }
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Send to Sam" && isBold(*t), "titled Send to Sam");
+    bool apart = t != nullptr; friendsLayout(ui);
+    for (int i = 0; i < targetN; i++) if (t && targets[i].y <= t->iy1 + 2) apart = false;
+    CHECK(apart, "and the title stands clear of the cells"); }
+  CHECK(drew("Lv 2") && drew("Lv 3") && drew("Lv 4") && drew("Lv 5"), "at level 1, Flowers, Ball, Snack and Song show the level that unlocks them");
+  { int cream = 0, grey = 0;
+    for (int i = 0; i < MK_COUNT; i++) { const Target* t = friendsTargetT(FR_KIND + i); if (pxAt(t->x + 3, t->y + 22) == px565(C_CREAM)) cream++; else grey++; }
+    CHECK(cream == 3 && grey == 4, "three open, on cream (Wave, Love, Fart); four greyed"); }
+  { bool small = false;
+    for (auto& t : sim::texts) if (std::string(t.font) == "Font0") small = true;
+    CHECK(!small && !drew("Wave") && !drew("Back"), "nothing is written in the small letters any more: the pictures are the labels"); }
+  { const Target* t = friendsTargetT(FR_KIND + (int)MK_HEART);
+    int heart = pixelsOf({ 236, 64, 100 }, t->x, t->y, t->x + t->w - 1, t->y + t->h - 1);
+    CHECK(heart >= 150, "and they are big: the heart covers 150 pixels or more"); }
+  dumpFrame("v1111_send_lv1");
+  // greyed: nothing goes, and it says what is needed
+  friendsPick(FR_KIND + (int)MK_FLOWERS); drawNow();
+  CHECK(outboxN == 0 && msgLogN == 0 && ui == UI_SEND && strcmp(friendNote, "Needs level 2") == 0, "a tap on greyed Flowers sends nothing");
+  { const sim::Drawn* t = topText(); CHECK(t && t->t == "Needs level 2" && roundFaults(true).total() == 0, "and the top line says what it needs"); }
+  // open: it goes
+  friendsPick(FR_KIND + (int)MK_WAVE);
+  CHECK(outboxN == 1 && outbox[0].kind == MK_WAVE && strcmp(outbox[0].who, "BBBBBB") == 0 && ui == UI_THREAD, "a tap on Wave: queued for Sam, and the mail shows");
+  run(5000);
+  CHECK(outboxN == 0 && g_relay.received.size() == 1 && g_relay.received[0] == "BBBBBB:0" && strcmp(friendNote, "Sent!") == 0, "and it goes out: Sent!");
+  // level by level
+  { int bad = 0, wrong = 0;
+    for (int lv = 1; lv <= 6; lv++) {
+      level = (uint8_t)lv; friendNoteUntil = 0; friendsShow(UI_SEND);
+      int locked = 0, said = 0;
+      for (int i = 0; i < MK_COUNT; i++) if (lv < MSG_LEVEL[i]) locked++;
+      std::vector<std::string> seen;
+      for (auto& t : sim::texts) if (t.t.rfind("Lv ", 0) == 0 && std::find(seen.begin(), seen.end(), t.t) == seen.end()) { seen.push_back(t.t); said++; }
+      if (said != locked) wrong++;
+      if (roundFaults(true).total()) bad++;
+      if (lv == 3) dumpFrame("v1111_send_lv3");
+    }
+    CHECK(wrong == 0 && bad == 0, "at every level: the ones not earned yet are marked, the rest are not, inside the rules"); }
+  level = 5; friendNoteUntil = 0; friendsShow(UI_SEND);
+  CHECK(!drew("Lv "), "at level 5 nothing is greyed");
+  dumpFrame("v1111_send_lv5");
+  // each cell sends its own kind
+  { size_t r0 = g_relay.received.size(); int right = 0;
+    for (int k = 0; k < MK_COUNT; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + k); run(4500); }
+    for (int k = 0; k < MK_COUNT; k++) if (g_relay.received.size() == r0 + MK_COUNT && g_relay.received[r0 + k] == std::string("BBBBBB:") + std::to_string(k)) right++;
+    CHECK(right == MK_COUNT, "each of the seven cells sends its own thing"); }
+  // too many at once
+  sim::wifiInRange = false; WiFi.mode(WIFI_OFF);
+  for (int k = 0; k < MAX_OUTBOX; k++) { friendsShow(UI_SEND); friendsPick(FR_KIND + (int)MK_WAVE); }
+  friendsShow(UI_SEND); friendsPick(FR_KIND + (int)MK_WAVE); drawNow();
+  CHECK(outboxN == MAX_OUTBOX && strcmp(friendNote, "Slow down!") == 0 && drew("Slow down!") && roundFaults(true).total() == 0, "a sixth while five wait: Slow down!, on the top line");
+  run(30000);
+  CHECK(strcmp(friendNote, "No WiFi yet") == 0, "with no WiFi it says No WiFi yet (it was \"No WiFi; trying again\", too long for any line here)");
+  sim::wifiInRange = true; g_relay.status = 500; g_relay.why = "busy";
+  for (int i = 0; i < 1500 && strcmp(friendNote, "Not sent yet") != 0; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  CHECK(strcmp(friendNote, "Not sent yet") == 0 && outboxN == MAX_OUTBOX, "the relay in trouble: Not sent yet, and nothing is lost");
+  g_relay.status = 200;
+  for (int i = 0; i < 3000 && outboxN; i++) { lastMotionAt = millis(); uiUntil = millis() + 600000UL; run(100); }
+  CHECK(outboxN == 0, "and they all go once it answers");
+  // the way back, and taps beside everything
+  friendsShow(UI_SEND);
+  { int n0 = msgLogN; sendTap(20, 120, millis()); sendTap(120, 228, millis()); sendTap(120, 40, millis());
+    CHECK(ui == UI_SEND && msgLogN == n0, "a tap on the title or beside everything does nothing"); }
+  { const Target* a = friendsTargetT(FR_KIND + 0); const Target* b = friendsTargetT(FR_KIND + 1); int n0 = msgLogN;
+    sendTap(a->x + a->w + 1, a->y + 20, millis());
+    CHECK(msgLogN == n0 + 1 && msgLog[msgLogN - 1].kind == MK_WAVE, "a tap in the gap between two cells goes to the nearer one");
+    (void)b; run(4500); }
+  friendsShow(UI_SEND);
+  { const Target* bk = friendsTargetT(FR_BACK);
+    CHECK(bk && pxAt(bk->x + 4, bk->y + 22) == px565(C_DUSK) && pixelsOf(C_INK, bk->x + 8, bk->y + 8, bk->x + 35, bk->y + 35) >= 40, "the way back is the same grey pill with an arrow head"); }
+  CHECK(friendsPick(FR_BACK) && ui == UI_THREAD, "the arrow goes to the mail");
+  ui = UI_WORLD;
+}
+
+// ---------- v0.11.12: cards rise and leave ----------
+typedef std::vector<uint16_t> Shot;
+static Shot shot() { return Shot(cbuf, cbuf + 240 * 240); }
+static void dumpShot(const Shot& f, const char* name) { Shot keep = shot(); memcpy(cbuf, f.data(), 240 * 240 * 2); dumpFrame(name); memcpy(cbuf, keep.data(), 240 * 240 * 2); }
+static const Col SHEET = { 30, 34, 60 }, RIM = { 74, 82, 128 };
+// The pictures drawn while a card is on its way, one loop at a time: how far down the card was in each, the
+// pictures themselves, and the first one in which it had come to rest
+struct Slide { std::vector<int> ys; std::vector<Shot> frames; Shot rest; unsigned long ms = 0; bool worldShifted = false; };
+// Steps one loop at a time until the screen is the one wanted (the loop in which it changes already draws the first
+// picture of the slide), then on until the card is at rest
+static Slide watchSlide(UiMode want) {
+  Slide s; unsigned long first = 0; bool changed = false;
+  for (int i = 0; i < 90; i++) {
+    run(1);
+    if (slideY != 0) s.worldShifted = true;                    // (it must be back at zero once the picture is done)
+    if (!changed) { if (ui != want) continue; changed = true; }
+    if (!slideWas) { s.rest = shot(); s.ms = first ? millis() - first : 0; return s; }
+    if (!first) first = millis();
+    s.ys.push_back(slideWas); s.frames.push_back(shot());
+  }
+  s.rest = shot(); s.ms = 999999;
+  return s;
+}
+static void goTo(UiMode m) { ui = m; uiUntil = millis() + 600000UL; labelUntil = 0; }
+// One screen settled with nothing moving, then a change to another, watched. "before" is the first screen at rest.
+static Slide slideBetween(UiMode from, UiMode to, Shot* before = nullptr) {
+  slideOn = false; goTo(from); run(100);
+  if (before) *before = shot();
+  slideOn = true; goTo(to);
+  return watchSlide(to);
+}
+// The parts of each card where nothing moves by itself (no creature, no weather showing through), as they lie at rest
+struct Box { int x0, y0, x1, y1; };
+static std::vector<Box> cardBoxes(UiMode m) {
+  std::vector<Box> v;
+  if (m == UI_STATUS) v.push_back({ 60, 100, 180, 200 });
+  else if (m == UI_LOOK) v.push_back({ 0, 74, 239, 239 });
+  else if (m == UI_FRIENDS) v.push_back({ 0, 84, 239, 239 });
+  else if (m == UI_THREAD || m == UI_SEND) v.push_back({ 0, 40, 239, 239 });
+  else if (m == UI_MENU) {
+    menuLayout();
+    for (int i = 0; i < targetN; i++) { const Target& t = targets[i];
+      if (t.id == MI_STYLE) continue;                          // (its tile has the creature on it, which breathes)
+      v.push_back({ t.x + 14, t.y + 14, t.x + t.w - 15, t.y + t.h - 15 });
+      if (t.id == MI_FRIENDS && unreadCount(nullptr)) v.push_back({ t.x + t.w - 14, t.y + 4, t.x + t.w - 4, t.y + 14 }); }   // the count on its corner
+  }
+  return v;
+}
+// Is a moving card, in those parts, the card at rest moved down by y pixels? (Dots that would be off the canvas are skipped.)
+static int rigidFaults(const Shot& moving, const Shot& rest, int y, UiMode card) {
+  int bad = 0;
+  for (const Box& b : cardBoxes(card)) for (int yy = b.y0; yy <= b.y1 && yy + y < 240; yy++) for (int xx = b.x0; xx <= b.x1; xx++) if (moving[(yy + y) * 240 + xx] != rest[yy * 240 + xx]) bad++;
+  return bad;
+}
+static bool falling(const std::vector<int>& v) { for (size_t i = 1; i < v.size(); i++) if (v[i] >= v[i - 1]) return false; return !v.empty(); }
+static bool climbing(const std::vector<int>& v) { for (size_t i = 1; i < v.size(); i++) if (v[i] <= v[i - 1]) return false; return !v.empty(); }
+static bool inTime(const Slide& s) { return s.ys.size() >= 3 && s.ys.size() <= 5 && s.ms >= 120 && s.ms <= 180 && !s.worldShifted; }
+static void slideBoot(int lv) {
+  relayOn();
+  bootLive(12); run(2500);
+  setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(80);
+  level = (uint8_t)lv; friendNoteUntil = 0; nextHideAt = millis() + 10 * 3600000UL; nextSayAt = millis() + 10 * 3600000UL;
+  noNaps = true; fullNeeds(); unsay(); bubbleUntil = 0;
+  statusPage = 0; menuPage = 0; lookTab = 0; kindSettled = true; friendSel = 0;   // (Character: its colors, one of them greyed, and no cell with a creature in it)
+  run(300);
+  slideOn = true;
+}
+
+static void t_v1112_rise() {
+  slideBoot(3);
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, MSG_UNREAD, epochNow() - 4000);   // two unread, so the counts on the menu and
+  run(100);                                                                                                               // on Mail are there to move too, and the mail has cards with ages
+  CHECK(ui == UI_WORLD && slideWas == 0 && slideY == 0 && unreadCount(nullptr) == 2, "(the world, nothing moving, two unread)");
+  Shot world0 = shot();
+  // the menu, opened the real way: a hold
+  touchAt(120, 60);
+  Slide up = watchSlide(UI_MENU); lift();
+  CHECK(ui == UI_MENU, "(a hold opens the menu)");
+  printf("      the menu rises: %zu pictures on the way, at", up.ys.size()); for (int y : up.ys) printf(" %d", y); printf(" pixels down; %lu ms from the first of them to rest\n", up.ms);
+  CHECK(up.ys.size() >= 3 && up.ys.size() <= 5 && falling(up.ys), "the menu comes up over 3 to 5 pictures, higher in each");
+  CHECK(!up.ys.empty() && up.ys[0] < 200 && up.ys[0] > 60, "the first picture already shows it well on its way (not a blank step)");
+  CHECK(up.ms >= 120 && up.ms <= 180, "and it is at rest 120 to 180 ms after it first shows");
+  CHECK(!up.worldShifted && slideY == 0, "nothing else is shifted: the offset is back at zero after every picture");
+  CHECK(up.ys.size() >= 2 && up.ys[0] - up.ys[1] > up.ys[up.ys.size() - 2] - up.ys.back(), "quick at first, settling at the end");
+  { int bad = 0;
+    for (size_t f = 0; f < up.frames.size(); f++) bad += rigidFaults(up.frames[f], up.rest, up.ys[f], UI_MENU);
+    CHECK(bad == 0 && cardBoxes(UI_MENU).size() == 5, "it moves as one piece: every dot of the tiles, the cog and the unread count is the settled menu, moved down"); }
+  { // behind it the world goes dark step by step
+    auto bright = [](const Shot& f) { long n = 0; for (int y = 4; y < 30; y++) for (int x = 60; x < 180; x++) { uint16_t v = (uint16_t)((f[y * 240 + x] >> 8) | (f[y * 240 + x] << 8)); n += ((v >> 11) << 3) + (((v >> 5) & 63) << 2) + ((v & 31) << 3); } return n; };
+    bool darker = true; long last = bright(world0);
+    for (auto& f : up.frames) { long b = bright(f); if (b > last) darker = false; last = b; }
+    CHECK(darker && !up.frames.empty() && bright(up.frames[0]) < bright(world0) && bright(up.rest) < bright(up.frames[0]) && bright(up.rest) <= last, "the world behind dims as the menu comes up: a little in the first picture, fully once it has settled"); }
+  for (size_t f = 0; f < up.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_menu_up_%zu", f); dumpShot(up.frames[f], n); }
+  dumpShot(up.rest, "v1112_menu_rest");
+  // and it leaves the same way
+  sim::pwrKey = true; run(150); sim::pwrKey = false;                    // (PWR closes it)
+  { Slide down = watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "(PWR closes the menu)");
+    printf("      the menu leaves: at"); for (int y : down.ys) printf(" %d", y); printf(" pixels down; %lu ms\n", down.ms);
+    CHECK(inTime(down) && climbing(down.ys), "closed, it goes back down over 3 to 5 pictures, lower in each, in the same time");
+    CHECK(down.ys.size() >= 2 && down.ys[1] - down.ys[0] < down.ys.back() - down.ys[down.ys.size() - 2], "slow at first, then away");
+    int bad = 0;
+    for (size_t f = 0; f < down.frames.size(); f++) bad += rigidFaults(down.frames[f], up.rest, down.ys[f], UI_MENU);
+    CHECK(bad == 0, "all of a piece on the way down too");
+    int tiles = 0; for (int id : { MI_SNACK, MI_PLAY, MI_FRIENDS, MI_STYLE }) { const Target* t = menuTarget(id); if (down.rest[(t->y + 50) * 240 + t->x + 4] == px565(C_CREAM)) tiles++; }
+    CHECK(tiles == 0 && slideY == 0, "and then it is gone: the world, undimmed"); }
+  run(200);
+
+  // every card, from the world or from the card under it: it rises, all of a piece, and comes to rest exactly where
+  // it is drawn when nothing moves
+  struct Case { const char* name; UiMode from, to; };
+  int bad = 0, cases = 0, wrongWay = 0, notRest = 0;
+  for (Case c : { Case{ "status card", UI_WORLD, UI_STATUS }, Case{ "Character", UI_MENU, UI_LOOK }, Case{ "Friends", UI_MENU, UI_FRIENDS }, Case{ "Friends, from the world", UI_WORLD, UI_FRIENDS },
+                  Case{ "things to send, from a friend's page", UI_FRIENDS, UI_SEND }, Case{ "the mail", UI_FRIENDS, UI_THREAD }, Case{ "things to send", UI_THREAD, UI_SEND } }) {
+    Slide sl = slideBetween(c.from, c.to); cases++;
+    if (!(inTime(sl) && falling(sl.ys))) { wrongWay++; printf("        %s: %zu pictures, %lu ms\n", c.name, sl.ys.size(), sl.ms); }
+    for (size_t f = 0; f < sl.frames.size(); f++) { int n = rigidFaults(sl.frames[f], sl.rest, sl.ys[f], c.to); if (n) { bad++; printf("        %s, %d down: %d dots are not the settled card moved down\n", c.name, sl.ys[f], n); } }
+    slideOn = false; run(1); Shot still = shot(); slideOn = true;          // the same screen, drawn with nothing moving
+    if (rigidFaults(still, sl.rest, 0, c.to)) { notRest++; printf("        %s: at rest it differs from the screen drawn without sliding\n", c.name); }
+    if (c.to == UI_FRIENDS && c.from == UI_MENU) {
+      bool count = false; for (int y = 124; y < 142 && !count; y++) for (int x = 102; x < 120; x++) if (sl.rest[y * 240 + x] == px565(C_ALERT)) { count = true; break; }
+      CHECK(count, "(the friend's page has its unread count on Mail, so that moved too)"); }
+  }
+  CHECK(cases == 7 && wrongWay == 0, "the status card, Character, Friends, the mail and the things to send all rise the same way, in the same time");
+  CHECK(bad == 0, "each moves as one piece: text, pictures, greyed cells and counts all shift together");
+  CHECK(notRest == 0, "and each comes to rest exactly as it is drawn when nothing moves");
+  goTo(UI_WORLD); slideOn = false; run(100);
+}
+
+// Cards leave, cards lie on cards, and what is not a card's coming or going does not slide
+static void t_v1112_stack() {
+  slideBoot(1);
+  msgAdd("BBBBBB", MK_FLOWERS, 0, epochNow() - 8000); msgAdd("BBBBBB", MK_HEART, MSG_MINE, epochNow() - 4000);   // some mail both ways, so its cards (pictures, names,
+  msgAdd("BBBBBB", MK_WAVE, MSG_MINE | MSG_PENDING, epochNow() - 4000);                                            // ages, "...") are there to move
+  // leaving: back down all of a piece, and what was under it is there
+  { struct Case { const char* name; UiMode from, to; int page; };
+    int wrongWay = 0, cases = 0, notRest = 0, bad = 0;
+    for (Case c : { Case{ "status card to the world", UI_STATUS, UI_WORLD, 0 }, Case{ "status card, page 2, to the world", UI_STATUS, UI_WORLD, 1 }, Case{ "Character to the world", UI_LOOK, UI_WORLD, 0 },
+                    Case{ "the wardrobe to the world", UI_LOOK, UI_WORLD, 1 }, Case{ "Friends to the world", UI_FRIENDS, UI_WORLD, 0 }, Case{ "the settings to the world", UI_MENU, UI_WORLD, 1 },
+                    Case{ "the mail to the friend's page", UI_THREAD, UI_FRIENDS, 0 }, Case{ "things to send to the mail", UI_SEND, UI_THREAD, 0 },
+                    Case{ "the mail to the world", UI_THREAD, UI_WORLD, 0 }, Case{ "things to send to the world", UI_SEND, UI_WORLD, 0 } }) {
+      statusPage = (uint8_t)c.page; menuPage = (uint8_t)c.page; lookTab = c.page; level = 1;
+      Shot before; Slide sl = slideBetween(c.from, c.to, &before); cases++;
+      if (!(inTime(sl) && climbing(sl.ys) && slideY == 0)) { wrongWay++; printf("        %s: %zu pictures, %lu ms\n", c.name, sl.ys.size(), sl.ms); }
+      bool wardrobe = c.from == UI_LOOK && c.page == 1;                    // (the spinner hat spins: its cell is left out by looking only at the buttons under the cells)
+      if (c.from == UI_STATUS && c.page == 1) { for (size_t f = 0; f < sl.frames.size(); f++) for (int yy = 60; yy <= 190 && yy + sl.ys[f] < 240; yy++) for (int xx = 70; xx <= 170; xx++) if (sl.frames[f][(yy + sl.ys[f]) * 240 + xx] != before[yy * 240 + xx]) { bad++; xx = 999; yy = 999; } }
+      else if (wardrobe) { for (size_t f = 0; f < sl.frames.size(); f++) for (int yy = 172; yy <= 212 && yy + sl.ys[f] < 240; yy++) for (int xx = 68; xx <= 172; xx++) if (sl.frames[f][(yy + sl.ys[f]) * 240 + xx] != before[yy * 240 + xx]) { bad++; xx = 999; yy = 999; } }
+      else for (size_t f = 0; f < sl.frames.size(); f++) { int n = rigidFaults(sl.frames[f], before, sl.ys[f], c.from); if (n) { bad++; printf("        %s, %d down: %d dots are not the card as it was, moved down\n", c.name, sl.ys[f], n); } }
+      slideOn = false; run(1); Shot still = shot(); slideOn = true;
+      if (c.to != UI_WORLD && rigidFaults(still, sl.rest, 0, c.to)) { notRest++; printf("        %s: what it uncovers is not the screen under it\n", c.name); }
+      if (c.to == UI_WORLD && (sl.rest[120 * 240 + 4] == px565(SHEET) || sl.rest[120 * 240 + 120] == px565(C_CREAM) || ui != UI_WORLD)) { notRest++; printf("        %s: the card is still there\n", c.name); }
+    }
+    statusPage = 0; menuPage = 0; lookTab = 0; level = 3;
+    CHECK(cases == 10 && wrongWay == 0, "every card that closes goes back down the way it came: 3 to 5 pictures, lower in each, 120 to 180 ms");
+    CHECK(bad == 0, "each leaves all of a piece: what moves down is the card exactly as it was");
+    CHECK(notRest == 0, "and what it uncovers is the screen under it, or the world"); }
+  // cards lie on cards: the one underneath stays where it is while another comes up over it or goes
+  { Slide sl = slideBetween(UI_MENU, UI_FRIENDS);
+    const Target* t = menuTarget(MI_SNACK); int px = t->x + 8, py = t->y + 8;      // (a dot of the Snack tile's honey panel)
+    CHECK(!sl.frames.empty() && sl.ys[0] > t->y + t->h && sl.frames[0][py * 240 + px] == px565(C_HONEY), "Friends comes up over the menu: in the first picture the menu's tiles are still there above it");
+    CHECK(sl.rest[py * 240 + px] == px565(SHEET), "and are covered once it is up");
+    for (size_t f = 0; f < sl.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_friends_up_%zu", f); dumpShot(sl.frames[f], n); }
+    dumpShot(sl.rest, "v1112_friends_up_rest"); }
+  { Slide sl = slideBetween(UI_FRIENDS, UI_THREAD);
+    CHECK(!sl.frames.empty() && sl.ys[0] > 100 && sl.frames[0][88 * 240 + 60] == px565(C_CREAM), "the mail comes up over the friend's page: its name pill is still there in the first picture");
+    Slide back = slideBetween(UI_THREAD, UI_FRIENDS);
+    CHECK(!back.frames.empty() && back.frames.back()[88 * 240 + 60] == px565(C_CREAM) && back.rest[88 * 240 + 60] == px565(C_CREAM), "and going back, the mail drops away and the page is there under it");
+    for (size_t f = 0; f < back.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_mail_down_%zu", f); dumpShot(back.frames[f], n); }
+    dumpShot(back.rest, "v1112_mail_down_rest"); }
+  // a card that fills the screen is a sheet with round shoulders while it moves
+  { Slide sl = slideBetween(UI_WORLD, UI_FRIENDS);
+    bool round = !sl.frames.empty();
+    for (size_t f = 0; f < sl.frames.size(); f++) { int k = sl.ys[f]; if (k + 3 > 239) continue;
+      if (sl.frames[f][(k + 3) * 240 + 120] != px565(SHEET) || sl.frames[f][(k + 3) * 240 + 3] == px565(SHEET) || sl.frames[f][(k + 3) * 240 + 236] == px565(SHEET)) round = false;
+      if (sl.frames[f][k * 240 + 120] != px565(RIM) || sl.frames[f][(k + 1) * 240 + 120] != px565(RIM)) round = false; }
+    CHECK(round, "on its way, the top corners of the sheet are round (the world shows there) and its top edge has a lighter rim");
+    CHECK(sl.rest[3 * 240 + 3] == px565(SHEET) && sl.rest[3 * 240 + 236] == px565(SHEET) && sl.rest[120] == px565(SHEET), "at rest it fills the whole canvas, with no rim, as before");
+    for (size_t f = 0; f < sl.frames.size(); f++) { char n[40]; snprintf(n, sizeof(n), "v1112_sheet_up_%zu", f); dumpShot(sl.frames[f], n); } }
+  // the world keeps moving behind a card on its way (rain makes that easy to see)
+  { slideOn = false; goTo(UI_WORLD); setWeather(W_RAIN); run(3000); slideOn = true;
+    float t0 = nowS; goTo(UI_FRIENDS);
+    Slide sl = watchSlide(UI_FRIENDS);
+    int differ = 0, sheet = 0;
+    if (sl.frames.size() >= 2) for (int y = 0; y < sl.ys[1] - 2 && y < sl.ys[0] - 2; y++) for (int x = 60; x < 180; x++) { if (sl.frames[0][y * 240 + x] != sl.frames[1][y * 240 + x]) differ++; if (sl.frames[1][y * 240 + x] == px565(SHEET)) sheet++; }
+    CHECK(sl.frames.size() >= 2 && differ > 20 && sheet == 0 && nowS > t0, "above the rising card the world is drawn and has moved on from one picture to the next");
+    slideOn = false; goTo(UI_WORLD); setWeather(W_CLEAR); run(3000); slideOn = true; }
+  // what is not a card coming or going does not slide
+  { int moved = 0;
+    slideOn = false; goTo(UI_MENU); menuPage = 0; run(100); slideOn = true;
+    menuPick(MI_COG); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    CHECK(ui == UI_MENU && menuPage == 1 && moved == 0, "the cog turns the menu to its settings without a slide");
+    menuPick(MI_BACK); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_STATUS); statusPage = 0; run(100); slideOn = true;
+    statusTurnPage(millis()); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_LOOK); run(100); slideOn = true;
+    lookPick(LK_TAB); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    slideOn = false; goTo(UI_FRIENDS); run(100); slideOn = true;
+    friendsPick(FR_NEXT); for (int i = 0; i < 6; i++) { run(1); if (slideWas) moved++; }
+    CHECK(moved == 0, "nor does Back there, the status card's other page, the wardrobe tab or the next friend");
+    friendSel = 0; lookTab = 0; statusPage = 0; menuPage = 0; }
+  // closing by itself: the same slide, and the screen changes at the same moment it always did
+  { slideOn = false; goTo(UI_MENU); run(100); slideOn = true;
+    uiUntil = millis() + 100;
+    unsigned long t0 = millis();
+    Slide sl = watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD && inTime(sl) && climbing(sl.ys), "left alone, the menu closes when its time is up and slides away");
+    CHECK(millis() - t0 <= 100 + 34 + 165, "(on time: the slide starts in the very loop that closes it)"); }
+  // a tap while a card is still coming up lands where the card will be
+  { slideOn = false; goTo(UI_WORLD); run(100); needFood = 50; treat.on = false; slideOn = true;
+    goTo(UI_MENU); menuPage = 0; run(1);
+    CHECK(slideWas > 60, "(the menu is still well below its place)");
+    menuPick(MI_SNACK);
+    CHECK(treat.on && ui == UI_WORLD, "a tap on where Snack will be, while the menu is still rising: a snack");
+    run(9000); }
+  // changing its mind halfway: a card that is still coming up can be sent away again
+  { slideOn = false; goTo(UI_WORLD); run(100); slideOn = true;
+    goTo(UI_STATUS); run(1); int up = slideWas;
+    goTo(UI_WORLD);
+    Slide sl = watchSlide(UI_WORLD);
+    CHECK(up > 0 && !sl.ys.empty() && climbing(sl.ys) && !sl.worldShifted && ui == UI_WORLD && sl.rest[120 * 240 + 120] != px565(C_CREAM), "opened and closed again at once: it goes back down and is gone"); }
+  // after a pause in the pictures (a nap, the house) a card is simply there
+  { slideOn = false; goTo(UI_WORLD); run(100); slideOn = true;
+    slideSeenAt = millis() - 1000; goTo(UI_STATUS); run(1);
+    CHECK(slideWas == 0 && slideAt == 0 && pxAt(120, 170) == px565(C_CREAM), "when no picture has been drawn for a while, a card that is open is drawn in place, not slid in"); }
+  // the rig's switch
+  { slideOn = false; goTo(UI_WORLD); run(100);
+    int moved = 0; goTo(UI_MENU); for (int i = 0; i < 8; i++) { run(1); if (slideWas) moved++; }
+    goTo(UI_WORLD); for (int i = 0; i < 8; i++) { run(1); if (slideWas) moved++; }
+    CHECK(moved == 0, "(switched off, as for the other checks, nothing slides)");
+    slideOn = true; }
+  // the mail, drawn while it leaves, does nothing it should only do while it is open
+  { slideOn = false; goTo(UI_THREAD); friendSel = 0; run(100); slideOn = true;
+    CHECK(unreadCount("BBBBBB") == 0, "(the mail is open; nothing unread)");
+    msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, 0); run(1);
+    CHECK(unreadCount("BBBBBB") == 0, "mail that comes in while it is open is read, as before");
+    msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, 0); goTo(UI_FRIENDS);
+    watchSlide(UI_FRIENDS);
+    CHECK(unreadCount("BBBBBB") == 1, "mail that comes in just as it closes is not marked read by the card sliding away");
+    markRead("BBBBBB");
+    slideOn = false; goTo(UI_THREAD); run(100); slideOn = true;
+    int n0 = friendN; friendN = 0; goTo(UI_WORLD);
+    watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "closed with no friends left, it stays closed (the sliding card does not open Friends again)");
+    friendN = n0; slideOn = false; goTo(UI_SEND); run(100); slideOn = true;
+    friendN = 0; goTo(UI_WORLD);
+    watchSlide(UI_WORLD);
+    CHECK(ui == UI_WORLD, "and the same for the things to send");
+    slideOn = false; goTo(UI_THREAD); run(100);
+    CHECK(ui == UI_FRIENDS, "open with no friends left, it still turns to the Friends screen, as before");
+    goTo(UI_SEND); run(100);
+    CHECK(ui == UI_FRIENDS, "and so do the things to send");
+    friendN = n0; slideOn = true; }
+  // the bench's stopwatch: serial key P says how long the pictures took, screen by screen, and starts over
+  { slideOn = false; goTo(UI_WORLD); run(300); slideOn = true; key('P'); run(100); sim::serialOut.clear();
+    run(500); goTo(UI_MENU); run(500); goTo(UI_FRIENDS); run(300); goTo(UI_WORLD); run(300);
+    key('P'); run(100);
+    CHECK(said("the world:") && said("the menu:") && said("Friends:") && said("a card moving:") && !said("the mail:") && !said("Character:"), "serial key P lists the screens that were drawn since it was last asked, and the pictures in which a card was moving");
+    int n = 0; size_t at = sim::serialOut.find("a card moving:");
+    if (at != std::string::npos) { size_t o = sim::serialOut.find("over ", at); if (o != std::string::npos) n = atoi(sim::serialOut.c_str() + o + 5); }
+    CHECK(n == 12, "three slides of four pictures each: twelve moving pictures counted");
+    sim::serialOut.clear(); key('P'); run(100);
+    CHECK(said("the world:") && !said("the menu:") && !said("a card moving:"), "and the count starts over each time"); }
+  goTo(UI_WORLD); slideOn = false; run(200);
+}
+
+// ---------- v0.11.13: quicker pictures ----------
+static void paceClear() { memset(pace, 0, sizeof(pace)); paceSkip = false; }
+static void pictures(int n) { for (int i = 0; i < n; i++) run(1); }               // exactly n loops, one picture each
+static void t_v1113_instant() {
+  CHECK(!slideOnAsShipped, "as the sketch is built, cards do not slide (a board draws too few pictures a second for 150 ms of movement to show)");
+  slideBoot(3); slideOn = slideOnAsShipped;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000);
+  run(100); paceClear();
+  // every card, opened and closed: whole in the very next picture, with nothing in between
+  const UiMode path[] = { UI_MENU, UI_FRIENDS, UI_THREAD, UI_SEND, UI_THREAD, UI_FRIENDS, UI_MENU, UI_WORLD, UI_STATUS, UI_WORLD, UI_LOOK, UI_WORLD };
+  int moved = 0, late = 0, wrong = 0;
+  for (UiMode m : path) {
+    goTo(m); Slide s = watchSlide(m);
+    if (!s.ys.empty() || s.worldShifted || slideY != 0) moved++;
+    if (s.ms != 0) late++;
+    if (ui != m) wrong++;
+    if (m != UI_WORLD) { Shot first = s.rest; pictures(6); if (rigidFaults(shot(), first, 0, m) != 0) moved++; }   // and it is where it stays
+  }
+  CHECK(wrong == 0, "(the menu, Friends, the mail, the things to send, the status card and Character were all reached)");
+  CHECK(moved == 0 && late == 0, "each of them is there whole in the next picture, where it stays, and is gone again in one");
+  CHECK(pace[PACE_SLOTS - 1].n == 0 && pace[UI_MENU].n > 0, "no picture had a card on the move");
+  // opened the real ways: a hold, and the PWR button
+  touchAt(120, 60); Slide up = watchSlide(UI_MENU); lift(); run(60);
+  CHECK(ui == UI_MENU && up.ys.empty() && up.ms == 0, "a hold opens the menu in one picture");
+  sim::pwrKey = true; run(150); sim::pwrKey = false; Slide down = watchSlide(UI_WORLD);
+  CHECK(ui == UI_WORLD && down.ys.empty() && down.ms == 0, "and PWR closes it in one");
+  // the slide itself is still there for the day a board can show it
+  slideOn = true; goTo(UI_MENU); Slide s = watchSlide(UI_MENU);
+  CHECK(inTime(s) && falling(s.ys), "switched on, a card still rises over 3 to 5 pictures as in v0.11.12");
+  slideOn = false; goTo(UI_WORLD); run(200);
+}
+
+static void t_v1113_dim() {
+  bootLive(12); run(500);
+  const size_t BYTES = 240 * 240 * 2;
+  std::vector<uint16_t> in(240 * 240), ref(240 * 240);
+  // every color a dot can have, at every strength: the tables against the dot-by-dot arithmetic they replace
+  long bad = 0; int badAt = -1;
+  for (int pass = 0; pass < 2; pass++) {
+    for (int i = 0; i < 240 * 240; i++) in[i] = (uint16_t)(pass ? 65535 - i : i);   // 0 to 57,599, then 65,535 down to 7,936: all 65,536 between them
+    for (int amount = 1; amount <= 255; amount++) {
+      memcpy(cbuf, in.data(), BYTES);
+      for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, amount);
+      memcpy(ref.data(), cbuf, BYTES);
+      memcpy(cbuf, in.data(), BYTES);
+      slideY = 0; dimWorld(amount);
+      if (memcmp(cbuf, ref.data(), BYTES) != 0) { for (int i = 0; i < 240 * 240; i++) if (cbuf[i] != ref[i]) bad++; if (badAt < 0) badAt = amount; }
+    }
+  }
+  if (bad) printf("      %ld dots differ, the first at strength %d\n", bad, badAt);
+  CHECK(bad == 0, "all 65,536 colors a dot can have, at every strength from 1 to 255: the tables give exactly what the dot-by-dot arithmetic gave");
+  for (int i = 0; i < 240 * 240; i++) in[i] = (uint16_t)(i * 40503u + 977u);
+  memcpy(cbuf, in.data(), BYTES); dimWorld(0); dimWorld(-20);
+  CHECK(memcmp(cbuf, in.data(), BYTES) == 0, "at strength 0 or less the picture is left alone");
+  // while a card is still on its way (v0.11.12), the dim is lighter in proportion
+  memcpy(cbuf, in.data(), BYTES);
+  for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, 175 * 120 / 240);
+  memcpy(ref.data(), cbuf, BYTES);
+  memcpy(cbuf, in.data(), BYTES); slideY = 120; dimWorld(175); slideY = 0;
+  CHECK(memcmp(cbuf, ref.data(), BYTES) == 0, "behind a card that is half-way up, half the strength, as before");
+  memcpy(cbuf, in.data(), BYTES); slideY = 240; dimWorld(175); slideY = 0;
+  CHECK(memcmp(cbuf, in.data(), BYTES) == 0, "and none at all behind one that has not started");
+  // on the real screens: the world behind the menu and the status card is the world, dimmed at strength 175
+  slideBoot(3); slideOn = false;
+  for (UiMode m : { UI_MENU, UI_STATUS }) {
+    goTo(UI_WORLD); run(100); pet.nextAt = millis() + 600000;
+    Shot world = shot();                                              // (clear sky, creature parked: the top of the sky does not move)
+    goTo(m); run(100); Shot card = shot();
+    memcpy(cbuf, world.data(), BYTES);
+    for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) blendPx(x, y, 10, 12, 28, 175);
+    int same = 0, n = 0;                                                // the sky above the menu's tiles; round the status card, which is a disc, the rim of sky it leaves
+    for (int y = 4; y < 60; y++) for (int x = 0; x < 240; x++) {
+      if (m == UI_MENU ? (y >= 22 || x < 90 || x >= 150) : onStatusCard(x, y) || onStatusCard(x + 2, y + 2) || onStatusCard(x - 2, y + 2)) continue;
+      n++; if (card[y * 240 + x] == cbuf[y * 240 + x]) same++;
+    }
+    CHECK(n > 1000 && same == n, m == UI_MENU ? "behind the menu the sky is the sky of the world, dimmed at 175, dot for dot" : "and the same round the status card");
+  }
+  goTo(UI_WORLD); run(100);
+}
+
+static void t_v1113_stopwatch() {
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000);
+  run(100);
+  const int MARKED[] = { PP_NET, PP_MIC, PP_TOUCH, PP_SENSE, PP_RULES, PP_SCENE, PP_ACTORS, PP_FRONT, PP_CARDS, PP_STRETCH, PP_SEND, PP_AFTER };
+  // The rig's microsecond clock moves 100 µs at every reading, so a piece's time is 100 µs for each reading in it
+  sim::usPerCall = 100;
+  goTo(UI_WORLD); run(100); paceClear(); pictures(10);
+  { bool each = true; for (int k : MARKED) if (pace[UI_WORLD].part[k] != 10 * 100) each = false;
+    CHECK(pace[UI_WORLD].n == 10 && each && pace[UI_WORLD].part[PP_DIM] == 0, "the world: each of the twelve pieces of a picture is timed once per picture, and no dimming"); }
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 330, "the pictures are paced exactly as before: 33 ms apart"); }
+  for (UiMode m : { UI_MENU, UI_STATUS }) {
+    goTo(m); run(100); paceClear(); pictures(10);
+    bool each = true; for (int k : MARKED) if (k != PP_CARDS && pace[m].part[k] != 10 * 100) each = false;
+    CHECK(pace[m].n == 10 && each && pace[m].part[PP_DIM] == 10 * 100 && pace[m].part[PP_CARDS] == 10 * 200,
+          m == UI_MENU ? "the menu: the dimming is timed by itself and taken out of the cards' time" : "the status card: the same");
+  }
+  hideOn = stillOn = false;                              // (v0.11.14's shortcuts behind these four cards have checks of their own)
+  for (UiMode m : { UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+    goTo(m); run(100); paceClear(); pictures(10);
+    bool each = true; for (int k : MARKED) if (pace[m].part[k] != 10 * 100) each = false;
+    CHECK(ui == m && pace[m].n == 10 && each && pace[m].part[PP_DIM] == 0 && pace[m].part[PP_SAME] == 0,
+          m == UI_LOOK ? "Character: twelve pieces, no dimming" : m == UI_FRIENDS ? "Friends: the same" : m == UI_THREAD ? "the mail: the same" : "the things to send: the same");
+  }
+  hideOn = stillOn = true;
+  goTo(UI_WORLD); run(100); enterHouse(millis()); run(100); paceClear(); pictures(10);
+  CHECK(ui == UI_HOUSE && pace[UI_HOUSE].n == 10 && pace[UI_HOUSE].part[PP_SCENE] == 10 * 100 && pace[UI_HOUSE].part[PP_ACTORS] == 0 && pace[UI_HOUSE].part[PP_FRONT] == 0
+        && pace[UI_HOUSE].part[PP_CARDS] == 10 * 100 && pace[UI_HOUSE].part[PP_SEND] == 10 * 100, "inside the house: the room counts as the scenery, and there is no creature-and-things or foreground piece");
+  // a slow piece shows in its own time, and in the picture's
+  goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10);
+  CHECK(pace[UI_WORLD].part[PP_MIC] == 10 * 7100 && pace[UI_WORLD].part[PP_NET] == 10 * 100 && pace[UI_WORLD].part[PP_TOUCH] == 10 * 100, "a microphone that takes 7 ms to answer: 7.1 ms under microphone, nothing more under its neighbours");
+  CHECK(pace[UI_WORLD].sum == 10 * 7 && pace[UI_WORLD].worst == 7, "and the whole picture is 7 ms");
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 330, "(still 33 ms apart: the pause makes up the rest)"); }
+  sim::micWaitMs = 40; paceClear();
+  { unsigned long t0 = sim::ms; pictures(10);
+    CHECK(sim::ms - t0 == 400 && pace[UI_WORLD].sum == 400 && pace[UI_WORLD].part[PP_MIC] == 10 * 40100, "a picture that takes 40 ms is followed at once by the next: no pause, and all of it counted"); }
+  sim::micWaitMs = 0;
+  // the microsecond clock starts over every 71.6 minutes on a board: no piece gets a giant time from that
+  { uint32_t nowUs = (uint32_t)(sim::ms * 1000UL + sim::usExtra);
+    sim::usExtra += (unsigned long)(uint32_t)(0u - nowUs) - 450;         // 450 µs before it starts over: that falls inside the next picture
+    paceClear(); pictures(3);
+    uint32_t after = (uint32_t)(sim::ms * 1000UL + sim::usExtra);
+    bool each = true; for (int k : MARKED) if (pace[UI_WORLD].part[k] != 3 * 100) each = false;
+    CHECK(after < 1000000u && each, "across the start-over of the microsecond clock every piece still gets its 100 µs"); }
+  // serial key P: the figures, the pieces, and a fresh start
+  goTo(UI_WORLD); run(100); sim::micWaitMs = 7; paceClear(); pictures(10); sim::serialOut.clear();
+  key('P');
+  CHECK(said("The picture is sent the usual way.") && said("the world: 7 ms on average, 7 at most, over 10 pictures"), "serial key P: how the picture is sent, and each screen's pictures as before");
+  CHECK(said("of that: keys and network 0.1, microphone 7.1, touch 0.1, other sensors 0.1, the world's rules 0.1, scenery 0.1, creature and things 0.1, foreground 0.1, cards 0.1, dimming 0.0, comparing 0.0, stretching 0.1, sending 0.1, the rest 0.1"),
+        "and under it where the time went, piece by piece, in milliseconds and tenths");
+  CHECK(said("Counting starts over now.") && pace[UI_WORLD].n == 1, "counting starts over, and the picture in which it was printed is left out (two loops since: one counted)");
+  sim::micWaitMs = 0;
+  goTo(UI_MENU); run(100); paceClear(); pictures(5); sim::serialOut.clear(); key('P');
+  CHECK(said("the menu:") && said("cards 0.2, dimming 0.1,") && !said("the world:"), "on the menu the dimming has a figure of its own");
+  // keys 2 and 1: the picture in strips, and back
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); key('2');
+  CHECK(stripsOn && said("The picture is now sent in strips") && said("Counting starts over now.") && pace[UI_WORLD].n == 1, "serial key 2: the picture goes in strips, and counting starts over");
+  paceClear(); pictures(10);
+  CHECK(pace[UI_WORLD].part[PP_STRETCH] == 10 * 103 * 100 && pace[UI_WORLD].part[PP_SEND] == 10 * 103 * 100 && sim::gwCalls == 103, "in strips: 103 strips a picture, each built and then sent, each timed");
+  sim::serialOut.clear(); key('P');
+  CHECK(said("The picture is sent in strips (the trial way).") && said("stretching 10.3, sending 10.3,"), "and P says which way the figures were taken");
+  sim::serialOut.clear(); key('1');
+  CHECK(!stripsOn && said("The picture is now sent the usual way") && pace[UI_WORLD].n == 1, "serial key 1: the usual way again, counting from zero");
+  pictures(3); CHECK(sim::gwCalls == 1, "(one send a picture)");
+  key('2'); CHECK(stripsOn, "(strips on)");
+  sim::usPerCall = 0;
+  boot(); run(300);
+  CHECK(!stripsOn && !stripsOnAsShipped, "a restart always begins the usual way: the trial never outlasts one");
+}
+
+static void t_v1113_touchlog() {
+  slideBoot(3); slideOn = false;
+  CHECK(!touchLogOn, "as the sketch is built, touches are not printed");
+  run(100); paceReset(); paceSkip = false; sim::serialOut.clear();
+  const TouchTally& t = touchTally;
+  // a tap, ended by the chip's word
+  tap(200, 40);
+  CHECK(t.downs == 1 && t.taps == 1 && t.lifts == 1 && t.timeouts == 0 && t.quick == 0 && t.swipes == 0 && t.holds == 0 && t.rubs == 0, "a tap: one finger down, one tap, gone on the chip's word");
+  CHECK(!said("Touch:"), "and nothing is printed about it while the log is off");
+  // the same touch with the log on
+  key('3');
+  CHECK(touchLogOn && said("Touch log on"), "serial key 3 switches the touch log on");
+  sim::serialOut.clear(); tap(200, 40);
+  CHECK(said("Touch: finger down at 200,40 (the world)") && said("(the chip said so): a tap at 200,40"), "a tap is printed as it lands and as it ends: where, on which screen, and what it was taken for");
+  CHECK(t.downs == 2 && t.taps == 2 && t.lifts == 2, "(and counted)");
+  // a finger that goes without the chip saying so: taken as gone after 150 ms of silence
+  sim::serialOut.clear(); touchAt(200, 40); run(70); sim::tDown = false; run(400);
+  CHECK(t.downs == 3 && t.taps == 3 && t.timeouts == 1 && t.lifts == 2 && said("(no word from the chip for 150 ms): a tap at 200,40"), "a finger the chip never reports as gone: a tap after 150 ms without word, and counted as such");
+  CHECK(t.silent >= 4, "the readings that gave nothing while it was still taken as down are counted");
+  // a tap so quick that only the lift is seen
+  sim::serialOut.clear(); sim::tX = scr(200); sim::tY = scr(40); sim::tLift = true; run(100);
+  CHECK(t.quick == 1 && t.downs == 3 && said("Touch: a tap at 200,40 so quick that only the lift was seen (the world)"), "a tap between two readings: counted and printed as seen only by its lift");
+  // a swipe, a long press, petting
+  sim::serialOut.clear(); goTo(UI_FRIENDS); run(100); swipe(160, 120, 60, 120, 200);
+  CHECK(t.swipes == 1 && said("Touch: finger down at 160,120 (Friends)") && said("a swipe of -100,0 from 160,120"), "a swipe: how far, from where, on which screen");
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); holdAt(200, 40, 1100);
+  CHECK(ui == UI_MENU && t.holds == 1 && said(": a long press") && said("the long press, already done"), "a long press: printed when it fires (the menu opens), and when the finger goes");
+  goTo(UI_WORLD); run(100); sim::serialOut.clear(); rub(1500);
+  CHECK(t.rubs == 1 && said("petting"), "petting is counted once for the touch, however many strokes it had");
+  CHECK(t.downs == t.taps + t.swipes + t.holds + t.rubs && t.downs == 6, "every finished touch is exactly one of a tap, a swipe, a long press or petting");
+  // the longest wait between two readings of a finger: the pictures are 33 ms apart here; one slow picture shows
+  CHECK(t.gapMax == 33, "the longest wait between two readings of a finger: 33 ms, the time between pictures");
+  touchAt(200, 40); run(70); sim::micWaitMs = 120; run(1); sim::micWaitMs = 0; run(70); lift(); run(130);
+  CHECK(t.gapMax == 120, "one slow picture while a finger is down: the wait is 120 ms, and says so");
+  // one reading that gives nothing in the middle of a touch does not end it when pictures come every 33 ms
+  { uint32_t taps0 = t.taps, downs0 = t.downs, silent0 = t.silent;
+    touchAt(200, 40); run(70); sim::tMute = 1; run(70); lift(); run(130);
+    CHECK(t.downs == downs0 + 1 && t.taps == taps0 + 1 && t.silent == silent0 + 1, "a single reading with no word in mid-touch: counted, and the touch is still one tap"); }
+  // P prints the tally and starts it over
+  sim::serialOut.clear(); key('P');
+  CHECK(said("Touches: 8 fingers down, which made 5 taps, 1 swipes, 1 long presses and 1 pettings; 1 more taps were so quick that only the lift was seen."), "serial key P prints the tally: fingers down, and what they were taken for");
+  CHECK(said("A finger was taken as gone 7 times on the touch chip's word and 1 times after 150 ms without word.") && said("The longest wait between two readings of a finger was 120 ms."), "and how the fingers were seen to go, and the longest wait");
+  CHECK(t.downs == 0 && t.taps == 0 && t.gapMax == 0, "then it starts over");
+  sim::serialOut.clear(); key('P');
+  CHECK(!said("Touches:"), "with no touches since, P says nothing about them");
+  // off again
+  sim::serialOut.clear(); key('3');
+  CHECK(!touchLogOn && said("Touch log off."), "key 3 again switches the log off");
+  sim::serialOut.clear(); tap(200, 40); CHECK(!said("Touch:") && t.taps == 1, "(nothing printed; still counted)");
+  key('3'); boot(); run(300);
+  CHECK(!touchLogOn, "and a restart switches it off too");
+}
+
+// What the glass must show for the canvas as it stands: each of its 412x412 dots is the canvas dot the map names
+static std::vector<uint16_t> glassWanted() {
+  std::vector<uint16_t> g(412 * 412);
+  for (int y = 0; y < 412; y++) for (int x = 0; x < 412; x++) { uint16_t v = cbuf[mapXY[y] * 240 + mapXY[x]]; g[y * 412 + x] = (uint16_t)((v >> 8) | (v << 8)); }
+  return g;
+}
+static long glassWrong(const std::vector<uint16_t>& want) { long n = 0; for (size_t i = 0; i < want.size(); i++) if (sim::glass[i] != want[i]) n++; return n; }
+static void t_v1113_strips() {
+  CHECK(!stripsOnAsShipped, "as the sketch is built the picture is sent the usual way: strips are a trial, switched on from the bench");
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
+  // the canvas as it stands, sent both ways without drawing anything in between
+  long usualWrong = 0, stripWrong = 0, frameFaults = 0; int shown = 0;
+  auto bothWays = [&]() {
+    for (int zoom = 0; zoom < 2; zoom++) {
+      viewZoom = zoom; buildMap();
+      std::vector<uint16_t> want = glassWanted();
+      stripsOn = false; std::fill(sim::glass.begin(), sim::glass.end(), (uint16_t)0xDEAD);
+      long f0 = sim::frames; presentFrame();
+      usualWrong += glassWrong(want); if (sim::frames != f0 + 1 || sim::gwCalls != 1) frameFaults++;
+      uint32_t sumUsual = sim::frameSum;
+      stripsOn = true; std::fill(sim::glass.begin(), sim::glass.end(), (uint16_t)0xDEAD);
+      f0 = sim::frames; presentFrame();
+      stripWrong += glassWrong(want); if (sim::frames != f0 + 1 || sim::gwCalls != 103 || sim::frameSum != sumUsual) frameFaults++;
+      stripsOn = false;
+    }
+    viewZoom = false; buildMap(); shown++;
+  };
+  for (int sc = 0; sc < SC_COUNT; sc++) for (Weather w : { W_CLEAR, W_RAIN, W_SNOW }) { goTo(UI_WORLD); setScene(sc); setWeather(w); labelUntil = 0; run(400); bothWays(); }
+  setScene(0); setWeather(W_CLEAR);
+  for (UiMode m : { UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) { goTo(m); run(100); if (ui == m) bothWays(); }
+  goTo(UI_WORLD); run(100); enterHouse(millis()); run(100); if (ui == UI_HOUSE) bothWays();
+  goTo(UI_WORLD); run(100);
+  for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 40503u + 977u);   // and a canvas on which no two neighbours are alike
+  bothWays();
+  for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(((i / 240) << 8) | (i % 240));   // and one where every dot names its own row and column
+  bothWays();
+  CHECK(shown == SC_COUNT * 3 + 6 + 1 + 2, "(twelve views of the world, the six cards, the house and two test patterns were sent)");
+  CHECK(usualWrong == 0, "(the usual way puts each canvas dot where the map says, whole and zoomed: the check's own idea of the glass holds)");
+  if (stripWrong) printf("      %ld dots of the glass differ when sent in strips\n", stripWrong);
+  CHECK(stripWrong == 0, "sent in strips, every one of the glass's 169,744 dots is the same as the usual way, for all of them, whole and zoomed");
+  CHECK(frameFaults == 0, "each is one whole picture: one send the usual way, 103 strips the other");
+  CHECK(sim::glassFaults == 0, "and nothing went to the screen out of turn");
+  // left on while it plays: one whole, right picture per loop
+  stripsOn = true; stillOn = false; goTo(UI_WORLD); run(100);   // (every picture sent: not sending an unchanged one is v0.11.14's, checked there)
+  { long wrong = 0; int whole = 0;
+    for (int i = 0; i < 150; i++) {
+      if (i == 40) goTo(UI_MENU);
+      if (i == 70) goTo(UI_FRIENDS);
+      if (i == 100) goTo(UI_WORLD);
+      if (i == 120) { viewZoom = true; buildMap(); }
+      long f0 = sim::frames; run(1);
+      if (sim::frames == f0 + 1 && sim::gwCalls == 103) whole++;
+      wrong += glassWrong(glassWanted());
+    }
+    viewZoom = false; buildMap();
+    CHECK(whole == 150 && wrong == 0 && sim::glassFaults == 0, "left on through the world, the menu, Friends and the zoomed view: 150 loops, 150 whole pictures, every dot right"); }
+  stripsOn = false; stillOn = true; run(100);
+  // (the rig does notice the screen being told things out of turn)
+  { sim::glassFaults = 0;
+    uint8_t two[4] = { 1, 2, 3, 4 };
+    tft->writeBytes(two, 4);                                             // dots with no window open
+    long a = sim::glassFaults;
+    tft->startWrite(); tft->writeAddrWindow(0, 0, OUT_PX, OUT_PX); tft->writeBytes(two, 4); tft->endWrite();   // a picture cut short
+    long b = sim::glassFaults;
+    tft->startWrite(); tft->writeAddrWindow(2, 0, 8, 1); tft->writeBytes(two, 3); tft->endWrite();            // columns not in fours, half a dot, and short
+    CHECK(a == 1 && b == 2 && sim::glassFaults >= 5, "(the rig counts dots sent with no window, a picture cut short, columns not in fours and half a dot)");
+    sim::glassFaults = 0; sim::glassWhy.clear(); }
+  run(100);
+  CHECK(sim::glassFaults == 0, "(and the next pictures go out cleanly)");
+  sim::glassOn = false;
+}
+
+// ---------- v0.11.14: less work behind a card that covers the glass ----------
+static uint64_t mix(uint64_t h, uint64_t v) { h ^= v; h *= 1099511628211ULL; return h; }
+static uint64_t bitsOf(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+// The picture and the state of the world, boiled down to one number
+static uint64_t worldDigest() {
+  uint64_t h = 1469598103934665603ULL;
+  for (int i = 0; i < 240 * 240; i++) h = mix(h, cbuf[i]);
+  h = mix(h, bitsOf(pet.x)); h = mix(h, (uint64_t)pet.dir); h = mix(h, (uint64_t)pet.mode); h = mix(h, bitsOf(pet.tx)); h = mix(h, (uint64_t)pet.nextAt);
+  for (auto& c : clouds) h = mix(h, bitsOf(c.x));
+  for (int i = 0; i < NPART; i++) { h = mix(h, bitsOf(parts[i].x)); h = mix(h, bitsOf(parts[i].y)); h = mix(h, bitsOf(parts[i].v)); }
+  for (auto& f : fx) { h = mix(h, f.on); h = mix(h, bitsOf(f.x)); h = mix(h, bitsOf(f.y)); h = mix(h, bitsOf(f.life)); }
+  h = mix(h, ball.on); h = mix(h, bitsOf(ball.x)); h = mix(h, bitsOf(ball.y));
+  h = mix(h, bitsOf(needFood)); h = mix(h, bitsOf(needFun)); h = mix(h, bitsOf(needLove)); h = mix(h, bitsOf(xpF));
+  h = mix(h, (uint64_t)weather); h = mix(h, (uint64_t)ui); h = mix(h, (uint64_t)sim::ms); h = mix(h, bitsOf(dayHour));
+  return h;
+}
+// A few minutes of use that goes in and out of every card while the weather turns, mail comes in and things are
+// tapped: one digest after every loop, and at the end the next number the random generator would give
+static std::vector<uint64_t> cardsScenario(long* hiddenLoops, long* paintedHidden) {
+  std::vector<uint64_t> d;
+  long hid = 0, painted = 0;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) {
+    long p0 = sim::dotsPainted; run(1);
+    bool full = cardDepth(ui) >= 2 && slideWas == 0;
+    if (full) { hid++; painted += sim::dotsPainted - p0; }
+    d.push_back(worldDigest()); } };
+  setWeather(W_RAIN); goTo(UI_WORLD); loops(40);
+  goTo(UI_FRIENDS); loops(45);
+  msgAdd("BBBBBB", MK_SNACK, MSG_UNREAD, epochNow() - 60); loops(20);             // mail comes in while Friends is open
+  friendsPick(FR_MAIL); loops(40);
+  friendsPick(FR_SEND); loops(30);
+  sendKind(MK_WAVE); loops(40);                                                  // something is sent from there
+  goTo(UI_WORLD); setWeather(W_STORM); loops(60);
+  goTo(UI_LOOK); loops(50);
+  setWeather(W_SNOW); loops(30);                                                 // the weather turns behind the card
+  goTo(UI_MENU); loops(30);
+  menuPick(MI_FRIENDS); loops(40);
+  sim::pwrKey = true; run(150); sim::pwrKey = false; loops(50);                  // PWR: home
+  setWeather(W_FOG); loops(30);
+  enterHouse(millis()); loops(30);
+  goTo(UI_WORLD); loops(20);
+  goTo(UI_STATUS); loops(25);
+  goTo(UI_THREAD); loops(35);
+  tap(200, 40); loops(20);
+  goTo(UI_SEND); loops(25);
+  goTo(UI_WORLD); setWeather(W_CLEAR); loops(60);
+  d.push_back((uint64_t)rand());
+  if (hiddenLoops) *hiddenLoops = hid;
+  if (paintedHidden) *paintedHidden = painted;
+  return d;
+}
+// The same scenario twice from the very same start (a copy of this process runs it one way, then this one the
+// other): the place where the two courses first differ, or -1 when every loop's picture and state are the same
+static long twoCourses(bool slides, long* hidLoops, long* paintedOn, long* paintedOff) {
+  std::string path = sim::dir + "/course_off.bin";
+  slideOn = slides;
+  fflush(stdout);
+  pid_t pid = fork();
+  if (pid == 0) {
+    hideOn = false;
+    long hid = 0, painted = 0;
+    std::vector<uint64_t> d = cardsScenario(&hid, &painted);
+    d.push_back((uint64_t)hid); d.push_back((uint64_t)painted);
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f) { fwrite(d.data(), 8, d.size(), f); fclose(f); }
+    _exit(0);
+  }
+  int status = 0; waitpid(pid, &status, 0);
+  std::vector<uint64_t> off;
+  { FILE* f = fopen(path.c_str(), "rb"); uint64_t v; if (f) { while (fread(&v, 8, 1, f) == 1) off.push_back(v); fclose(f); } }
+  hideOn = true;
+  long hid = 0, painted = 0;
+  std::vector<uint64_t> on = cardsScenario(&hid, &painted);
+  if (off.size() != on.size() + 2) return -2;
+  if (hidLoops) *hidLoops = hid;
+  if (paintedOn) *paintedOn = painted;
+  if (paintedOff) *paintedOff = (long)off[off.size() - 1];
+  if ((long)off[off.size() - 2] != hid) return -3;
+  for (size_t i = 0; i < on.size(); i++) if (on[i] != off[i]) return (long)i;
+  return -1;
+}
+static void t_v1114_hidden() {
+  slideBoot(3); slideOn = false;
+  CHECK(hideOn && stillOn && !drawOff, "as the sketch is built, the world is not painted behind a card that covers the glass");
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // which pictures count as covered: the four cards at rest, and nothing else
+  { int right = 0;
+    for (UiMode m : { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) { goTo(m); run(100); if (worldHidden(millis()) == (m == UI_LOOK || m == UI_FRIENDS || m == UI_THREAD || m == UI_SEND)) right++; }
+    goTo(UI_WORLD); run(100); enterHouse(millis()); run(100);
+    CHECK(right == 7 && ui == UI_HOUSE && !worldHidden(millis()), "Character, Friends, the mail and the things to send cover the glass; the world, the menu, the status card and the house do not");
+    goTo(UI_WORLD); run(100); }
+  // far fewer dots are painted, and the sky is one of the things left out
+  { long on = 0, off = 0;
+    goTo(UI_FRIENDS); run(100);
+    sim::dotsPainted = 0; pictures(10); on = sim::dotsPainted;
+    hideOn = false; sim::dotsPainted = 0; pictures(10); off = sim::dotsPainted; hideOn = true;
+    printf("      Friends, ten pictures: %ld dots painted with the world left out, %ld with it painted\n", on, off);
+    CHECK(on > 10 * 57600 && off - on >= 10 * 57600, "on Friends at least a whole canvas fewer dots are painted per picture (the sky alone is one), and the card still paints every dot");
+    goTo(UI_WORLD); run(100);
+    sim::dotsPainted = 0; pictures(10); on = sim::dotsPainted;
+    hideOn = false; sim::dotsPainted = 0; pictures(10); off = sim::dotsPainted; hideOn = true;
+    CHECK(on > 10 * 57600 && labs(on - off) < 3000, "in the world itself nothing is left out"); }
+  // the card really does paint every dot: a canvas scribbled on beforehand shows none of the scribble
+  { int left = 0;
+    for (UiMode m : { UI_LOOK, UI_FRIENDS, UI_THREAD, UI_SEND }) {
+      goTo(m); run(100);
+      for (int i = 0; i < 240 * 240; i++) cbuf[i] = 0xB5A7;
+      pictures(1);
+      for (int i = 0; i < 240 * 240; i++) if (cbuf[i] == 0xB5A7) left++;
+    }
+    CHECK(left == 0, "each of the four cards paints every dot of the canvas (a scribble put there first is gone after one picture)");
+    goTo(UI_WORLD); run(100); }
+  // with painting switched off, not one of the drawing helpers changes a dot (and with it on, each one does)
+  { goTo(UI_WORLD); run(100);
+    const size_t BYTES = 240 * 240 * 2;
+    std::vector<uint16_t> blank(240 * 240, 0x1234);
+    const Col red = { 255, 40, 40 };
+    struct H { const char* name; void (*go)(Col); };
+    const H helpers[] = {
+      { "fRect", [](Col c) { fRect(40, 40, 60, 30, c); } }, { "fCirc", [](Col c) { fCirc(120, 120, 20, c); } }, { "oCirc", [](Col c) { oCirc(120, 120, 20, c); } },
+      { "fEll", [](Col c) { fEll(120, 120, 30, 12, c); } }, { "fRR", [](Col c) { fRR(40, 40, 80, 40, 8, c); } }, { "fTri", [](Col c) { fTri(60, 60, 120, 60, 90, 120, c); } },
+      { "fArc", [](Col c) { fArc(120, 120, 20, 30, 0, 180, c); } }, { "dot", [](Col c) { dot(100, 100, c); } }, { "ln", [](Col c) { ln(20, 20, 200, 180, c); } },
+      { "lnThick", [](Col c) { lnThick(20, 30, 200, 190, c); } }, { "band", [](Col c) { band([](int) { return 150.0f; }, c); } },
+      { "blendPx", [](Col c) { for (int x = 50; x < 90; x++) blendPx(x, 77, (int)c.r, (int)c.g, (int)c.b, 200); } }, { "textAt", [](Col c) { canvas.setFont(&fonts::Font2); textAt("Hello", 120, 120, c); } },
+    };
+    int quiet = 0, paints = 0; std::string loud;
+    for (const H& h : helpers) {
+      memcpy(cbuf, blank.data(), BYTES); drawOff = true; h.go(red); drawOff = false;
+      if (memcmp(cbuf, blank.data(), BYTES) == 0) quiet++; else loud += std::string(" ") + h.name;
+      memcpy(cbuf, blank.data(), BYTES); h.go(red);
+      if (memcmp(cbuf, blank.data(), BYTES) != 0) paints++;
+    }
+    if (!loud.empty()) printf("      painted although painting was off:%s\n", loud.c_str());
+    CHECK(quiet == 13 && paints == 13, "the thirteen drawing helpers (boxes, circles, lines, the ground's bands, blended dots, text): each paints when painting is on and changes nothing when it is off");
+    run(100); }
+  // nothing at all of the world is painted there: in every picture the loop paints exactly as many dots as the card
+  // paints by itself, whatever is going on behind it (by day and by night: four scenes, eight kinds of weather, a
+  // bolt of lightning in the storm, the stars, and the creature asleep at home with its z's drifting up)
+  { long extra[2][2] = { { 0, 0 }, { 0, 0 } }; int asleepAtHome = 0, samples = 0; long least = 1L << 40;
+    for (int pass = 0; pass < 2; pass++) {
+      hideOn = pass == 0;
+      for (int night = 0; night < 2; night++) {
+        goTo(UI_WORLD); setHour(night ? 23.5f : 12.0f); run(3000);
+        for (int sc = 0; sc < SC_COUNT; sc++) {
+          ui = UI_WORLD; setScene(sc); setWeather(W_CLEAR); labelUntil = 0;
+          if (night) { pet.nextAt = millis(); run(45000); }                    // (a change of scene puts it outside, awake: give it time to go back to bed)
+          for (Weather w : { W_CLEAR, W_RAIN, W_SNOW, W_FOG, W_STORM, W_WIND, W_DUST, W_HOT }) {
+            ui = UI_WORLD; setWeather(w); labelUntil = 0; run(100);
+            goTo(UI_THREAD); labelUntil = 0; run(100);
+            for (int i = 0; i < 4; i++) {
+              if (w == W_STORM) flashUntil = millis() + 400;
+              sim::dotsPainted = 0; pictures(1); long inLoop = sim::dotsPainted;
+              sim::dotsPainted = 0; drawScreen(UI_THREAD, millis()); long own = sim::dotsPainted;   // the mail by itself, painted once more over the same picture
+              extra[pass][night] += labs(inLoop - own); samples++;
+              if (pass == 1 && inLoop - own < least) least = inLoop - own;
+              if (night && petInside && pet.mode == P_SLEEP) asleepAtHome++;
+            }
+          }
+        }
+      }
+    }
+    hideOn = true; goTo(UI_WORLD); setHour(12); setScene(0); setWeather(W_CLEAR); pet.nextAt = millis(); run(3000);
+    printf("      the mail, %d pictures: dots painted beyond the card's own: by day %ld, by night %ld; with the world painted never fewer than %ld more; asleep at home in %d of the night's\n", samples / 2, extra[0][0], extra[0][1], least, asleepAtHome / 2);
+    CHECK(asleepAtHome >= samples / 4, "(by night the creature is asleep in its house behind the card in most of those pictures)");
+    CHECK(extra[0][0] == 0 && extra[0][1] == 0, "under the mail, by day and by night, over every scene and eight kinds of weather: every picture paints exactly the card's own dots and not one of the world's");
+    CHECK(least >= 57600, "(with the world painted, every one of those pictures paints at least a canvas more)"); }
+  // the whole course of the toy is the same, picture for picture and state for state, with the world painted or not
+  { long hid = 0, pOn = 0, pOff = 0;
+    long at = twoCourses(false, &hid, &pOn, &pOff);
+    printf("      course: %ld loops behind a full card; dots painted in them: %ld left out, %ld painted\n", hid, pOn, pOff);
+    if (at != -1) printf("      the two courses differ first at loop %ld\n", at);
+    CHECK(at == -1, "a few minutes in and out of every card, with rain, storm, snow, fog, mail coming in and a wave sent: every loop's picture and the world's state are the same as with the world painted");
+    CHECK(hid > 300 && pOff - pOn > hid * 57600, "and in the loops behind a full card more than a canvas of dots is saved each time"); }
+}
+static void t_v1114_hidden_slides() {
+  slideBoot(3);
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // with slides switched on: while a card is on its way the world shows above it, so it has to be painted
+  slideOn = true; goTo(UI_WORLD); run(100);
+  { goTo(UI_FRIENDS); int seen = 0, hiddenWhileMoving = 0;
+    for (int i = 0; i < 12; i++) { bool h = worldHidden(millis()); run(1); if (slideWas) { seen++; if (h) hiddenWhileMoving++; } }
+    CHECK(seen >= 3 && hiddenWhileMoving == 0 && worldHidden(millis()), "with slides on, the world counts as showing in every picture in which the card is still moving, and as covered once it rests"); }
+  goTo(UI_WORLD); run(300);
+  long hid = 0, pOn = 0, pOff = 0;
+  long at = twoCourses(true, &hid, &pOn, &pOff);
+  if (at != -1) printf("      the two courses differ first at loop %ld\n", at);
+  CHECK(at == -1, "and the same few minutes with slides on: every loop's picture and state the same, world painted or not");
+  CHECK(hid > 200 && pOff - pOn > hid * 57600, "(with the saving in the loops where the card is at rest)");
+}
+
+static void t_v1114_still() {
+  slideBoot(3); slideOn = false;
+  msgAdd("BBBBBB", MK_HEART, MSG_UNREAD, epochNow() - 8000); msgAdd("BBBBBB", MK_WAVE, 0, epochNow() - 4000);
+  run(100);
+  // the sum that stands for a picture
+  { for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 40503u + 977u);
+    uint64_t a = canvasSum();
+    cbuf[1234] ^= 1; uint64_t b = canvasSum(); cbuf[1234] ^= 1;
+    std::swap(cbuf[100], cbuf[20000]); uint64_t c = canvasSum(); std::swap(cbuf[100], cbuf[20000]);
+    uint16_t first = cbuf[0]; memmove(cbuf, cbuf + 1, (240 * 240 - 1) * 2); cbuf[240 * 240 - 1] = first; uint64_t e = canvasSum();
+    CHECK(a != b && a != c && a != e && b != c, "the sum of a picture changes when one dot changes by the least amount, when two dots change places, and when everything moves along by one"); }
+  sim::glassOn = true; sim::glass.assign(412 * 412, 0); sim::glassFaults = 0; sim::glassWhy.clear();
+  long wrong = 0;
+  auto loops = [&](int n) { for (int i = 0; i < n; i++) { run(1); wrong += glassWrong(glassWanted()); } };
+  // a card with nothing moving on it: sent once, then left alone
+  goTo(UI_WORLD); loops(10);
+  goTo(UI_THREAD); loops(3); paceClear();
+  { long f0 = sim::frames; loops(30);
+    CHECK(sim::frames == f0 && pace[UI_THREAD].n == 30 && pace[UI_THREAD].unsent == 30, "the mail, with nothing changing: thirty loops and not one picture sent");
+    CHECK(pace[UI_THREAD].part[PP_STRETCH] == 0 && pace[UI_THREAD].part[PP_SEND] == 0, "so no time goes on stretching or sending");
+    CHECK(wrong == 0, "and the glass shows the mail all the while"); }
+  // the moment something on it changes, it is sent
+  { long f0 = sim::frames; msgAdd("BBBBBB", MK_BALL, MSG_UNREAD, epochNow() - 5); loops(1);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "a message comes in: the very next picture is sent");
+    f0 = sim::frames; loops(10);
+    CHECK(sim::frames == f0 && wrong == 0, "and then it rests again"); }
+  // the same canvas looks different on the glass once the view is zoomed: it has to go again
+  { long f0 = sim::frames; viewZoom = true; buildMap(); loops(1);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "the picture style is switched (key z): sent again, though the canvas is the same");
+    viewZoom = false; buildMap(); loops(2); CHECK(wrong == 0, "(and back)"); }
+  // whichever way pictures are sent
+  { stripsOn = true; long f0 = sim::frames; loops(8); long sentStrips = sim::frames - f0;
+    stripsOn = false; f0 = sim::frames; loops(8);
+    CHECK(sentStrips == 0 && sim::frames == f0 && wrong == 0, "switching between strips and the usual way sends nothing by itself: the glass already has the picture"); }
+  // leaving and coming back: the world's pictures in between mean the card has to be sent afresh
+  { goTo(UI_WORLD); loops(5); long f0 = sim::frames; goTo(UI_THREAD); loops(4);
+    CHECK(sim::frames == f0 + 1 && wrong == 0, "back from the world to the same mail: sent once more, then left alone"); }
+  // every screen, in and out, with a label over a card and a card that moves by itself
+  { goTo(UI_FRIENDS); loops(20); friendNoteSet("Slow down!", 400); loops(20);
+    goTo(UI_LOOK); loops(30); goTo(UI_SEND); loops(15); goTo(UI_MENU); loops(15); goTo(UI_STATUS); loops(15);
+    goTo(UI_WORLD); loops(15); enterHouse(millis()); loops(15); goTo(UI_WORLD); loops(10);
+    key('1'); wrong += glassWrong(glassWanted()); key('2'); wrong += glassWrong(glassWanted()); goTo(UI_FRIENDS); loops(20); key('1'); loops(5);
+    CHECK(wrong == 0 && sim::glassFaults == 0, "through every screen, with a note on a card, the Character screen's creature moving, and both ways of sending: after every loop the glass shows exactly the canvas"); }
+  // the world, the menu, the status card and the house are always sent
+  { int always = 0;
+    for (UiMode m : { UI_WORLD, UI_MENU, UI_STATUS }) { goTo(m); loops(3); long f0 = sim::frames; loops(10); if (sim::frames == f0 + 10) always++; }
+    goTo(UI_WORLD); loops(3); enterHouse(millis()); loops(3); long f0 = sim::frames; loops(10); if (sim::frames == f0 + 10) always++;
+    CHECK(always == 4 && wrong == 0, "the world, the menu, the status card and the house: a picture sent in every loop, as before");
+    goTo(UI_WORLD); loops(3); }
+  sim::glassOn = false;
+  // the stopwatch says so
+  sim::usPerCall = 100; goTo(UI_THREAD); run(200); paceClear(); pictures(10); sim::serialOut.clear(); key('P');
+  CHECK(said("the mail: 0 ms on average, 0 at most, over 10 pictures (10 of them not sent again: nothing had changed)"), "serial key P: how many of a screen's pictures were not sent again");
+  CHECK(said("cards 0.1, dimming 0.0, comparing 0.1, stretching 0.0, sending 0.0, the rest 0.1"), "and the comparing has its own figure, with nothing under stretching and sending");
+  sim::usPerCall = 0;
+  // serial key 4: both shortcuts off, to compare
+  goTo(UI_THREAD); run(200); sim::serialOut.clear(); key('4');
+  CHECK(!hideOn && !stillOn && said("the world is painted and every picture is sent"), "serial key 4 switches both shortcuts off");
+  { paceClear(); long f0 = sim::frames; long p0 = sim::dotsPainted; pictures(10);
+    CHECK(sim::frames == f0 + 10 && pace[UI_THREAD].unsent == 0 && sim::dotsPainted - p0 > 10 * 2 * 57600, "then every picture is sent and the world is painted under the mail again"); }
+  sim::serialOut.clear(); key('P'); CHECK(said("The shortcuts behind full cards are off (key 4)."), "P says when they are off");
+  sim::serialOut.clear(); key('4');
+  CHECK(hideOn && stillOn && said("not painted, and an unchanged picture is not sent again"), "key 4 again switches them back on");
+  key('4'); boot(); run(300);
+  CHECK(hideOn && stillOn, "and a restart always begins with them on");
+}
+
 // =====================================================================
 struct Test { const char* name; std::vector<void (*)()> boots; };
 static std::vector<Test> tests = {
@@ -3676,7 +5675,7 @@ static std::vector<Test> tests = {
   { "home: every scene and creature", { t_home_scenes } },
   { "home: shelters from storms", { t_home_storm } },
   { "home: game and charging at night", { t_home_game_and_snack } },
-  { "PWR button: tap = trick", { t_pwr_tap } },
+  { "PWR button: tap = menu (it was a trick until v0.11.5)", { t_pwr_tap } },
   { "PWR button: hold = off", { t_pwr_hold_off } },
   { "PWR button: switch-on press", { t_pwr_boot_press_ignored } },
   { "BOOT button: rescue only", { t_boot_button } },
@@ -3777,15 +5776,50 @@ static std::vector<Test> tests = {
   { "v0.11.1: the menu nub", { t_v111_nub, t_v111_nub2 } },
   { "v0.11.1: travel naps", { t_v111_travel, t_v111_travel2 } },
   { "pictures: v0.11.1", { t_pictures_v111 } },
+  { "v0.11.2: a unit that wiggles naps", { t_v112_wiggle } },
+  { "v0.11.2: every habit naps, music keeps them up", { t_v112_habit0, t_v112_habit1, t_v112_habit2, t_v112_habit3, t_v112_habit4 } },
+  { "v0.11.3: a setup network named for each unit", { t_v113_ssid_a, t_v113_ssid_b, t_v113_ssid_c } },
+  { "rig: real fonts", { t_rig_fonts } },
+  { "v0.11.5: round-screen rules, the sums", { t_v115_round_math } },
+  { "v0.11.5: round-screen rules, the checker", { t_v115_round_checker } },
+  { "v0.11.5: round-screen rules, where today's screens stand", { t_v115_round_audit } },
+  { "v0.11.5: the speech bubble shrinks", { t_v115_bubble } },
+  { "v0.11.5: tricks of its own", { t_v115_own_tricks } },
+  { "v0.11.5: no tricks of its own before setup", { t_v115_own_tricks_demo } },
+  { "v0.11.6: its kind settles after a week (and then is not shown)", { t_v116_kind_week } },
+  { "v0.11.6: Setup can still change its kind; a new owner gets a week", { t_v116_kind_setup, t_v116_kind_setup_b } },
+  { "v0.11.6: its kind, on a unit updated from v0.11.4", { t_v116_kind_update } },
+  { "v0.11.6: its kind before setup", { t_v116_kind_demo } },
+  { "v0.11.8: the menu, laid out", { t_v118_menu_layout } },
+  { "v0.11.8: the menu, what each thing does", { t_v118_menu_does } },
+  { "v0.11.9: the status card, a profile", { t_v119_profile } },
+  { "v0.11.9: the status card, taps", { t_v119_taps } },
+  { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
+  { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
+  { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
+  { "v0.11.11: Friends, the mail", { t_v1111_mail } },
+  { "v0.11.11: Friends, the things to send", { t_v1111_send } },
+  { "v0.11.12: cards rise", { t_v1112_rise } },
+  { "v0.11.12: cards leave, and lie on each other", { t_v1112_stack } },
+  { "v0.11.13: cards appear at once", { t_v1113_instant } },
+  { "v0.11.13: the dimming, from tables", { t_v1113_dim } },
+  { "v0.11.13: the stopwatch says where the time goes", { t_v1113_stopwatch } },
+  { "v0.11.13: the picture sent in strips", { t_v1113_strips } },
+  { "v0.11.13: the touch tally and log", { t_v1113_touchlog } },
+  { "v0.11.14: behind a card that covers the glass the world is not painted", { t_v1114_hidden, t_v1114_hidden_slides } },
+  { "v0.11.14: a picture that has not changed is not sent again", { t_v1114_still } },
 };
 
 int main(int argc, char** argv) {
   const char* only = argc > 1 ? argv[1] : nullptr;
+  const char* modEnv = getenv("GROUP_MOD"); const char* remEnv = getenv("GROUP_REM");   // GROUP_MOD=2 GROUP_REM=0 (and 1): every second group,
+  int mod = modEnv ? atoi(modEnv) : 0, rem = remEnv ? atoi(remEnv) : 0;                   // so a full run can be split over two cores
   int totalChecks = 0, totalFails = 0, crashed = 0;
   for (size_t ti = 0; ti < tests.size(); ti++) {
     Test& t = tests[ti];
     bool isSoak = strcmp(t.name, "soak") == 0;
     if (only ? strstr(t.name, only) == nullptr : (isSoak || strncmp(t.name, "pictures", 8) == 0)) continue;
+    if (mod > 1 && (int)(ti % (size_t)mod) != rem) continue;
     char dir[64]; snprintf(dir, sizeof(dir), "/tmp/simstate_%d_%zu", (int)getpid(), ti);
     std::string cmd = std::string("rm -rf ") + dir + " && mkdir -p " + dir; if (system(cmd.c_str()) != 0) return 2;
     printf("%s\n", t.name); fflush(stdout);
