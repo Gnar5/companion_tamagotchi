@@ -1,5 +1,11 @@
 // =====================================================================
-// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.18)
+// Desktop Companion — World v0.5 for the Waveshare ESP32-S3-Touch-LCD-1.46          (this file: v0.11.19)
+// (v0.11.19: privacy and security fixes, with nothing else changed. Every request checks the server's certificate,
+//            the weather and the place included, and there is no plain HTTP anywhere. With no city typed in, the
+//            rough place comes from the relay (WHERE_URL). A place is kept and sent to a tenth of a degree, and one
+//            kept from before is rounded at the first start. The setup page's WiFi network has a password, new
+//            each time, shown on the screen. What goes to the relay for the voice names a friend by its creature,
+//            never by its owner. No stored setting is renamed, moved or removed.)
 // (v0.11.18: the diary's first day. The time zone comes with the weather report, after the clock is set. A unit
 //            that has never had one (new, or after the gift-wrap reset) counted its days from Greenwich until the
 //            report was in, and west of Greenwich in the evening that is already tomorrow: its first moments were
@@ -252,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.18"
+#define FW_VERSION      "0.11.19"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -264,6 +270,12 @@
 // Friend waves go through a small relay (a Cloudflare Worker; see relay/ in the repository). "" = friends off.
 #ifndef RELAY_URL
 #define RELAY_URL       "https://companion-relay.crosscutanalytics.com"
+#endif
+// (v0.11.19) Where it asks roughly where it is, when no city was typed in: its own relay, over a connection whose
+// certificate is checked. The answer is a place to a tenth of a degree and a region's name, nothing finer.
+// (Before, a lookup service was asked over plain HTTP.)
+#ifndef WHERE_URL
+#define WHERE_URL       "https://companion-relay.crosscutanalytics.com/where"
 #endif
 #define FRIEND_CHECK_S  60        // while awake, it checks for waves this often (WiFi on for a few seconds each time)
 
@@ -582,7 +594,6 @@ volatile uint8_t netJob = 0;       // 0 idle, 1 running, 2 finished ok, 3 finish
 volatile bool wantResolveScene = false, wantTimeAway = false, wantHttpsTest = false;
 int netFails = 0;                  // failures in a row; each one waits longer before the next try
 int friendFails = 0;               // the same for visits to the relay (see friendRetryDelay)
-bool secureFirst = false;          // remember which kind of request worked last time
 String city = "", region = "", placeName = "", ownerName = "";
 String petName = "";               // the name its owner gave it on the setup page ("" = not named yet)
 bool voiceOn = true;               // "Let it talk" on the setup page: its own lines, and lines and tunes written for it through the relay
@@ -3864,6 +3875,20 @@ void friendShort(const char* id, char* out, size_t n) {
   strlcpy(out, "Friend", n);
 }
 
+// (v0.11.19) What a friend is called in what goes to the relay for the voice: its creature's own name, or the kind
+// of creature it is. Never its owner's name: a person's name is not handed on to the service that writes the lines.
+// (On the toy's own screen friends are named as ever: that goes nowhere.)
+void friendForVoice(const char* id, char* out, size_t n) {
+  for (int i = 0; i < friendN; i++) {
+    if (strcmp(friends[i].id, id) != 0) continue;
+    const char* kind = PET_NAME[friends[i].pet % PK_COUNT];
+    if (friends[i].pname[0]) strlcpy(out, friends[i].pname, n);
+    else snprintf(out, n, "%s %s", kind[0] == 'a' ? "an" : "a", kind);
+    return;
+  }
+  strlcpy(out, "a friend", n);
+}
+
 void friendNoteSet(const char* text, unsigned long ms) {
   strlcpy(friendNote, text, sizeof(friendNote));
   friendNoteUntil = millis() + ms;
@@ -4280,8 +4305,8 @@ bool recentText(const Recent& r, char* out, size_t n) {
     case EV_DIZZY:   strlcpy(out, "got shaken and went dizzy", n); break;
     case EV_GRUMPY:  strlcpy(out, "got poked a whole lot", n); break;
     case EV_TRICK:   strlcpy(out, "did a trick", n); break;
-    case EV_MSG_IN:  friendShort(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "got %s from %s" : "got a %s from %s", MSG_NAME[mk], who); break;
-    case EV_MSG_OUT: friendShort(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "sent %s %s" : "sent %s a %s", who, MSG_NAME[mk]); break;
+    case EV_MSG_IN:  friendForVoice(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "got %s from %s" : "got a %s from %s", MSG_NAME[mk], who); break;
+    case EV_MSG_OUT: friendForVoice(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "sent %s %s" : "sent %s a %s", who, MSG_NAME[mk]); break;
     case EV_WOKE:    strlcpy(out, "woke up from a nap", n); break;
     case EV_MORNING: strlcpy(out, "woke up for the day", n); break;
     case EV_CHARGE:  strlcpy(out, "got plugged in to charge", n); break;
@@ -6386,41 +6411,14 @@ String urlEncode(const String& in) {
   return out;
 }
 
-bool httpGetOnce(const String& url, String& body, bool secure) {
-  WiFiClient plain;
-  WiFiClientSecure tls;
-  HTTPClient http;
-  http.setConnectTimeout(6000);
-  http.setTimeout(8000);
-  bool began;
-  if (secure) {
-    tls.setInsecure();                     // weather data only; no certificate store on the device
-    tls.setHandshakeTimeout(8);            // seconds; the default is two minutes
-    began = http.begin(tls, url);
-  } else {
-    began = http.begin(plain, url);
-  }
-  if (!began) return false;
-  int code = http.GET();
-  if (code == 200) body = http.getString();
-  Serial.printf("GET %s -> %d\n", url.c_str(), code);
-  if (secure && code < 0) {                // say why the secure connection failed
-    char why[96] = "";
-    tls.lastError(why, sizeof(why));
-    Serial.printf("  secure connection error: %s (free memory %u)\n", why, (unsigned)ESP.getFreeHeap());
-  }
-  http.end();
-  return code == 200;
-}
+// (v0.11.19) Every request the toy makes checks the server's certificate: the weather, the place, the relay and
+// updates alike. There is no plain HTTP anywhere, and no request that takes a certificate on trust. If a checked
+// request fails, that thing is done without until the next visit: there is nothing to fall back to.
+bool httpsGetChecked(const String& url, String& body);    // (defined further down, with the update code)
 
-// hostAndPath has no "http://" in front. Tries plain and secure, starting with whichever worked last time.
-bool httpGet(const String& hostAndPath, String& body) {
-  for (int attempt = 0; attempt < 2; attempt++) {
-    bool secure = (attempt == 0) ? secureFirst : !secureFirst;
-    if (httpGetOnce(String(secure ? "https://" : "http://") + hostAndPath, body, secure)) { secureFirst = secure; return true; }
-  }
-  return false;
-}
+// A place rounded to a tenth of a degree (about 11 km, 7 miles): enough for a forecast, and all that is ever
+// kept or sent.
+static inline float tenth(float v) { return roundf(v * 10.0f) / 10.0f; }
 
 // Find "key": in json at or after `from`; returns the index of the value, or -1
 int jsonValueAt(const String& js, int from, const char* key) {
@@ -6484,40 +6482,44 @@ void resolveScene() {
 bool geocodeCity() {
   if (!city.length()) return false;
   String body;
-  String url = "geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + urlEncode(city);
-  if (!httpGet(url, body)) return false;
+  String url = "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + urlEncode(city);
+  if (!httpsGetChecked(url, body)) return false;
   int r = body.indexOf("\"results\"");
   if (r < 0) { Serial.println("City not found. Check the spelling in the setup screen."); return false; }
   float la, lo;
   if (!jsonNumber(body, r, "latitude", la) || !jsonNumber(body, r, "longitude", lo)) return false;
-  lat = la; lon = lo; haveLoc = true;
+  lat = tenth(la); lon = tenth(lo); haveLoc = true;
   String name = city;
   jsonString(body, r, "name", name);
   region = "";
   jsonString(body, r, "admin1", region);
   prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); prefs.putBool("haveLoc", true);
   prefs.putString("region", region);
-  Serial.printf("Location: %s, %s (%.3f, %.3f)\n", name.c_str(), region.c_str(), lat, lon);
+  Serial.printf("Location: %s, %s (%.1f, %.1f)\n", name.c_str(), region.c_str(), lat, lon);
   wantResolveScene = true;
   return true;
 }
 
-// No city typed in: ask a lookup service roughly where this internet connection is.
-// City-level accuracy. Phone hotspots and VPNs can land in the wrong town.
+// No city typed in: ask the relay roughly where this internet connection is (v0.11.19; see WHERE_URL).
+// The answer is "ok", then "p <latitude> <longitude> <region>", already rounded to a tenth of a degree.
+// Phone hotspots and VPNs can land in the wrong town. If it cannot be asked, the place it had before stays.
 bool locateByInternet() {
   String body;
-  if (!httpGetOnce("http://ip-api.com/json/?fields=status,city,regionName,lat,lon", body, false)) return false;
-  String status;
-  if (!jsonString(body, 0, "status", status) || status != "success") return false;
-  float la, lo;
-  if (!jsonNumber(body, 0, "lat", la) || !jsonNumber(body, 0, "lon", lo)) return false;
-  lat = la; lon = lo; haveLoc = true; locatedThisBoot = true;
-  placeName = ""; region = "";
-  jsonString(body, 0, "city", placeName);
-  jsonString(body, 0, "regionName", region);
+  if (!httpsGetChecked(WHERE_URL, body)) return false;
+  int p = body.indexOf("\np ");
+  if (body.indexOf("ok") != 0 || p < 0) return false;
+  float la = 0, lo = 0; int used = 0;
+  if (sscanf(body.c_str() + p + 3, "%f %f%n", &la, &lo, &used) < 2) return false;
+  if (!(la >= -90 && la <= 90 && lo >= -180 && lo <= 180)) return false;
+  String rg = body.substring(p + 3 + used);
+  int nl = rg.indexOf('\n');
+  if (nl >= 0) rg = rg.substring(0, nl);
+  rg.trim();
+  lat = tenth(la); lon = tenth(lo); haveLoc = true; locatedThisBoot = true;
+  placeName = ""; region = rg;
   prefs.putFloat("lat", lat); prefs.putFloat("lon", lon); prefs.putBool("haveLoc", true);
   prefs.putString("region", region);
-  Serial.printf("Found location from the internet connection: %s, %s (%.3f, %.3f)\n", placeName.c_str(), region.c_str(), lat, lon);
+  Serial.printf("Found roughly where this internet connection is: %s (%.1f, %.1f)\n", region.c_str(), lat, lon);
   wantResolveScene = true;
   return true;
 }
@@ -6546,10 +6548,10 @@ Weather pickWeather() {
 bool fetchWeather() {
   if (!haveLoc) return false;
   String body;
-  String url = "api.open-meteo.com/v1/forecast?latitude=" + String(lat, 4) + "&longitude=" + String(lon, 4) +
+  String url = "https://api.open-meteo.com/v1/forecast?latitude=" + String(tenth(lat), 1) + "&longitude=" + String(tenth(lon), 1) +
                "&current=temperature_2m,weather_code,wind_speed_10m,wind_gusts_10m"
                "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=auto";
-  if (!httpGet(url, body)) return false;
+  if (!httpsGetChecked(url, body)) return false;
   float v;
   if (jsonNumber(body, 0, "utc_offset_seconds", v)) {
     if (!zoneOK) wantZoneFirst = true;                             // (v0.11.18) its first time zone: see diaryZoneFirst
@@ -6837,7 +6839,7 @@ void httpsTest() {
   for (int i = 0; i < 2; i++) {
     String body;
     unsigned long t0 = millis();
-    bool ok = httpGetOnce(urls[i], body, true);
+    bool ok = httpsGetChecked(urls[i], body);            // (v0.11.19) with the certificate checked, as every request is now
     Serial.printf("SECURE TEST %d (%s): %s in %lu ms, %u bytes, free memory %u, task stack left %u\n", i + 1, names[i],
                   ok ? "PASS" : "FAIL", (unsigned long)(millis() - t0), (unsigned)body.length(),
                   (unsigned)ESP.getFreeHeap(), (unsigned)uxTaskGetStackHighWaterMark(nullptr));
@@ -7118,10 +7120,46 @@ void drawSetupScreen(const char* line1, const char* line2, const char* line3) {
   blNow = BRIGHT_DAY;
 }
 
+// (v0.11.19) The setup page's own WiFi network has a password, so that only someone who can read this toy's screen
+// can join it and see the page (which shows the names, city and birthday typed in before). It is made up afresh
+// every time the setup page opens, from the chip's random-number source, and is kept nowhere: when the page
+// closes it is gone. Nine characters as shown, hyphen included; letters and digits that cannot be mistaken for
+// one another (no 0 or o, 1, l or i).
+char apPass[12] = "";
+void newApPass() {
+  static const char ABC[] = "abcdefghjkmnpqrstuvwxyz23456789";      // 31 of them: 8 make about 40 bits
+  for (int i = 0; i < 9; i++) apPass[i] = (i == 4) ? '-' : ABC[esp_random() % 31];
+  apPass[9] = 0;
+}
+// The screen while the setup page is open: which network to join, and its password, large
+void drawSetupJoin() {
+  canvas.fillScreen(canvas.color565(16, 20, 40));
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(canvas.color565(255, 194, 77));
+  canvas.setFont(&fonts::Font4);
+  canvas.drawString("Setup", 120, 50);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setFont(&fonts::Font2);
+  canvas.drawString("On your phone, join WiFi:", 120, 80);
+  canvas.setTextColor(canvas.color565(120, 220, 200));
+  canvas.drawString(apName, 120, 100);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.drawString("Password:", 120, 124);
+  canvas.setTextColor(canvas.color565(120, 220, 200));
+  canvas.setFont(&fonts::Font4);
+  canvas.drawString(apPass, 120, 148);
+  canvas.setTextColor(TFT_WHITE);
+  canvas.setFont(&fonts::Font2);
+  canvas.drawString("then follow the page", 120, 178);
+  presentFrame();
+  ledcWrite(PIN_BL, (uint32_t)(BRIGHT_DAY * 10.23f));
+  blNow = BRIGHT_DAY;
+}
+
 void onPortalStarted(WiFiManager* m) {
   (void)m;
-  drawSetupScreen("On your phone, join WiFi:", apName, "then follow the page");
-  Serial.printf("Setup screen is up. Join the WiFi network \"%s\" on a phone.\n", apName);
+  drawSetupJoin();
+  Serial.printf("Setup screen is up. Join the WiFi network \"%s\" on a phone. Its password is on the toy's screen.\n", apName);
 }
 
 void onParamsSaved() {
@@ -7165,7 +7203,9 @@ bool runPortal(bool force) {
   wm.setConnectTimeout(20);
   // If a network is already saved, don't sit on the setup screen when it's just out of range
   wm.setEnableConfigPortal(force || !wm.getWiFiIsSaved());
-  bool ok = force ? wm.startConfigPortal(apName) : wm.autoConnect(apName);
+  newApPass();                                           // (v0.11.19) a fresh password for the setup network, shown on the screen
+  bool ok = force ? wm.startConfigPortal(apName, apPass) : wm.autoConnect(apName, apPass);
+  apPass[0] = 0;
   haveWifi = ok || wm.getWiFiIsSaved();
   return ok;
 }
@@ -7398,6 +7438,10 @@ void setup() {
   region = prefs.getString("region", "");
   lat = prefs.getFloat("lat", 0); lon = prefs.getFloat("lon", 0);
   haveLoc = prefs.getBool("haveLoc", false);
+  if (haveLoc && (lat != tenth(lat) || lon != tenth(lon))) {      // (v0.11.19) a place kept from before to four decimals is rounded
+    lat = tenth(lat); lon = tenth(lon);                            // to a tenth of a degree, once, where it is kept as well
+    prefs.putFloat("lat", lat); prefs.putFloat("lon", lon);
+  }
   utcOffset = prefs.getLong("utcOff", 0);
   zoneOK = prefs.isKey("utcOff");          // (v0.11.18) false on a new unit and after the gift-wrap reset, until the first weather report
   needFood = prefs.getFloat("food", 82); needFun = prefs.getFloat("fun", 82); needLove = prefs.getFloat("love", 82);

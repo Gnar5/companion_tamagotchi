@@ -22,6 +22,7 @@ Address: `https://companion-relay.crosscutanalytics.com`
 | Method and path | Does |
 |---|---|
 | `GET /` | Answers `companion relay ok`. A health check |
+| `GET /where` | (Dec 21, for firmware v0.11.19 on) Roughly where the asking internet connection is: `ok`, then `p <lat> <lon> <region>`, the numbers rounded to a tenth of a degree. From Cloudflare's estimate for the request; nothing stored or logged; no unit ID. `404 err unknown` with no estimate, `405` for anything but GET. The app has no use for it |
 | `POST /sync` | Everything else. One call does all of: check in, send messages, collect messages, get the roster, get lines to say |
 | anything else | `404 err not found`. `GET /sync` answers `405 err use POST` |
 
@@ -126,8 +127,12 @@ w 0A1B2C 1 0
   the relay makes one call to an AI model (Claude Haiku) and returns lines, a tune, and reactions.
 - At most 40 model calls per unit per day.
 - **Sent to the model:** creature kind and name, a personality word, mood, weather, hour, scene, level,
-  season, owner's first name, friends' names and creatures, its last 12 lines, and up to five fixed-wording
-  events from the last three hours. No unit ID, no location, no sound.
+  season, its own owner's first name, friends' creatures ("Biscuit the kitten", or "a kitten"), its last 12
+  lines, and up to five fixed-wording events from the last three hours. No unit ID, no location, no sound.
+- **No other owner's name goes to the model** (Dec 21): the relay swaps in the friend's creature wherever one
+  appears in reported events or earlier lines, so this holds for firmware older than v0.11.19 too. A friend
+  whose owner has talking switched off (`tk=0`) is described only as "a friend". A unit with `tk=0` causes no
+  model call.
 - **Every line is checked before a unit sees it:** plain letters, 44 characters, and four word lists (never
   say; needy; prying; pushy), plus no repeats. A failed line is logged with the reason and not sent.
 - Three off switches: the owner's tick box (`tk=0`), the relay's per-unit list, and one setting that silences

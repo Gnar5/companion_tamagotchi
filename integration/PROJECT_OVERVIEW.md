@@ -90,8 +90,8 @@ What the toy talks to today, all over its own WiFi:
 | Service | For | Notes |
 |---|---|---|
 | NTP (`pool.ntp.org`, `time.nist.gov`) | the clock | UTC; the offset comes with the weather |
-| `ip-api.com` (plain HTTP) | roughly where it is, when no city was typed in | city-level; this is how it "follows you when you travel" |
-| `api.open-meteo.com` | weather and UTC offset | every 20 minutes while awake |
+| the relay's `GET /where` | roughly where it is, when no city was typed in | a tenth of a degree, certificate checked (v0.11.19); this is how it "follows you when you travel". Up to v0.11.18: `ip-api.com` over plain HTTP |
+| `api.open-meteo.com` | weather and UTC offset | every 20 minutes while awake; certificate checked and the place sent to a tenth of a degree (v0.11.19). Up to v0.11.18: any certificate accepted, plain HTTP as a fallback, four decimals |
 | `raw.githubusercontent.com/.../ota/` | update manifest and firmware file | certificate checked |
 | `companion-relay.crosscutanalytics.com` | friends, voice, telemetry | certificate checked; see `RELAY_API.md` |
 
@@ -108,7 +108,8 @@ What the toy talks to today, all over its own WiFi:
 - **A voice:** short lines in a speech bubble, written by an AI model through the relay and checked against
   strict lists, plus 181 handwritten lines of its own. Each owner can switch it off.
 - **A diary:** since v0.11.1 it records firsts, counts, a line a day and dated moments. Nothing shows it yet.
-- **Setup:** the toy opens a WiFi network named `Companion-Setup-<unit ID>` with a captive page: WiFi, city,
+- **Setup:** the toy opens a WiFi network named `Companion-Setup-<unit ID>` (from v0.11.19 with a password,
+  new each time and shown on the toy's screen) with a captive page: WiFi, city,
   owner's first name, birthday, the creature's name, scene, "Let it talk".
 - **Updates over the air,** staged to named units.
 
