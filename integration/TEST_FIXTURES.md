@@ -5,7 +5,7 @@ both sides' framing and signing against the same bytes.
 
 | File | What | Source |
 |---|---|---|
-| `fixtures/relay_sync_v1.json` | 17 real requests to the relay as deployed, with the real answers | **Captured** by running `relay/src/index.js` locally |
+| `fixtures/relay_sync_v1.json` | 22 real requests to the relay, with the real answers | **Captured** by running `relay/src/index.js` locally (`relay/test/capture_fixtures.mjs`) |
 | `fixtures/ble_v1.json` | The proposed Bluetooth protocol: the Info value, 49 messages, framing examples, sealed relay envelopes with their signatures, a grant, and 9 scenarios | **Generated** by `tools/make_fixtures.py`, which checks itself |
 
 Unit IDs (`0A1B2C`, `0D4E5F`, `0F6A7B`), keys and names in both files are made up. They are not real units.
@@ -205,7 +205,7 @@ manage
 
 `mac` = `cbd5ae4ed49f3fecfa0a9b57a6a301237eab1e1398a6e73212925ae87986ae64` with the same key.
 
-## 7. The relay as deployed (v1)
+## 7. The relay today (v1)
 
 `fixtures/relay_sync_v1.json` holds each request body and the exact answer. Summary:
 
@@ -226,6 +226,9 @@ manage
 | Malformed unit / key | 400 | `err bad unit` / `err bad key` |
 | Body over 2,000 characters | 400 | `err too long` |
 | Unknown path / wrong method | 404 / 405 | `err not found` / `err use POST` |
+| Seven waiting for one unit (sent in two calls, five then two) | 200 | the roster, then the six oldest: `w 0A1B2C 0 0` to `w 0A1B2C 5 0` |
+| Its next call | 200 | the roster, then the seventh: `w 0A1B2C 0 0` |
+| The call after | 200 | the roster only |
 
 The app does not call `/sync`. These are here because a simulated Companion that carries real-looking
 traffic is more convincing than one that does not, and because they show the line format the sealed

@@ -3,8 +3,10 @@
 The relay is a Cloudflare Worker with a D1 database: `relay/src/index.js`, about 570 lines. Every unit talks
 to it over HTTPS. It passes friends' messages, gives the creature a voice, and records how each unit is doing.
 
-- **Part 1 documents what is deployed today.** Every example in it was captured by running the real relay
-  code locally (`fixtures/relay_sync_v1.json`).
+- **Part 1 documents the relay's code as it stands in this repository.** Every example in it was captured by
+  running that code locally (`fixtures/relay_sync_v1.json`, rebuilt by `relay/test/capture_fixtures.mjs`).
+  One difference from what is deployed, until the owner deploys again: the delivery fix of Dec 21, 2026
+  (section 1.5).
 - **Part 2 is proposed.** Nothing in it is built or deployed. Deploying the relay is done by the owner alone.
 
 Address: `https://companion-relay.crosscutanalytics.com`
@@ -103,10 +105,17 @@ w 0A1B2C 1 0
 
 ## 1.5 Message delivery
 
-- A message is stored with its sender, kind and time, then handed to the recipient on its next call and
-  **deleted in the same call**.
-- Limits: 5 messages a call, 30 an hour per unit, 20 waiting per recipient (the oldest are dropped), kept 14
-  days.
+- A message is stored with its sender, kind and time, then handed to the recipient on one of its next calls
+  and **deleted in the call that hands it over**.
+- **An answer carries at most six waiting messages, oldest first. The rest stay waiting** and come with the
+  following calls (a unit that is awake calls about once a minute). Nothing is dropped for being one too
+  many. Six is what every firmware so far reads from one answer; it ignores further `w` lines.
+- Limits on sending: 5 messages a call, 30 an hour per unit. A message not collected in 14 days is deleted.
+- **Fixed Dec 21, 2026 (in the code; in service once deployed).** Before, an answer carried up to 20 waiting
+  messages and deleted them all, and only the newest 20 were kept. A unit with more than six waiting lost
+  everything after the sixth, and one with more than 20 lost the oldest too. Found in the app engineer's
+  review. `relay/test/run.mjs` and the rig (`friends: more than six messages waiting at the relay`) now
+  check 7, 8, 10, 25 and 28 waiting.
 - A message to a unit outside the group is dropped silently.
 
 ## 1.6 The voice
@@ -145,7 +154,8 @@ queries.
 ## 1.9 Limitations (candid)
 
 1. **A lost answer loses messages.** Waiting messages are deleted as the answer is written. If the answer
-   does not arrive (WiFi drops, the unit naps mid-request), they are gone. Nothing tells either side.
+   does not arrive (WiFi drops, the unit naps mid-request), they are gone. Nothing tells either side. Since
+   the delivery fix that is at most six at a time, not twenty. Section 2.2 is the cure.
 2. **A lost answer can duplicate sends.** `ok` is the only acknowledgment. If it is lost, the unit sends
    again and the friend gets two.
 3. **No message has an ID.** Neither problem above can be fixed by the reader.

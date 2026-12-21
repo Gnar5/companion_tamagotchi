@@ -47,7 +47,10 @@
 const MAX_KIND = 31;
 const MAX_OUT = 5;          // messages accepted per sync
 const MAX_PER_HOUR = 30;    // messages a unit may send in an hour
-const MAX_INBOX = 20;       // messages kept waiting for one unit; the oldest go first
+const MAX_DELIVER = 6;      // messages handed to a unit in one answer. Every firmware so far reads at most six "w" lines
+                            // from an answer and ignores the rest, so six is all an answer may carry. The rest stay
+                            // waiting, oldest first, for the unit's next calls. (Until Dec 21, 2026 an answer carried up
+                            // to 20 and all of them were deleted: a unit with more than six waiting lost the newest.)
 const KEEP_DAYS = 14;       // undelivered messages older than this are dropped
 const TALK_PER_DAY = 40;    // model calls one unit may cause in a day
 const KEEP_LINES = 300;     // lines kept per unit, newest first (to read back, and so it does not repeat itself)
@@ -454,10 +457,12 @@ export default {
       }
     }
 
-    // What is waiting: the newest MAX_INBOX, oldest first; anything older than KEEP_DAYS is dropped
+    // What is waiting: the oldest MAX_DELIVER go out now, in the order they were sent. Whatever else is waiting is
+    // left where it is for the next call: nothing is dropped for being one too many. Only age removes a message
+    // (KEEP_DAYS).
     await db.prepare("DELETE FROM waves WHERE at < ?").bind(now - KEEP_DAYS * 86400).run();
-    const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n DESC LIMIT ?").bind(unit, MAX_INBOX).all();
-    const rows = (inbox.results || []).reverse();
+    const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n ASC LIMIT ?").bind(unit, MAX_DELIVER).all();
+    const rows = inbox.results || [];
     const friends = await db.prepare("SELECT id, name, pet, pal, pname FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
     // How a friend is described to the model: "Sam's kitten Biscuit", "Sam's kitten", "Biscuit the kitten", "a kitten"
@@ -527,7 +532,8 @@ export default {
       adds.push(db.prepare("UPDATE units SET sent_at = ?, sent_n = ? WHERE id = ?").bind(sentAt, sentN, unit));
       await db.batch(adds);
     }
-    await db.prepare("DELETE FROM waves WHERE dest = ? AND n <= ?").bind(unit, rows.length ? rows[rows.length - 1].n : 0).run();
+    // Only the ones in this answer are deleted (they are the oldest, so: everything up to the last of them)
+    if (rows.length) await db.prepare("DELETE FROM waves WHERE dest = ? AND n <= ?").bind(unit, rows[rows.length - 1].n).run();
 
     let text = "ok\n";
     for (const r of roster) {

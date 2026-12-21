@@ -14,7 +14,7 @@ Read in this order:
 | 2 | [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md) | Who owns what, milestones, blockers, how the contract changes, open decisions, the first test |
 | 3 | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | **Proposed.** The Bluetooth LE protocol, version 1.0 |
 | 4 | [CONNECTIVITY_ARCHITECTURE.md](CONNECTIVITY_ARCHITECTURE.md) | **Proposed.** Phone link, WiFi and offline; what iOS and the ESP32-S3 allow; how the trade-offs get measured |
-| 5 | [RELAY_API.md](RELAY_API.md) | The relay as deployed, and **proposed** additions for a phone acting as a gateway |
+| 5 | [RELAY_API.md](RELAY_API.md) | The relay as it stands, and **proposed** additions for a phone acting as a gateway |
 | 6 | [DATA_MODEL.md](DATA_MODEL.md) | Every piece of data, where it lives, and who is authoritative |
 | 7 | [TEST_FIXTURES.md](TEST_FIXTURES.md) | Sample messages, frames, signatures and scenarios for a simulated Companion |
 

@@ -216,5 +216,70 @@
       "status": 405,
       "body": "err use POST\n"
     }
+  },
+  {
+    "name": "send_five",
+    "note": "Sam's unit sends five to Juniper's (five is the most one call may send)",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&out=0D4E5F:0,0D4E5F:1,0D4E5F:2,0D4E5F:3,0D4E5F:4"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\nf 0F6A7B 0 2 Avery\n"
+    }
+  },
+  {
+    "name": "send_two_more",
+    "note": "and two more: seven are now waiting for Juniper's unit",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&out=0D4E5F:5,0D4E5F:0"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\nf 0F6A7B 0 2 Avery\n"
+    }
+  },
+  {
+    "name": "seven_waiting_first_six",
+    "note": "Juniper's unit calls: the six oldest, in the order sent. The seventh stays waiting (the firmware reads six from one answer)",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\nf 0F6A7B 0 2 Avery\nw 0A1B2C 0 0\nw 0A1B2C 1 0\nw 0A1B2C 2 0\nw 0A1B2C 3 0\nw 0A1B2C 4 0\nw 0A1B2C 5 0\n"
+    }
+  },
+  {
+    "name": "seven_waiting_the_seventh",
+    "note": "Its next call: the seventh",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\nf 0F6A7B 0 2 Avery\nw 0A1B2C 0 0\n"
+    }
+  },
+  {
+    "name": "seven_waiting_then_none",
+    "note": "and the call after: nothing waiting",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\nf 0F6A7B 0 2 Avery\n"
+    }
   }
 ]

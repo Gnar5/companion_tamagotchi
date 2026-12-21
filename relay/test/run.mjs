@@ -104,14 +104,53 @@ try {
   r = await sync(A);
   check(/f CCCCCC 2 4 Name with a very\n/.test(r.text), "names are cleaned and cut to 16 characters: " + JSON.stringify(r.text));
 
-  // Rate limit: 30 an hour
-  for (let i = 0; i < 8; i++) await sync({ ...A, out: "CCCCCC:0,CCCCCC:0,CCCCCC:0,CCCCCC:0,CCCCCC:0,CCCCCC:0" });
-  r = await sync(C);
-  const got = r.text.split("\n").filter((l) => l.startsWith("w ")).length;
-  check(got === 20, `the inbox keeps the newest 20 (got ${got})`);
+  // More waiting than one answer carries. The firmware reads six "w" lines from an answer and ignores the rest, so
+  // an answer carries six, oldest first, and the others stay waiting for the next calls. Nothing is dropped for
+  // being one too many. (Until Dec 21, 2026 an answer carried up to 20 and deleted them all: a unit with more
+  // than six waiting lost the newest, and one with more than 20 lost the oldest as well.)
+  const wavesOf = (text) => text.split("\n").filter((l) => l.startsWith("w "));
+  const kindsOf = (text) => wavesOf(text).map((l) => Number(l.split(" ")[2]));
+  // A has sent 2 this hour, so 28 of these 40 are taken (30 an hour): the first 28, in order
+  const askedOfA = [];
+  for (let i = 0; i < 8; i++) {
+    const kinds = [0, 1, 2, 3, 4].map((k) => (i * 5 + k) % 6);                    // (0 to 5: no songs, which would call the voice)
+    askedOfA.push(...kinds);
+    await sync({ ...A, out: kinds.map((k) => "CCCCCC:" + k).join(",") + ",CCCCCC:0" });   // (the sixth in a call is not taken: 5 a call)
+  }
+  const sent28 = askedOfA.slice(0, 28);
+  let sizes = [], drained = [];
+  for (let i = 0; i < 7; i++) { r = await sync(C); sizes.push(wavesOf(r.text).length); drained.push(...kindsOf(r.text)); }
+  check(sizes.every((n) => n <= 6), "an answer never carries more than six messages: " + sizes.join(","));
+  check(sizes.join(",") === "6,6,6,6,4,0,0", "28 waiting come out six at a time until none are left: " + sizes.join(","));
+  check(JSON.stringify(drained) === JSON.stringify(sent28), "all 28 arrive, each once, in the order they were sent: " + drained.join(""));
   r = await sync({ ...A, out: "BBBBBB:0" });
   r = await sync(B);
   check(!r.text.includes("\nw "), "past 30 an hour, more waves are dropped");
+
+  // Seven waiting: six now, the seventh on the next call (the smallest case that used to lose one)
+  await sync({ ...B, out: "CCCCCC:0,CCCCCC:1,CCCCCC:2,CCCCCC:3,CCCCCC:4" });
+  await sync({ ...B, out: "CCCCCC:5,CCCCCC:0" });
+  r = await sync(C);
+  check(kindsOf(r.text).join("") === "012345" && wavesOf(r.text).every((l) => l.startsWith("w BBBBBB ")), "seven waiting: the first six, oldest first: " + kindsOf(r.text).join(""));
+  // more arrive before it calls again: they queue behind the one still waiting
+  await sync({ ...B, out: "CCCCCC:3,CCCCCC:2,CCCCCC:1" });
+  r = await sync(C);
+  check(kindsOf(r.text).join("") === "0321", "the seventh, then the three sent since, in order: " + kindsOf(r.text).join(""));
+  r = await sync(C);
+  check(wavesOf(r.text).length === 0, "and then nothing: each was delivered once");
+  // exactly six is one answer; one unit's queue is not touched by another unit's call
+  await sync({ ...B, out: "CCCCCC:0,CCCCCC:1,CCCCCC:2,CCCCCC:3,CCCCCC:4" });
+  await sync({ ...B, out: "CCCCCC:5,AAAAAA:1,CCCCCC:1,CCCCCC:2" });
+  r = await sync(B);
+  check(wavesOf(r.text).length === 0, "the sender's own calls take nothing from the recipient's queue");
+  r = await sync(C);
+  check(kindsOf(r.text).join("") === "012345", "eight waiting for C: six");
+  r = await sync({ ...A, tk: "0" });                                             // (talking off for this one call, so the voice is not asked about it)
+  check(kindsOf(r.text).join("") === "1", "the one for A is A's, whatever C has taken");
+  r = await sync(C);
+  check(kindsOf(r.text).join("") === "12", "and C's last two");
+  r = await sync(C);
+  check(wavesOf(r.text).length === 0, "C's queue is empty again");
 
   r = await sync({ ...A, name: "Sammy", pet: "0" });
   r = await sync(B);

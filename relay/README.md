@@ -13,7 +13,9 @@ over its own WiFi, so nobody has to be on the same network.
 - Nothing free-form passes between homes: a message is a number (0 wave, 1 heart, 2 fart, 3 flowers, 4 ball,
   5 snack, 6 song; numbers up to 31 are passed on, so new kinds need only a firmware update), plus the
   owner's first name (at most 16 characters) and the creature's name (at most 12) from the setup page.
-- Limits: 5 messages per visit, 30 an hour per companion, 20 waiting per companion, kept 14 days.
+- Limits: 5 messages sent per visit, 30 an hour per companion, kept 14 days. A visit collects at most 6 waiting
+  messages, oldest first; any more stay waiting for the next visits (the firmware reads six from one answer).
+  Nothing is dropped for being one too many.
 - Older firmware keeps working: every field added since v0.8 is optional, and firmware ignores reply lines
   it does not know.
 - Storage: a D1 database (four small tables, made and brought up to date automatically). It fits easily in
