@@ -14,7 +14,7 @@ Read in this order:
 |---|---|---|
 | 1 | [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) | The product, the hardware and its limits, how the firmware works and ships, the design language |
 | 2 | [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md) | Who owns what, milestones, blockers, how the contract changes, open decisions, the first test |
-| 3 | [M2_PROFILE.md](M2_PROFILE.md) | **Proposed, revision 2, in review.** The narrow subset built first: pair, `hello`, status, one hop, nap, return |
+| 3 | [M2_PROFILE.md](M2_PROFILE.md) | **Proposed, revision 3, for final acceptance.** The narrow subset built first: pair, `hello`, status, nap, return (and `identify`, the hop, as a development diagnostic only) |
 | 3b | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | **Proposed.** The wider Bluetooth LE protocol, version 1.0 |
 | 4 | [CONNECTIVITY_ARCHITECTURE.md](CONNECTIVITY_ARCHITECTURE.md) | **Proposed.** Phone link, WiFi and offline; what iOS and the ESP32-S3 allow; how the trade-offs get measured |
 | 5 | [RELAY_API.md](RELAY_API.md) | The relay as it stands, and **proposed** additions for a phone acting as a gateway |

@@ -31,6 +31,8 @@ TOY_SENDS = 1024           # largest message the toy sends in M2; an app must ac
 FRAME_CAP = 253            # largest frame either side sends
 GAP_MS = 5000              # a message whose next frame is this late is thrown away
 ID_MAX = 2147483647
+INT_MIN, INT_MAX = -2147483648, 2147483647   # every number in a message, at any depth
+OP_MAX = 24                # an op is 1 to 24 characters
 
 
 def compact(obj):
@@ -57,7 +59,7 @@ class Receiver:
       {"discard": why}                       thrown away; `why` is one of the names in WHY
     """
     WHY = ("header", "count_zero", "index", "not_first", "order", "count_changed", "msg_id_changed", "empty_piece",
-           "frame_too_long", "too_large", "late", "utf8", "json", "not_object", "duplicate_key", "envelope")
+           "frame_too_long", "too_large", "late", "utf8", "json", "not_object", "duplicate_key", "number", "null", "envelope")
 
     def __init__(self, max_message, frame_cap=FRAME_CAP):
         self.max_message, self.frame_cap = max_message, frame_cap
@@ -113,7 +115,9 @@ class Receiver:
 
 
 def check_message(raw):
-    """A whole message: UTF-8, one JSON object, no key twice at any depth, a valid envelope."""
+    """A whole message: UTF-8, one JSON object, a valid envelope, and at EVERY depth (inside keys the receiver does
+    not know, too): no key twice, no null, and every number a whole number written as an integer token (no
+    fraction, no exponent, so 2.0 and 2e0 are refused) from -2147483648 to 2147483647."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -122,19 +126,44 @@ def check_message(raw):
     class Dup(Exception):
         pass
 
+    class Num(Exception):
+        pass
+
+    def no_float(token):                   # any number written with a fraction or an exponent
+        raise Num()
+
+    def whole(token):
+        v = int(token)
+        if not INT_MIN <= v <= INT_MAX:
+            raise Num()
+        return v
+
+    def has_null(v):
+        if v is None:
+            return True
+        if isinstance(v, dict):
+            return any(has_null(x) for x in v.values())
+        if isinstance(v, list):
+            return any(has_null(x) for x in v)
+        return False
+
     def pairs(items):
         keys = [k for k, _ in items]
         if len(keys) != len(set(keys)):
             raise Dup()
         return dict(items)
     try:
-        obj = json.loads(text, object_pairs_hook=pairs)
+        obj = json.loads(text, object_pairs_hook=pairs, parse_float=no_float, parse_int=whole, parse_constant=no_float)
     except Dup:
         return {"discard": "duplicate_key"}
+    except Num:
+        return {"discard": "number"}
     except ValueError:
         return {"discard": "json"}
     if not isinstance(obj, dict):
         return {"discard": "not_object"}
+    if has_null(obj):
+        return {"discard": "null"}
     if not envelope_ok(obj):
         return {"discard": "envelope"}
     return {"message": obj}
@@ -147,7 +176,7 @@ def is_int(v, lo, hi):
 def envelope_ok(o):
     t = o.get("t")
     if t == "req":
-        return is_int(o.get("id"), 1, ID_MAX) and isinstance(o.get("op"), str) and 1 <= len(o["op"]) <= 24 and isinstance(o.get("a", {}), dict)
+        return is_int(o.get("id"), 1, ID_MAX) and isinstance(o.get("op"), str) and 1 <= len(o["op"]) <= OP_MAX and isinstance(o.get("a", {}), dict)
     if t == "res":
         if not is_int(o.get("id"), 0, ID_MAX) or not isinstance(o.get("ok"), bool):
             return False
@@ -178,12 +207,13 @@ info = {
         {"name": "future_major_2_and_1", "note": "Speaks 2 and 1: an M2 app carries on with 1", "hex": info_value("000000", (0, 20, 3), F_SETUP | F_BONDED | F_WIFI, major_max=2, major_min=1).hex()},
         {"name": "installing_update", "note": "Busy: the link is about to drop and the toy to restart", "hex": info_value("000000", FW, F_SETUP | F_BONDED | F_WIFI | F_BUSY).hex()},
     ],
-    "never_seen": "A toy that is not set up (flag 1 clear) or has never been paired and has pairing closed does not advertise in M2, so its Info cannot be read.",
+    "never_seen": "A toy that is not set up (flag 1 clear), or that has no bonded phone and has pairing closed, does not advertise in M2, so its Info cannot be read.",
 }
 gate = {"layout": "u8 format=1, u8 reserved=0", "hex": "0100",
         "note": "Readable only over a link encrypted by a passkey bond. Anything else gets ATT error 0x05 (insufficient authentication), which is what makes iOS show its passkey sheet."}
 
-HELLO_A = {"proto": [1, 1], "app": "0.1.0", "os": "iOS 18.2", "app_id": APP_ID, "max_msg": 4096}
+HELLO_A = {"proto": [1, 1], "app": "0.1.0", "app_id": APP_ID, "max_msg": 1024}          # as an app sends it: no "os"
+HELLO_A_OS = {"proto": [1, 1], "app": "0.1.0", "os": "iOS 18.2", "app_id": APP_ID, "max_msg": 4096}
 HELLO_R = {"proto": 1, "minor": 0, "fw": "0.13.0", "unit": UNIT, "caps": ["status", "identify"], "max_msg": TOY_ACCEPTS,
            "role": "owner", "boot": 71, "now": 1798000000, "time_ok": True}
 STATUS_R = {"unit": UNIT, "fw": "0.13.0", "pet": {"kind": "kitten", "pal": 0, "name": "Biscuit", "level": 5, "asleep": False}, "bat": {"pct": 80, "chg": False}}
@@ -193,18 +223,20 @@ def msg(name, who, note, obj):
     M.append({"name": name, "from": who, "note": note, "json": obj})
     return obj
 
-msg("hello_req", "app", "The first request on every connection, always id 1", {"t": "req", "id": 1, "op": "hello", "a": HELLO_A})
+msg("hello_req", "app", "The first request on every connection, always id 1. No phone or OS version: the toy needs none", {"t": "req", "id": 1, "op": "hello", "a": HELLO_A})
+msg("hello_req_with_os", "app", "The optional 'os' field, OFF unless a developer switches it on for a bench session. The toy accepts it (at most 24 characters) and it changes nothing. Here the app also says it can take 4,096 bytes: that is the app's capacity only; the toy still sends at most 1,024", {"t": "req", "id": 1, "op": "hello", "a": HELLO_A_OS})
 msg("hello_res", "toy", "M2 capabilities only. max_msg is the largest message the toy accepts; the toy itself sends up to 1,024 bytes", {"t": "res", "id": 1, "ok": True, "r": HELLO_R})
 msg("hello_res_after_nap", "toy", "The same toy 40 minutes later: boot unchanged, now later", {"t": "res", "id": 1, "ok": True, "r": dict(HELLO_R, now=1798002400)})
 msg("hello_res_after_restart", "toy", "The toy restarted in between: boot is one higher. The app throws away anything it remembered from the session before", {"t": "res", "id": 1, "ok": True, "r": dict(HELLO_R, boot=72, now=1798002400)})
 msg("hello_res_clock_unknown", "toy", "A toy that has not learned the time since it started: now is 0 and time_ok false", {"t": "res", "id": 1, "ok": True, "r": dict(HELLO_R, now=0, time_ok=False)})
-msg("hello_res_unsupported", "toy", "Info looked fine but the versions do not meet after all. The app disconnects", {"t": "res", "id": 1, "ok": False, "err": {"code": "unsupported_version", "msg": "this toy needs a newer app", "min": 2, "max": 2}})
+msg("hello_res_unsupported", "toy", "Info looked fine but the versions do not meet after all. The one thing the toy may send before a session: a direct answer to a well-formed first hello. Then the toy drops the link; no session was opened", {"t": "res", "id": 1, "ok": False, "err": {"code": "unsupported_version", "msg": "this toy needs a newer app", "min": 2, "max": 2}})
 msg("status_get_req", "app", "", {"t": "req", "id": 2, "op": "status.get"})
+msg("status_get_req_as_id_1", "app", "NEGATIVE: a request other than hello as the first message of a connection (an app bug). The toy answers nothing and drops the link", {"t": "req", "id": 1, "op": "status.get"})
 msg("status_get_res", "toy", "M2 status: who it is, how its battery is. unit and fw must equal hello's", {"t": "res", "id": 2, "ok": True, "r": STATUS_R})
 msg("status_get_res_charging", "toy", "On its charger. pct is still an estimate; show 'charging', not a number", {"t": "res", "id": 2, "ok": True, "r": dict(STATUS_R, bat={"pct": 90, "chg": True})})
 msg("status_get_res_battery_unknown", "toy", "pct -1: the toy cannot tell yet (just started). Show 'unavailable'", {"t": "res", "id": 2, "ok": True, "r": dict(STATUS_R, bat={"pct": -1, "chg": False})})
 msg("status_get_res_unnamed_asleep", "toy", "Creature not named yet, and asleep in its house at night (the toy itself is awake: somebody picked it up)", {"t": "res", "id": 2, "ok": True, "r": dict(STATUS_R, pet={"kind": "axolotl", "pal": 3, "name": "", "level": 1, "asleep": True})})
-msg("identify_req", "app", "Sent only because a person tapped. Never repeated by the app on its own", {"t": "req", "id": 3, "op": "identify"})
+msg("identify_req", "app", "A development diagnostic: sent only because a developer chose Identify in a Debug build. Never repeated by the app on its own", {"t": "req", "id": 3, "op": "identify"})
 msg("identify_res", "toy", "Sent when the hop has started. A phone mark shows on the toy for three seconds", {"t": "res", "id": 3, "ok": True, "r": {"hop": True}})
 msg("identify_res_mark_only", "toy", "The creature cannot hop just now (asleep indoors, or a card is open). The mark still shows", {"t": "res", "id": 3, "ok": True, "r": {"hop": False}})
 msg("identify_res_busy", "toy", "A second identify within five seconds of the last", {"t": "res", "id": 4, "ok": False, "err": {"code": "busy", "msg": "just did", "retry_ms": 4000}})
@@ -212,7 +244,6 @@ msg("evt_sleep_nap", "toy", "A hint, sent just before the toy drops the link to 
 msg("evt_sleep_bedtime", "toy", "", {"t": "evt", "seq": 1, "ev": "sleep", "d": {"why": "bedtime"}})
 msg("evt_sleep_off", "toy", "Switched off with its button", {"t": "evt", "seq": 1, "ev": "sleep", "d": {"why": "off"}})
 msg("evt_unknown", "toy", "An event a later firmware might send. An M2 app drops it without complaint", {"t": "evt", "seq": 2, "ev": "state", "d": {"bat": {"pct": 70, "chg": False}}})
-msg("err_hello_first", "toy", "Any request before hello has been answered on this connection", {"t": "res", "id": 1, "ok": False, "err": {"code": "not_authorized", "why": "hello_first", "msg": "hello first"}})
 msg("err_unknown_op", "toy", "An op outside M2 (here one from the full 1.0 proposal)", {"t": "res", "id": 4, "ok": False, "err": {"code": "unknown_op", "msg": "wifi.scan"}})
 msg("err_id_reused", "toy", "The same id as the last request but different contents", {"t": "res", "id": 3, "ok": False, "err": {"code": "bad_request", "why": "id_reused", "msg": "id 3 was something else"}})
 msg("err_id_order", "toy", "An id lower than the last one", {"t": "res", "id": 2, "ok": False, "err": {"code": "bad_request", "why": "id_order", "msg": "ids only go up"}})
@@ -232,158 +263,289 @@ def raw_of(name): return bytes.fromhex(BY[name]["utf8_hex"])
 
 
 # ---------- transcripts ----------
+# Every step is a small record a test can act on. The kinds ("do"):
+STEP_KINDS = {
+    "state": "Where things stand before the next step: link (none|connected), encrypted, bond_on_phone, bond_on_toy, subscribed, session (none|open), pairing_mode (open|closed), toy_advertising, and frames_sent {app, toy} when a transcript starts inside a session",
+    "user": "A person does something: who (owner|developer), action (a fixed word), where (toy|app|ios)",
+    "connect": "The app asks iOS to connect: result (ok|pending_forever)",
+    "read": "The app reads a characteristic: value_hex, or att_error",
+    "subscribe": "The app asks for notifications on TX: result (confirmed|failed|unknown). The app writes nothing until it is confirmed",
+    "write": "The app writes one message to RX as frames_hex: message (a name in 'messages') or payload_utf8_hex (bytes that are not a message); result (confirmed|refused, with att_error); confirmation (before_answer|after_answer)",
+    "write_confirmed": "iOS reports a write confirmed AFTER its answer has already arrived",
+    "notify": "The toy sends one message on TX as frames_hex: delivered (true|false: false means sent by the toy and lost on the way); app_checks (what the app must compare before going on)",
+    "silence": "The toy sends nothing, for ms",
+    "wait": "Time passes: ms",
+    "ios_error": "iOS reports an error to the app: error, and evidence (observed|none)",
+    "disconnect": "who (toy|app|link) ends the link, and why (a fixed word)",
+    "app_shows": "What the app may tell the person: say (a fixed word, see 'app_says')",
+    "note": "For people. Carries no instruction",
+}
+APP_SAYS = {
+    "awake_and_near": "hello answered on this connection", "napping": "the sleep hint arrived on this connection, then the link dropped",
+    "out_of_contact": "the link dropped with no hint, or the toy cannot be found", "update_the_app": "no shared protocol major",
+    "pairing_did_not_finish": "a pairing attempt failed, was cancelled or timed out: 'Pairing didn't finish.' Never asked again automatically",
+    "pairing_closed_wait": "three failed attempts: the toy will not open pairing for five minutes",
+    "identify_unknown": "an identify was sent and no answer came: 'Could not confirm'. Nothing is sent again without a person",
+    "bond_removed_on_toy": "iOS reported that the toy removed its pairing: walk the owner through Forget This Device, then pair again",
+    "bond_may_be_stale": "suspected only: pairing may need to be removed on one side. Say so as a possibility",
+    "could_not_start": "the link could not be made ready (subscription failed, or the toy ended it)",
+}
+def T_state(note="", **kw):  return dict({"do": "state"}, **kw, note=note)
+def T_user(who, action, where, note=""):  return {"do": "user", "who": who, "action": action, "where": where, "note": note}
 def T_read(ch, hex_value, note=""):  return {"do": "read", "who": "app", "char": ch, "value_hex": hex_value, "note": note}
 def T_read_fail(ch, att_error, note=""):  return {"do": "read", "who": "app", "char": ch, "att_error": att_error, "note": note}
 def T_note(text):  return {"do": "note", "text": text}
-def T_sub(note=""):  return {"do": "subscribe", "who": "app", "char": "tx", "note": note}
+def T_sub(result="confirmed", note=""):  return {"do": "subscribe", "who": "app", "char": "tx", "result": result, "note": note}
 def T_gap(ms, note=""):  return {"do": "wait", "ms": ms, "note": note}
-def T_drop(who, note=""):  return {"do": "disconnect", "who": who, "note": note}
-def T_connect(note=""):  return {"do": "connect", "who": "app", "note": note}
+def T_silence(ms, note=""):  return {"do": "silence", "who": "toy", "ms": ms, "note": note}
+def T_drop(who, why, note=""):  return {"do": "disconnect", "who": who, "why": why, "note": note}
+def T_connect(note="", result="ok"):  return {"do": "connect", "who": "app", "result": result, "note": note}
+def T_shows(say, note=""):
+    assert say in APP_SAYS, say
+    return {"do": "app_shows", "say": say, "note": note}
+def T_ios(error, evidence, note=""):  return {"do": "ios_error", "who": "ios", "error": error, "evidence": evidence, "note": note}
 
 class Session:
-    """Counts frame msg_ids for each direction, as one connection does."""
-    def __init__(self, att_payload):
-        self.att, self.app_mid, self.toy_mid, self.steps = att_payload, 0, 0, []
-    def app(self, name, note=""):
+    """Counts frame msg_ids for each direction, as one connection does. Request ids and frame msg_ids are
+    separate things: a request sent twice keeps its request id and gets a new frame msg_id each time."""
+    def __init__(self, att_payload, app_mid=0, toy_mid=0):
+        self.att, self.app_mid, self.toy_mid, self.steps = att_payload, app_mid, toy_mid, []
+    def app(self, name, note="", confirmation="before_answer"):
         fl = frames(self.app_mid, raw_of(name), min(self.att, FRAME_CAP)); self.app_mid = (self.app_mid + 1) & 255
-        self.steps.append({"do": "write", "who": "app", "char": "rx", "message": name, "frames_hex": [f.hex() for f in fl], "note": note})
-    def toy(self, name, note=""):
+        self.steps.append({"do": "write", "who": "app", "char": "rx", "message": name, "frames_hex": [f.hex() for f in fl], "result": "confirmed", "confirmation": confirmation, "note": note})
+    def app_raw(self, label, raw, note=""):
+        fl = frames(self.app_mid, raw, min(self.att, FRAME_CAP)); self.app_mid = (self.app_mid + 1) & 255
+        self.steps.append({"do": "write", "who": "app", "char": "rx", "payload": label, "payload_utf8_hex": raw.hex(), "frames_hex": [f.hex() for f in fl], "result": "confirmed", "confirmation": "before_answer", "note": note})
+    def toy(self, name, note="", delivered=True, checks=None):
         fl = frames(self.toy_mid, raw_of(name), min(self.att, FRAME_CAP)); self.toy_mid = (self.toy_mid + 1) & 255
-        self.steps.append({"do": "notify", "who": "toy", "char": "tx", "message": name, "frames_hex": [f.hex() for f in fl], "note": note})
+        st = {"do": "notify", "who": "toy", "char": "tx", "message": name, "frames_hex": [f.hex() for f in fl], "delivered": delivered, "note": note}
+        if checks: st["app_checks"] = checks
+        self.steps.append(st)
     def add(self, *steps): self.steps.extend(steps)
+    def open(self, info_hex, note="iOS encrypts from the stored bond: no sheet"):
+        """What every later connection begins with: connect, Info (unit masked), Gate, subscribe."""
+        self.add(T_connect(note), T_read("info", info_hex, "Read on every connection, before anything protected. Unit zeros: pairing is closed"),
+                 T_read("gate", gate["hex"], "Protected and bonded"), T_sub("confirmed", "Subscribe on every connection, and wait for the confirmation before writing"))
+    def hello_status(self, hello_res="hello_res_after_nap"):
+        self.app("hello_req", "id 1: a new connection is a new session")
+        self.toy(hello_res, "", checks=HELLO_CHECKS)
+        self.add(T_shows("awake_and_near"))
+        self.app("status_get_req"); self.toy("status_get_res", "", checks=STATUS_CHECKS)
 
 INFO = {e["name"]: e["hex"] for e in info["examples"]}
+HELLO_CHECKS = ["unit_is_the_toy_expected", "role_is_owner", "proto_major_shared", "caps_known"]
+STATUS_CHECKS = ["unit_equals_hello", "fw_equals_hello"]
+IN_SESSION = dict(link="connected", encrypted=True, bond_on_phone=True, bond_on_toy=True, subscribed=True, session="open", pairing_mode="closed")
 
 def first_contact(att):
     s = Session(att)
-    s.add(T_note("On the toy: Menu, the cog, Phone. Pairing mode opens for two minutes; the toy shows six digits when the phone asks. It advertises as 'Companion 0A1B2C'."),
-          T_note("App: scan for the service UUID. Check the name's last six characters against what the owner sees on the toy."),
+    s.add(T_state("A toy that is set up, has never had a phone, and is silent", link="none", encrypted=False, bond_on_phone=False, bond_on_toy=False, subscribed=False, session="none", pairing_mode="closed", toy_advertising=False),
+          T_user("owner", "open_phone_menu", "toy", "Menu, the cog, Phone. Pairing mode opens for two minutes. The toy advertises as 'Companion 0A1B2C'"),
+          T_user("owner", "choose_toy_by_name", "app", "The app scans for the service UUID; the owner matches the name's last six characters to the toy's screen"),
           T_connect("No security yet"),
-          T_read("info", INFO["pairing_open"], "Open to anyone. Major 1 is in range: carry on. The unit matches the name"),
-          T_read_fail("gate", "0x05", "Insufficient authentication. iOS shows its passkey sheet; the toy shows 004217 (six digits, leading zeros kept)"),
-          T_note("The owner types the code. LE Secure Connections, passkey entry, bonding. Pairing mode closes on the toy at once; the name becomes 'Companion' and Info's unit reads zeros from now on."),
-          T_read("gate", gate["hex"], "The same read again, now over the bonded link: proof the link is protected"),
-          T_sub("Wait for the subscription to be confirmed before writing anything"))
-    s.app("hello_req"); s.toy("hello_res", "role owner; unit as on the toy's screen")
-    s.app("status_get_req"); s.toy("status_get_res", "unit and fw equal hello's")
-    s.add(T_note("The owner taps 'Find my toy' in the app."))
+          T_read("info", INFO["pairing_open"], "Open to anyone. Major 1 is shared: carry on. The unit matches the name"),
+          T_read_fail("gate", "0x05", "Insufficient authentication. iOS shows its passkey sheet; the toy shows 004217 (six digits, leading zeros kept). The app need not see this failure as a separate event: iOS may simply hold the read until pairing ends"),
+          T_user("owner", "type_code", "ios", "LE Secure Connections, passkey entry, bonding. Pairing mode closes on the toy at once; the name becomes 'Companion' and Info's unit reads zeros from now on"),
+          T_read("gate", gate["hex"], "Over the bonded link: proof the link is protected"),
+          T_sub("confirmed", "Wait for the subscription to be confirmed before writing anything"))
+    s.app("hello_req"); s.toy("hello_res", "role owner; unit as on the toy's screen", checks=HELLO_CHECKS)
+    s.add(T_shows("awake_and_near"))
+    s.app("status_get_req"); s.toy("status_get_res", "Only after this may identify be offered", checks=STATUS_CHECKS)
+    s.add(T_user("developer", "debug_identify", "app", "A development diagnostic, in Debug builds only: does the link reach the toy in hand?"))
     s.app("identify_req"); s.toy("identify_res", "One hop on this toy and no other")
     return s.steps
 
 def nap_and_return():
-    s = Session(182)
-    s.add(T_note("Continues a session like first_contact. The toy has been left alone."))
-    s.toy_mid = 3
+    s = Session(182, toy_mid=3)
+    s.add(T_state("In a session like first_contact; hello, status and identify are done. The toy has been left alone", frames_sent={"app": 3, "toy": 3}, **IN_SESSION))
     s.toy("evt_sleep_nap", "A hint. About 200 ms later the toy drops the link")
-    s.add(T_drop("toy", "The app arms connect() on the stored peripheral again. It shows 'napping' because the hint arrived in this connection"),
+    s.add(T_drop("toy", "nap", "The app arms connect() on the stored peripheral again"), T_shows("napping", "Because the hint arrived on this connection"),
           T_gap(2400000, "40 minutes. No radio on the toy. Nothing the phone does reaches it"),
-          T_note("The toy is picked up, wakes, and advertises as 'Companion'. iOS completes the pending connect."))
-    r = Session(182)
-    r.add(T_connect("iOS encrypts from the stored bond: no sheet"),
-          T_read("gate", gate["hex"], "Protected and bonded"),
-          T_sub("Subscribe again on every connection, even if iOS or the toy remembers the last one"))
-    r.app("hello_req", "id 1 again: a new connection is a new session"); r.toy("hello_res_after_nap", "boot unchanged")
-    r.app("status_get_req"); r.toy("status_get_res")
+          T_user("owner", "pick_up_toy", "toy", "It wakes and advertises as 'Companion'. iOS completes the pending connect"))
+    r = Session(182); r.open(INFO["bonded_awake"]); r.hello_status()
     return s.steps + r.steps
 
 def missed_hint():
     s = Session(182)
-    s.add(T_note("Continues a session. The toy naps, but its sleep hint is lost (out of range, or the radio was busy)."),
-          T_drop("link", "Supervision timeout on the phone, 6 seconds after the last packet. The app must NOT say 'napping': it says the toy is out of contact, and arms connect() again"),
-          T_gap(900000, "15 minutes"),
-          T_connect("As in nap_and_return"), T_read("gate", gate["hex"]), T_sub())
-    s.app("hello_req"); s.toy("hello_res_after_nap"); s.app("status_get_req"); s.toy("status_get_res")
-    return s.steps
+    s.add(T_state("In a session. The toy naps, but its sleep hint is lost (out of range, or the radio was busy)", frames_sent={"app": 2, "toy": 2}, **IN_SESSION),
+          T_drop("link", "supervision_timeout", "On the phone, 6 seconds after the last packet"),
+          T_shows("out_of_contact", "NOT 'napping': no hint arrived. The app arms connect() again"),
+          T_gap(900000, "15 minutes"))
+    r = Session(182); r.open(INFO["bonded_awake"]); r.hello_status()
+    return s.steps + r.steps
 
 def restarted():
     s = Session(182)
-    s.add(T_note("The toy restarted while out of contact (battery ran out, an update, a reset button)."),
-          T_connect(), T_read("gate", gate["hex"]), T_sub())
-    s.app("hello_req"); s.toy("hello_res_after_restart", "boot went from 71 to 72: forget anything held from before, then read status afresh")
-    s.app("status_get_req"); s.toy("status_get_res")
+    s.add(T_state("The toy restarted while out of contact (battery ran out, an update, a reset button). The app holds status from before", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True))
+    s.open(INFO["bonded_awake"])
+    s.app("hello_req"); s.toy("hello_res_after_restart", "boot went from 71 to 72: forget anything held from before, then read status afresh", checks=HELLO_CHECKS + ["boot_changed_forget_what_was_held"])
+    s.app("status_get_req"); s.toy("status_get_res", "", checks=STATUS_CHECKS)
     return s.steps
 
 def lost_identify_reply():
-    s = Session(182)
-    s.add(T_note("In a session; hello and status are done (ids 1 and 2). The owner taps 'Find my toy'."))
-    s.app_mid, s.toy_mid = 2, 2
-    s.app("identify_req", "The toy hops")
-    s.add(T_drop("link", "The link drops before identify_res arrives. The request is over: nothing from this connection is waited for any longer"),
-          T_note("The app says it could not confirm. It does NOT send identify again by itself: that would be a second hop."),
-          T_connect(), T_read("gate", gate["hex"]), T_sub())
-    r = Session(182)
-    r.app("hello_req"); r.toy("hello_res_after_nap"); r.app("status_get_req"); r.toy("status_get_res")
-    r.add(T_note("Only if the owner taps again does a new identify go out, as id 3 of the new session."))
+    s = Session(182, app_mid=2, toy_mid=2)
+    s.add(T_state("In a session; hello and status are done (request ids 1 and 2)", frames_sent={"app": 2, "toy": 2}, **IN_SESSION),
+          T_user("developer", "debug_identify", "app"))
+    s.app("identify_req", "The toy receives it and starts the hop")
+    s.add(T_drop("link", "supervision_timeout", "The link drops before any answer reaches the app. Whether the toy sent one is not known to the app. The request is over: nothing from this connection is waited for any longer"),
+          T_shows("identify_unknown", "The app does NOT send identify again: not on the timeout, not on reconnecting"))
+    r = Session(182); r.open(INFO["bonded_awake"]); r.hello_status()
+    r.add(T_note("Only a new, deliberate action sends another identify, as request id 3 of the new session."))
     return s.steps + r.steps
 
 def same_id_retry():
-    s = Session(182)
-    s.add(T_note("In a session; ids 1 and 2 are done. The link stays up but an answer goes missing."))
-    s.app_mid, s.toy_mid = 2, 2
-    s.app("identify_req", "The toy hops and answers, but the notification is lost")
-    s.add(T_gap(5000, "No answer in 5 seconds"))
-    s.app("identify_req", "The SAME id and the same contents, as a new message (frame msg_id 3)")
-    s.toy("identify_res", "The answer it gave before, from memory. No second hop")
-    s.add(T_note("Had the app sent id 3 with different contents, the answer would be err_id_reused."))
+    s = Session(182, app_mid=2, toy_mid=2)
+    s.add(T_state("In a session; request ids 1 and 2 are done. The link stays up", frames_sent={"app": 2, "toy": 2}, **IN_SESSION),
+          T_user("developer", "debug_identify", "app"))
+    s.app("identify_req", "Request id 3, in frame msg_id 2. The toy hops")
+    s.toy("identify_res", "SENT by the toy in frame msg_id 2, and lost on the way", delivered=False)
+    s.add(T_gap(5000, "No answer in 5 seconds"), T_shows("identify_unknown", "The app sends nothing by itself"),
+          T_user("developer", "check_again", "app", "An explicit choice, on the same connection: ask what became of that identify"))
+    s.app("identify_req", "The SAME request id (3) and the same contents, as a new message: frame msg_id 3")
+    s.toy("identify_res", "The remembered answer, framed afresh as frame msg_id 3. No second hop")
+    s.add(T_note("Request ids and frame msg_ids count separately. Had the app sent request id 3 with different contents, the answer would be err_id_reused. After a disconnect there is no asking again: a new visit needs a new action."))
     return s.steps
 
 def bystander():
-    return [T_note("A phone that never paired finds an awake, bonded toy advertising as 'Companion' (pairing mode closed)."),
+    return [T_state("A phone that never paired; an awake, bonded toy advertising as 'Companion'", link="none", encrypted=False, bond_on_phone=False, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True),
             T_connect("Allowed: anyone may connect"),
             T_read("info", INFO["bonded_awake"], "Open to anyone. The unit is zeros: this phone learns nothing that names the toy"),
-            T_read_fail("gate", "0x05", "Insufficient authentication. If the phone now tries to pair, the toy shows no code and drops the link"),
-            {"do": "subscribe", "who": "app", "char": "tx", "note": "May succeed or fail at the Bluetooth level, depending on the toy's stack. Either way the toy sends nothing on TX to this link, ever"},
-            {"do": "write", "who": "app", "char": "rx", "message": "hello_req", "att_error": "0x05", "frames_hex": [f.hex() for f in frames(0, raw_of("hello_req"), 182)], "note": "Refused by the toy's stack. Not delivered to the toy's message handling"},
-            T_drop("toy", "Five seconds after connecting, because the link never became protected")]
+            T_read_fail("gate", "0x05", "Insufficient authentication. If the phone now tries to pair, the toy shows no code and drops the link. The owner's bond is not touched"),
+            T_sub("unknown", "May succeed or fail at the Bluetooth level, depending on the toy's stack. A subscription conveys no authority: the toy sends nothing on TX to this link, ever"),
+            {"do": "write", "who": "app", "char": "rx", "message": "hello_req", "frames_hex": [f.hex() for f in frames(0, raw_of("hello_req"), 182)], "result": "refused", "att_error": "0x05", "note": "Refused by the toy's stack. Not delivered to the toy's message handling"},
+            T_silence(5000, "Nothing on TX"),
+            T_drop("toy", "not_protected", "Five seconds after connecting, because the link never became protected")]
 
 def stale_toy_forgot():
-    return [T_note("The toy's bond was removed (Phone, Remove on the toy; a gift-wrap reset; a reflash). The iPhone still holds its half."),
+    return [T_state("The toy's bond was removed (Phone, Remove on the toy; a gift-wrap reset; a reflash). The iPhone still holds its half. A toy with no bond and pairing closed does not advertise", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=False, subscribed=False, session="none", pairing_mode="closed", toy_advertising=False),
+            T_connect("The app's pending connect never completes: there is nothing to connect to", result="pending_forever"),
+            T_shows("out_of_contact", "All the app knows. It cannot tell a forgotten bond from a toy left in a drawer"),
+            T_user("owner", "open_phone_menu", "toy", "Pairing mode opens; the toy advertises as 'Companion 0A1B2C'"),
             T_connect("iOS tries to encrypt with keys the toy no longer has"),
-            {"do": "fail", "who": "ios", "error": "CBError.peerRemovedPairingInformation", "note": "Strong evidence of a stale bond. The app stops retrying and walks the owner through Settings, Bluetooth, (i), Forget This Device, then pairing again from the toy's Phone menu"},
-            T_note("A toy with no bond does not advertise until Phone is opened again, so after forgetting, the next thing the app sees is a toy in pairing mode: first_contact.")]
+            T_read("info", INFO["pairing_open"], "Flag 4 (a phone is bonded) is clear. That says nothing about THIS phone by itself: Info is the same for everybody"),
+            T_ios("CBError.peerRemovedPairingInformation", "observed", "On the protected read. This, and only this, is evidence that the toy removed the bond"),
+            T_drop("app", "stale_bond", "The app stops retrying"),
+            T_shows("bond_removed_on_toy", "Settings, Bluetooth, (i), Forget This Device; then first_contact")]
+
+def stale_suspected():
+    return [T_state("As stale_bond_toy_forgot, but iOS reports nothing specific", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=False, subscribed=False, session="none", pairing_mode="open", toy_advertising=True),
+            T_connect(),
+            T_read("info", INFO["pairing_open"], "Pairing is open on a toy this app remembers as paired"),
+            T_ios("CBATTError.insufficientEncryption", "none", "Or a generic failure, or no sheet at all. Not proof of anything"),
+            T_drop("app", "could_not_protect", "No loop: the app does not read Gate again by itself"),
+            T_shows("bond_may_be_stale", "A suspicion, worded as one")]
 
 def stale_phone_forgot():
-    return [T_note("The owner chose Forget This Device on the iPhone. The toy still holds its half of the bond, is awake, and advertises as 'Companion'."),
+    return [T_state("The owner chose Forget This Device on the iPhone. The toy still holds its half, is awake, and advertises as 'Companion'", link="none", encrypted=False, bond_on_phone=False, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True),
             T_connect("No keys on the phone: the link is not encrypted"),
-            T_read("info", INFO["bonded_awake"], "Flag 4 says a phone is bonded, flag 2 says pairing is closed, and this phone has no bond: the app tells the owner to open Phone on the toy and choose Remove, then pair again"),
-            T_read_fail("gate", "0x05", "If the app reads Gate anyway, iOS asks the toy to pair. Pairing mode is closed: the toy shows no code and drops the link"),
-            T_note("To be confirmed on a board: the Bluetooth library deletes the toy's old bond as soon as a phone it knows asks to pair again. If so the toy is unpaired after this, stops advertising, and the owner only has to open Phone and pair.")]
+            T_read("info", INFO["bonded_awake"], "Flag 4 says some phone is bonded, flag 2 says pairing is closed, and this phone has no bond: the app tells the owner to open Phone on the toy and choose Remove, then pair again"),
+            T_drop("app", "no_bond_here", "The app does not read Gate: that would ask a toy with pairing closed to pair. If it did, the toy shows no code and drops the link, and the toy's bond must still be there afterwards (bench H5)"),
+            T_shows("bond_may_be_stale")]
 
 def incompatible():
-    return [T_note("Pairing mode is open on a toy whose firmware speaks only major 2."),
+    return [T_state("Pairing mode is open on a toy whose firmware speaks only major 2", link="none", encrypted=False, bond_on_phone=False, bond_on_toy=False, subscribed=False, session="none", pairing_mode="open", toy_advertising=True),
             T_connect(),
             T_read("info", INFO["incompatible_pairing_open"], "Majors 2 to 2; the app speaks 1. No overlap"),
-            T_drop("app", "The app disconnects without reading Gate, so no code is ever asked for. It tells the owner to update the app")]
+            T_drop("app", "incompatible", "Without reading Gate, so no code is ever asked for"),
+            T_shows("update_the_app")]
 
 def pre_hello():
     s = Session(182)
-    s.add(T_connect(), T_read("gate", gate["hex"]), T_sub())
-    s.app_mid = 0
-    s.steps.append({"do": "write", "who": "app", "char": "rx", "message": "status_get_req_as_id_1", "frames_hex": [f.hex() for f in frames(0, compact({"t": "req", "id": 1, "op": "status.get"}), 182)], "note": "A request before hello (a bug in the app)"})
-    s.app_mid = 1
-    s.toy("err_hello_first", "Refused, and nothing is revealed")
+    s.add(T_state("A bonded phone, an awake toy, no link", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True))
+    s.open(INFO["bonded_awake"])
+    s.app("status_get_req_as_id_1", "A request before hello (a bug in the app)")
+    s.add(T_silence(0, "No answer of any kind: before a session the toy says nothing on TX, not even an error"),
+          T_drop("toy", "no_session", "At once"), T_shows("could_not_start"))
+    return s.steps
+
+def malformed_pre_hello():
+    s = Session(182)
+    s.add(T_state("As request_before_hello", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True))
+    s.open(INFO["bonded_awake"])
+    s.app_raw("not_json", b'{"t":"req","id":1,', "Bytes that are not a message, as the first thing written")
+    s.add(T_silence(0, "No answer, not even the id 0 error a session would get"), T_drop("toy", "no_session", "At once"), T_shows("could_not_start"))
+    return s.steps
+
+def hello_unsupported():
+    s = Session(182)
+    s.add(T_state("A bonded phone; Info looked compatible", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True))
+    s.open(INFO["future_major_2_and_1"])
+    s.app("hello_req")
+    s.toy("hello_res_unsupported", "The only thing a toy may send before a session: a direct answer to a well-formed first hello. No session is opened")
+    s.add(T_drop("toy", "unsupported_version", "Right after the answer"), T_shows("update_the_app"))
+    return s.steps
+
+def subscription_failed():
+    s = Session(182)
+    s.add(T_state("A bonded phone, an awake toy", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True),
+          T_connect(), T_read("info", INFO["bonded_awake"]), T_read("gate", gate["hex"]),
+          T_sub("failed", "iOS reports an error for the subscription, or never confirms it within the app's own bound"),
+          T_note("Nothing is written to RX: with no confirmed subscription the app could not hear an answer."),
+          T_drop("app", "subscribe_failed"), T_shows("could_not_start"))
+    return s.steps
+
+def restored_link():
+    s = Session(182)
+    s.add(T_state("iOS relaunched the app and handed back a peripheral that is ALREADY connected (state restoration). The app holds no session, and cannot know what the toy holds", link="connected", encrypted=True, bond_on_phone=True, bond_on_toy=True, subscribed="unknown", session="none", pairing_mode="closed"),
+          T_drop("app", "restored", "Before sending anything"))
+    r = Session(182); r.open(INFO["bonded_awake"], "A fresh connection"); r.hello_status()
+    return s.steps + r.steps
+
+def early_reply():
+    s = Session(182)
+    s.add(T_state("A bonded phone, an awake toy", link="none", encrypted=False, bond_on_phone=True, bond_on_toy=True, subscribed=False, session="none", pairing_mode="closed", toy_advertising=True))
+    s.open(INFO["bonded_awake"])
+    s.app("hello_req", "The app is ready for the answer BEFORE it writes", confirmation="after_answer")
+    s.toy("hello_res_after_nap", "Arrives before iOS has confirmed the write", checks=HELLO_CHECKS)
+    s.add({"do": "write_confirmed", "who": "ios", "message": "hello_req", "note": "Only now. The answer already in hand is the answer; the 5-second deadline is not started, since nothing is being waited for"})
+    s.app("status_get_req"); s.toy("status_get_res", "", checks=STATUS_CHECKS)
     return s.steps
 
 def wrong_code():
-    return [T_note("As first_contact up to the passkey sheet. The owner types the wrong digits (or cancels, or takes more than 30 seconds: the toy's stack reports all three the same way)."),
-            {"do": "fail", "who": "ios", "error": "pairing failed", "note": "The read of Gate fails. The app must not loop: it waits for the owner"},
-            T_drop("toy", "The toy drops the link and counts one failed try. Pairing mode stays open; the next try gets six new digits"),
-            T_note("After the third failed try the toy closes pairing mode and will not open it again for five minutes.")]
+    return [T_state("As first_contact up to the passkey sheet: pairing mode open, the toy showing six digits", link="connected", encrypted=False, bond_on_phone=False, bond_on_toy=False, subscribed=False, session="none", pairing_mode="open"),
+            T_user("owner", "type_wrong_code", "ios"),
+            T_ios("pairing failed", "observed", "The read of Gate fails"),
+            T_drop("toy", "pairing_failed", "One failed attempt is counted: one per attempt, never per callback, per Gate read or per bystander's connection. Pairing mode stays open; the next attempt gets six new digits"),
+            T_shows("pairing_did_not_finish", "No automatic second prompt: the app waits for the owner")]
+
+def pairing_cancelled():
+    return [T_state("As wrong_code", link="connected", encrypted=False, bond_on_phone=False, bond_on_toy=False, subscribed=False, session="none", pairing_mode="open"),
+            T_user("owner", "cancel_code_sheet", "ios", "Or does nothing for the 30 seconds Bluetooth allows"),
+            T_ios("pairing failed", "observed", "The toy's stack cannot tell this from a wrong code"),
+            T_drop("toy", "pairing_failed", "Counted as one failed attempt, like a wrong code"),
+            T_shows("pairing_did_not_finish", "The same words. Remaining attempts are shown only if the app knows them")]
+
+def three_failed():
+    return [T_state("Two attempts have failed since pairing mode was opened", link="connected", encrypted=False, bond_on_phone=False, bond_on_toy=False, subscribed=False, session="none", pairing_mode="open"),
+            T_user("owner", "type_wrong_code", "ios"),
+            T_ios("pairing failed", "observed"),
+            T_drop("toy", "pairing_failed", "The third. The toy closes pairing mode, stops advertising, and will not open it again for five minutes"),
+            T_shows("pairing_closed_wait"),
+            T_user("owner", "open_phone_menu", "toy", "Within the five minutes: the toy says when it can be opened again, and does not advertise"),
+            T_connect("Nothing to connect to", result="pending_forever")]
 
 transcripts = [
-    {"name": "first_contact", "att_payload": 182, "covers": "Discover, read Info, the protected read that asks for the code, pair, hello, status, one hop", "steps": first_contact(182)},
+    {"name": "first_contact", "att_payload": 182, "covers": "Discover, read Info, the protected read that asks for the code, pair, hello, status, one diagnostic identify", "steps": first_contact(182)},
     {"name": "first_contact_smallest_link", "att_payload": 20, "covers": "The same at ATT payload 20 (MTU 23): hello is %d frames up and %d down, the status answer %d" % (len(frames(0, raw_of("hello_req"), 20)), len(frames(0, raw_of("hello_res"), 20)), len(frames(0, raw_of("status_get_res"), 20))), "steps": first_contact(20)},
-    {"name": "nap_and_return", "att_payload": 182, "covers": "The sleep hint, the drop, a real nap, reconnecting without a code, a fresh hello and status", "steps": nap_and_return()},
+    {"name": "nap_and_return", "att_payload": 182, "covers": "The sleep hint, the drop, a real nap, reconnecting without a code, Info and Gate again, a fresh hello and status", "steps": nap_and_return()},
     {"name": "missed_sleep_hint", "att_payload": 182, "covers": "A drop with no hint must not be shown as a nap", "steps": missed_hint()},
     {"name": "toy_restarted", "att_payload": 182, "covers": "boot changed between sessions", "steps": restarted()},
-    {"name": "lost_identify_reply", "att_payload": 182, "covers": "A request ends with its connection; an action is never repeated automatically", "steps": lost_identify_reply()},
-    {"name": "same_id_retry", "att_payload": 182, "covers": "Asking again with the same id on the same connection gets the remembered answer", "steps": same_id_retry()},
+    {"name": "lost_identify_reply", "att_payload": 182, "covers": "A request ends with its connection; identify is never sent again automatically", "steps": lost_identify_reply()},
+    {"name": "same_id_retry", "att_payload": 182, "covers": "An answer sent and lost; a person's explicit check with the same request id on the same connection gets the remembered answer in a new frame msg_id", "steps": same_id_retry()},
+    {"name": "early_reply", "att_payload": 182, "covers": "An answer that arrives before the write's confirmation", "steps": early_reply()},
+    {"name": "restored_link", "att_payload": 182, "covers": "A link handed back already connected: disconnect and start over", "steps": restored_link()},
+    {"name": "subscription_failed", "att_payload": 182, "covers": "No confirmed subscription, so nothing is written", "steps": subscription_failed()},
+    {"name": "request_before_hello", "att_payload": 182, "covers": "Anything but hello first: silence, then the toy drops the link", "steps": pre_hello()},
+    {"name": "malformed_before_hello", "att_payload": 182, "covers": "Broken bytes first: the same silence and drop", "steps": malformed_pre_hello()},
+    {"name": "hello_unsupported_version", "att_payload": 182, "covers": "A well-formed first hello the toy cannot serve: one direct answer, then the drop; no session", "steps": hello_unsupported()},
     {"name": "unpaired_bystander", "att_payload": 182, "covers": "What a phone that never paired can and cannot do with an awake, bonded toy", "steps": bystander()},
-    {"name": "stale_bond_toy_forgot", "att_payload": 182, "covers": "The iPhone holds a bond the toy has removed", "steps": stale_toy_forgot()},
+    {"name": "stale_bond_toy_forgot", "att_payload": 182, "covers": "The iPhone holds a bond the toy has removed: silence until pairing is opened on the toy, then an observed error", "steps": stale_toy_forgot()},
+    {"name": "stale_bond_suspected", "att_payload": 182, "covers": "The same with no specific error from iOS: a suspicion only", "steps": stale_suspected()},
     {"name": "stale_bond_phone_forgot", "att_payload": 182, "covers": "The toy holds a bond the iPhone has removed", "steps": stale_phone_forgot()},
     {"name": "incompatible_firmware", "att_payload": 182, "covers": "Stopping before pairing", "steps": incompatible()},
-    {"name": "request_before_hello", "att_payload": 182, "covers": "hello must come first", "steps": pre_hello()},
-    {"name": "wrong_code", "att_payload": 182, "covers": "A failed pairing try", "steps": wrong_code()},
+    {"name": "wrong_code", "att_payload": 182, "covers": "A failed pairing attempt", "steps": wrong_code()},
+    {"name": "pairing_cancelled", "att_payload": 182, "covers": "Cancelled or timed out: the same as a wrong code, on both sides", "steps": pairing_cancelled()},
+    {"name": "three_failed_attempts", "att_payload": 182, "covers": "The third failure closes pairing for five minutes", "steps": three_failed()},
 ]
 
 
@@ -453,8 +615,20 @@ mvec("no_kind", "", b'{"id":2,"op":"status.get"}', {"discard": "envelope"})
 mvec("unknown_kind", "", b'{"t":"ask","id":2,"op":"status.get"}', {"discard": "envelope"})
 mvec("request_id_zero", "0 is kept for answers the toy cannot match to a request", b'{"t":"req","id":0,"op":"status.get"}', {"discard": "envelope"})
 mvec("id_as_text", "", b'{"t":"req","id":"2","op":"status.get"}', {"discard": "envelope"})
-mvec("id_with_a_fraction", "Ids are whole numbers", b'{"t":"req","id":2.5,"op":"status.get"}', {"discard": "envelope"})
-mvec("id_too_big", "1 to 2147483647", b'{"t":"req","id":2147483648,"op":"status.get"}', {"discard": "envelope"})
+mvec("id_with_a_fraction", "Every number is a whole number written as an integer", b'{"t":"req","id":2.5,"op":"status.get"}', {"discard": "number"})
+mvec("id_integral_looking_decimal", "2.0 is not an integer token, whatever its value", b'{"t":"req","id":2.0,"op":"status.get"}', {"discard": "number"})
+mvec("id_with_an_exponent", "Nor is 2e0", b'{"t":"req","id":2e0,"op":"status.get"}', {"discard": "number"})
+mvec("id_too_big", "Past the range of any number in a message", b'{"t":"req","id":2147483648,"op":"status.get"}', {"discard": "number"})
+mvec("fraction_deep_in_an_unknown_key", "The number rule holds at every depth, inside keys the receiver ignores too", b'{"t":"req","id":2,"op":"status.get","a":{"later":{"x":[1,2.5]}}}', {"discard": "number"})
+mvec("number_out_of_range_in_an_unknown_key", "", b'{"t":"req","id":2,"op":"status.get","x":4294967296}', {"discard": "number"})
+mvec("negative_number_in_an_unknown_key", "Whole and in range: carried and ignored", b'{"t":"req","id":2,"op":"status.get","x":-5}', {"message": {"t": "req", "id": 2, "op": "status.get", "x": -5}})
+mvec("null_for_a_known_key", "There is no null in M2: a key that is absent means 'not said'", b'{"t":"req","id":2,"op":"status.get","a":null}', {"discard": "null"})
+mvec("null_deep_in_an_unknown_key", "At every depth", b'{"t":"req","id":2,"op":"status.get","x":[{"y":null}]}', {"discard": "null"})
+mvec("same_key_twice_deep_in_an_unknown_key", "At every depth", b'{"t":"req","id":2,"op":"status.get","x":[{"k":1,"k":2}]}', {"discard": "duplicate_key"})
+mvec("op_of_24_characters", "An op is 1 to 24 characters. (The toy then answers unknown_op: that is the next layer)", b'{"t":"req","id":2,"op":"abcdefghijklmnopqrstuvwx"}', {"message": {"t": "req", "id": 2, "op": "abcdefghijklmnopqrstuvwx"}})
+mvec("op_of_25_characters", "", b'{"t":"req","id":2,"op":"abcdefghijklmnopqrstuvwxy"}', {"discard": "envelope"})
+mvec("op_empty", "", b'{"t":"req","id":2,"op":""}', {"discard": "envelope"})
+mvec("non_ascii_text_in_an_unknown_key", "Letters outside ASCII are fine in a message. Plain ASCII is a rule of particular known fields (a creature's name), checked where those fields are read", '{"t":"req","id":2,"op":"status.get","x":"\u00e9t\u00e9 é"}'.encode("utf-8"), {"message": {"t": "req", "id": 2, "op": "status.get", "x": "été é"}})
 mvec("id_at_the_top", "", b'{"t":"req","id":2147483647,"op":"status.get"}', {"message": {"t": "req", "id": 2147483647, "op": "status.get"}})
 mvec("args_not_an_object", "", b'{"t":"req","id":2,"op":"status.get","a":[]}', {"discard": "envelope"})
 mvec("answer_without_ok", "", b'{"t":"res","id":2,"r":{}}', {"discard": "envelope"})
@@ -464,10 +638,16 @@ mvec("event_without_seq", "", b'{"t":"evt","ev":"sleep","d":{"why":"nap"}}', {"d
 
 doc = {
     "about": "Fixtures for the M2 (first contact) profile of the PROPOSED Companion Link protocol. Generated by integration/tools/make_m2_fixtures.py; see integration/M2_PROFILE.md. The unit, names and codes are made up. Compare messages by value, frames by bytes.",
-    "profile": {"revision": 2, "protocol": [1, 0], "status": "proposed for the app engineer's review"},
+    "profile": {"revision": 3, "protocol": [1, 0], "status": "proposed for the app engineer's final acceptance"},
+    "transcript_steps": STEP_KINDS,
+    "app_says": APP_SAYS,
+    "advertising": {"unit_ms": 0.625, "pairing_mode": [{"interval_units": 32, "interval_ms": 20, "for_s": 30}, {"interval_units": 244, "interval_ms": 152.5, "for_s": 90}],
+                    "bonded_wake": [{"interval_units": 244, "interval_ms": 152.5, "for_s": 30}, {"interval_units": 1636, "interval_ms": 1022.5, "until": "linked or napping"}],
+                    "never": ["not set up", "no bonded phone and pairing closed", "linked", "napping, asleep or off"]},
+    "pairing": {"failed_attempts_before_closing": 3, "closed_for_s": 300, "pairing_mode_s": 120, "unprotected_link_dropped_after_ms": 5000, "no_hello_dropped_after_ms": 15000},
     "uuids": UUIDS,
     "limits": {"toy_accepts_message_bytes": TOY_ACCEPTS, "toy_sends_message_bytes_at_most": TOY_SENDS, "frame_bytes_at_most": FRAME_CAP, "frame_header_bytes": HEADER,
-               "frame_gap_ms": GAP_MS, "request_id": [1, ID_MAX], "answer_deadline_ms": 5000, "identify_spacing_ms": 5000},
+               "frame_gap_ms": GAP_MS, "request_id": [1, ID_MAX], "any_number": [INT_MIN, INT_MAX], "op_characters": [1, OP_MAX], "answer_deadline_ms": 5000, "identify_spacing_ms": 5000},
     "info": info,
     "gate": gate,
     "messages": M,
@@ -477,18 +657,52 @@ doc = {
     "discard_reasons": list(Receiver.WHY),
 }
 
-# every frame in every transcript goes back together into the message it names, within the limits
+# every transcript is checked against the rules it illustrates
 for t in transcripts:
+    link = False; info_read = False; session = False; app_mid = toy_mid = 0; acted = True; identifies = 0
     for st in t["steps"]:
+        assert st["do"] in STEP_KINDS, (t["name"], st["do"])
+        d = st["do"]
+        if d == "state":
+            link = st.get("link") == "connected"; session = st.get("session") == "open"; info_read = link
+            app_mid, toy_mid = (st.get("frames_sent") or {"app": 0, "toy": 0})["app"], (st.get("frames_sent") or {"app": 0, "toy": 0})["toy"]
+        elif d == "connect":
+            link = st["result"] == "ok"; info_read = False; session = False; app_mid = toy_mid = 0; identifies = 0
+        elif d == "disconnect":
+            link = False; session = False
+        elif d == "read":
+            assert link, (t["name"], "read with no link")
+            if st["char"] == "info": info_read = True
+            else: assert info_read, (t["name"], "Gate read before Info on this connection")
+        elif d == "user":
+            acted = True
         if "frames_hex" not in st:
             continue
+        # frames: within the link's size, and they go back together into the message the step names
         fl = [bytes.fromhex(h) for h in st["frames_hex"]]
-        assert all(len(f) <= min(t["att_payload"], FRAME_CAP) for f in fl), (t["name"], st["message"])
+        assert all(len(f) <= min(t["att_payload"], FRAME_CAP) for f in fl), (t["name"], st)
+        if st["who"] == "app":
+            assert fl[0][0] == app_mid, (t["name"], "app frame msg_id", fl[0][0], app_mid); app_mid = (app_mid + 1) & 255
+        else:
+            assert fl[0][0] == toy_mid, (t["name"], "toy frame msg_id", fl[0][0], toy_mid); toy_mid = (toy_mid + 1) & 255
+        if st.get("result") == "refused":
+            continue
         rx = Receiver(TOY_ACCEPTS if st["who"] == "app" else TOY_SENDS)
         out = [o for o in (rx.feed(f) for f in fl) if o]
-        assert len(out) == 1 and "message" in out[0], (t["name"], st["message"], out)
-        if st["message"] in BY:
-            assert out[0]["message"] == BY[st["message"]]["json"]
+        if "payload_utf8_hex" in st:
+            assert len(out) == 1 and "discard" in out[0], (t["name"], out); continue
+        assert st["message"] in BY, (t["name"], "a step names a message that is not in the catalog", st["message"])
+        assert len(out) == 1 and out[0] == {"message": BY[st["message"]]["json"]}, (t["name"], st["message"], out)
+        m = BY[st["message"]]["json"]
+        if st["who"] == "toy":
+            # nothing on TX outside a session, except one direct answer to a first hello
+            assert session or (m["t"] == "res" and m["id"] == 1 and st["message"].startswith("hello_res")), (t["name"], "TX before a session", st["message"])
+            if st["message"].startswith("hello_res") and m["ok"]: session = True
+        elif m.get("op") == "identify":
+            assert session and acted, (t["name"], "identify without a person's action just before it"); acted = False
+            identifies += 1
+        if st["who"] == "app" and m.get("op") == "hello" and st["result"] == "confirmed":
+            pass                                   # the session opens when the toy's answer says ok (above)
 used = {st["message"] for t in transcripts for st in t["steps"] if "message" in st}
 for e in info["examples"]:
     assert len(bytes.fromhex(e["hex"])) == 16

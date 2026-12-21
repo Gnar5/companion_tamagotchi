@@ -153,7 +153,7 @@ Answers go into the documents they change.
 
 **Answered Dec 21** in the app repository (`companion_ios`, `Docs/For-Claude.md` and
 `Docs/M0-integration-review.md`, against commit `dd927b1`). What each answer changed is in
-`M2_PROFILE.md` section 15; what is still not agreed is in its section 16.
+`M2_PROFILE.md` section 15; the review of revision 2 and where each point landed is in its section 16.
 
 ## 8. Checklist: the first hardware-to-iPhone test (M2)
 
@@ -223,6 +223,9 @@ plain list of anything that surprised anyone.
 | 2026-12-21 | `assets/manifest.json`: colors were all zeros (an export bug). Fixed; pictures unchanged |
 | 2026-12-21 | `bench/ble_bench` revision 2: Gate, a pairing-mode switch, deletion of any bond not made with the code, the review's link timings |
 | 2026-12-21 | **Privacy and security hotfix** (the owner's decision after the review). Relay: `GET /where`; no other owner's name in what goes to the model; a member with talking off is not described. Firmware v0.11.19, staged and not published: certificate checked on every request, no plain HTTP, places to a tenth of a degree, a password on the setup network. `RELAY_API.md` 1.1 and 1.6, `PROJECT_OVERVIEW.md`, `DATA_MODEL.md`, section 10 below. `POST /sync` answers exactly as before for every recorded exchange (the capture script was re-run and all 22 match), so no fixture file changes and the app's pinned hashes still hold. No change to the proposed BLE protocol |
+| 2026-12-21 | Relay: no person's name goes to the model at all (the unit's own owner's included), and switching talking off deletes the lines stored for that unit. The owner's decisions. `RELAY_API.md` 1.6, `DATA_MODEL.md`. `POST /sync` answers as before |
+| 2026-12-21 | Firmware v0.11.19 published to the two development boards only, for the owner's hardware tests. No other unit is named |
+| 2026-12-21 | **M2 profile, revision 3** (`M2_PROFILE.md`, `fixtures/ble_m2.json`, `tools/make_m2_fixtures.py`): the app engineer's review of revision 2 (`companion_ios` `6454586`) taken in whole. Silence before a session; `identify` never resent automatically and marked a development diagnostic only (the owner); Info on every connection; machine-readable transcript steps; strict numbers and no `null` at any depth; `os` out of the normal `hello` (the owner: optional, off by default). 28 messages, 21 transcripts, 31 message vectors. `ble_v1.json` and `relay_sync_v1.json` unchanged. `bench/ble_bench` revision 3 follows the same rules |
 
 ## 10. Open issues from the review, by milestone
 
