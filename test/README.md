@@ -31,6 +31,7 @@ A full run can be split over two cores: `GROUP_MOD=2 GROUP_REM=0 ./out/tests` be
 | `fake/*.h`, `fake/*.hpp` | One-line stubs so the sketch's `#include` lines resolve to the fake board. |
 | `tests.cpp` | The checks, a random soak, and the picture dumps. It includes the sketch directly, so tests can read and set the sketch's own variables. |
 | `run.sh` | Builds and runs. |
+| `assets.cpp`, `assets.sh` | Not checks: saves the toy's art as pictures for the iOS app (`integration/assets/`), drawn by the sketch's own code. `./assets.sh` builds, runs and writes the PNGs. Run it when art in the sketch changes. |
 | `fake/real_fonts.h` | The firmware's five fonts, letter by letter, generated from the real library. See `fonts/README.md`. |
 | `fonts/` | How `real_fonts.h` is made, and the proof that the rig's text matches the library's (`fonts/verify.sh`). Not needed to run the checks. |
 | `sheet.py` | Tiles dumped frames into one labelled picture, each stretched to 412x412 the way the firmware stretches it and cut to the round glass: `python3 sheet.py out/sheet.png --title "..." sleep_desert "status_card=Status card" ...` (`--zones` draws the safe zones) |

@@ -24,6 +24,12 @@ Machine-readable:
 - [fixtures/ble_v1.json](fixtures/ble_v1.json): the proposed protocol's messages, frames and signatures.
 - [tools/make_fixtures.py](tools/make_fixtures.py): builds and checks the second file. Python 3, no packages.
 
+Art:
+
+- [assets/](assets/README.md): the toy's art as 701 PNG files for the app (creatures, hats, gifts, scenes,
+  homes, rooms, interface), with sizes, colors and anchor points in `assets/manifest.json`. Made from the
+  firmware's own drawing code by `test/assets.sh`; start with the overview sheets in `assets/_sheets/`.
+
 Three things to hold on to:
 
 1. **The toy works alone.** No phone, no internet and no account are ever required.
