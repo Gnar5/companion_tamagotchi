@@ -1,0 +1,68 @@
+# Compiles the bench sketches under bench/ so each is known to build with the same ESP32 core and board
+# settings as the firmware. That is all it does: it publishes nothing, keeps no built file, and has no
+# part in over-the-air updates. Bench sketches are experiments for development boards and are flashed
+# by hand over USB.
+name: Bench
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'bench/**'
+      - '.github/workflows/bench.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench
+  cancel-in-progress: true
+
+env:
+  # The firmware's board settings and core (see firmware.yml). Keep the two files the same.
+  FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
+  CORE_VERSION: "4.0.0"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Use the firmware build's saved copy of the ESP32 core, if there is one
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ env.CORE_VERSION }}-v1
+
+      - name: Install the ESP32 core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "esp32:esp32@$CORE_VERSION"
+          arduino-cli core list
+
+      - name: What this core's Bluetooth and sleep settings are (for the record)
+        run: |
+          f=$(find ~/.arduino15/packages/esp32 -name sdkconfig -path '*esp32s3*' | grep -m1 'opi' || find ~/.arduino15/packages/esp32 -name sdkconfig -path '*esp32s3*' | head -1)
+          echo "$f"
+          grep -h -E "^(# )?CONFIG_(BT_ENABLED|BT_NIMBLE_ENABLED|BT_BLUEDROID_ENABLED|BT_NIMBLE_MAX_BONDS|BT_NIMBLE_MAX_CCCDS|BT_NIMBLE_MAX_CONNECTIONS|BT_NIMBLE_NVS_PERSIST|BT_NIMBLE_SM_SC|BT_NIMBLE_SM_LEGACY|BT_NIMBLE_HOST_TASK_STACK_SIZE|BT_NIMBLE_PINNED_TO_CORE|BT_NIMBLE_ATT_PREFERRED_MTU|BT_NIMBLE_EXT_ADV|BT_NIMBLE_MEM_ALLOC_MODE[A-Z_]*|BT_CTRL_PINNED_TO_CORE|BT_CTRL_MODEM_SLEEP[A-Z0-9_]*|BT_CTRL_LPCLK_SEL[A-Z0-9_]*|BT_CTRL_SLEEP[A-Z0-9_]*|BT_CTRL_BLE_MAX_ACT[A-Z_]*|BT_LE_SLEEP_ENABLE|PM_ENABLE|FREERTOS_USE_TICKLESS_IDLE|ESP_COEX_SW_COEXIST_ENABLE|RTC_CLK_SRC[A-Z0-9_]*)[ =]" "$f" || true
+
+      - name: Compile every bench sketch
+        run: |
+          for d in bench/*/; do
+            n=$(basename "$d")
+            [ -f "$d/$n.ino" ] || continue
+            echo "::group::$n"
+            arduino-cli compile --fqbn "$FQBN" --warnings default --output-dir "build/$n" "$d"
+            ls -l "build/$n/$n.ino.bin"
+            SIZE=$(stat -c %s "build/$n/$n.ino.bin")
+            echo "$n: $SIZE bytes, $((SIZE * 100 / 3145728))% of a 3 MB app slot" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::endgroup::"
+          done
