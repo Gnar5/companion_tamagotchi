@@ -6995,50 +6995,6 @@ static void t_v1119_voice() {                                // what goes to the
   char shown[24]; friendShort("BBBBBB", shown, sizeof(shown));
   CHECK(strstr(shown, "Bartholomew") != nullptr, "on the toy's own screen a friend is named as ever");
 }
-// A unit that has lived under v0.11.18 takes this version. Run by upgrade.sh, which builds the published v0.11.18
-// from the repository's history, lives a few days with it, and hands the stored state to these checks (UPGRADE_FROM).
-static std::map<std::string, std::string> g_nvs0, g_files0;
-static std::vector<std::string> changedKeys() {
-  std::vector<std::string> c;
-  for (auto& kv : g_nvs0) if (!sim::nvs.count(kv.first)) c.push_back("-" + kv.first); else if (sim::nvs[kv.first] != kv.second) c.push_back(kv.first);
-  for (auto& kv : sim::nvs) if (!g_nvs0.count(kv.first)) c.push_back("+" + kv.first);
-  return c;
-}
-static std::string joined(const std::vector<std::string>& v) { std::string s; for (auto& x : v) s += (s.empty() ? "" : " ") + x; return s; }
-static void upStart() {
-  sim::nvsLoad(); sim::filesLoad(); g_nvs0 = sim::nvs; g_files0 = sim::files;
-  onBattery(); relayOn(); boot();
-}
-static void t_up_1() {
-  sim::nvsLoad();
-  CHECK(sim::nvs.count("owner") && sim::nvs.count("xp") && sim::nvs.count("fkey") && strtof(sim::nvs["lat"].c_str(), nullptr) != tenth(strtof(sim::nvs["lat"].c_str(), nullptr)),
-        "(a unit that has lived under v0.11.18: an owner, progress, its key for the relay, and its place to four decimals)");
-  upStart();
-  std::vector<std::string> ch = changedKeys();
-  printf("      %zu settings and %zu stored files before; changed by the first start on v%s: %s\n", g_nvs0.size(), g_files0.size(), FW_VERSION, joined(ch).c_str());
-  printf("      it is %s's %s %s, level %d with %.0f points, %d diary days, %d diary notes, %d messages kept, %d friends\n",
-         ownerName.c_str(), PET_NAME[petKind], petName.c_str(), level, (double)xpF, (int)dDays.n, (int)dLog.n, msgLogN, friendN);
-  bool onlyPlace = true; for (auto& k : ch) if (k != "lat" && k != "lon") onlyPlace = false;
-  CHECK(onlyPlace && ch.size() == 2, "the first start changes two stored settings, the two halves of its place, and nothing else");
-  CHECK(sim::files == g_files0 && g_files0.size() >= 1, "every stored file (the diary among them) is byte for byte as it was");
-  CHECK(sim::portalsShown == 0 && everSetUp && sim::wifiSaved, "it does not ask to be set up again: its WiFi and its setup are as they were");
-  CHECK(ownerName == "Sam" && petName == "Biscuit" && petKind == 3 && city == "Testville" && level >= 2 && xpF > 20, "its owner, its name, its kind, its town and its progress are what they were");
-  CHECK(diaryOn && dDays.n >= 3 && dLog.n >= 3 && dCore.first[EV_MET] != 0 && msgLogN >= 2, "its diary has its days, its notes and the day they met; its messages are there");
-  CHECK(sim::nvs["fkey"] == g_nvs0["fkey"] && strcmp(friendKey, g_nvs0["fkey"].c_str()) == 0, "its key for the relay is the same, so the relay still knows it");
-  uint32_t met = dCore.first[EV_MET]; int days = dDays.n, notes = dLog.n; float xp = xpF;
-  quiet(); run(60000);
-  CHECK(haveWx && wxUrl().find("latitude=33.4&longitude=-112.1&") != std::string::npos && allChecked(), "online it has its weather, for the rounded place, over checked connections only");
-  boopIt(); boopIt(); key('f'); run(9000); saveCare(); diarySave(true);
-  CHECK(dCore.first[EV_MET] == met && dDays.n >= days && dLog.n >= notes && xpF >= xp && !halted, "and life goes on from where it was: nothing in the diary or the progress went back");
-}
-static void t_up_2() {                                       // an ordinary restart on the new version
-  upStart();
-  std::vector<std::string> ch = changedKeys();
-  printf("      changed by the next start: %s\n", ch.empty() ? "(nothing)" : joined(ch).c_str());
-  CHECK(ch.empty() && sim::files == g_files0, "the next start changes nothing at all");
-  CHECK(ownerName == "Sam" && petName == "Biscuit" && dDays.n >= 3 && sim::portalsShown == 0, "and everything is still there");
-}
-
 
 // ---------- v0.11.90 (toward v0.12's scrapbook): how it looked, kept beside each dated moment ----------
 static int lkWx(const DiaryLook& k) { return k.a & 15; }
@@ -7104,6 +7060,138 @@ static void t_v1190_looks_newer() {
   key('G'); run(500); key('G'); run(3000);                    // the gift-wrap reset
   CHECK(!sim::nvs.count("dlook") && !sim::nvs.count("dlog"), "the gift-wrap reset clears it with the rest of the diary");
 }
+
+
+// ---------- v0.11.90 (toward v0.12): the scrapbook's list of pages ----------
+static BookPage g_pg[BOOK_MAX];
+static int pagesOf(int ch) { return bookPages(ch, g_pg, BOOK_MAX); }
+static int pageOfKind(int n, int type, int kind) { for (int i = 0; i < n; i++) if (g_pg[i].type == type && g_pg[i].kind == kind) return i; return -1; }
+static bool inOrder(int n) { for (int i = 2; i < n; i++) if (g_pg[i].when < g_pg[i - 1].when) return false; return true; }   // (after the page that opens the chapter)
+static void t_v1190_book() {
+  onBattery(); setDate(6, 10); relayOn(); bootLive(10); run(3000); quiet();
+  CHECK(pagesOf(CH_FINDS) == 0 && pagesOf(CH_FRIENDS) == 0, "(a new day: no finds, no friends' pages yet)");
+  int n = pagesOf(CH_FIRSTS);
+  CHECK(n >= 1 && g_pg[0].type == PG_FIRST && g_pg[0].kind == EV_MET, "the book opens on the day they met");
+  boopIt(); boopIt(); key('f'); run(9000); key('g'); run(500); gameScore = 23; key('g'); run(500);
+  sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(200); sim::accelG = 3.0f; run(400); sim::accelG = 1.0f; run(4000);    // shaken dizzy
+  n = pagesOf(CH_FIRSTS);
+  CHECK(pageOfKind(n, PG_FIRST, EV_SNACK) >= 0 && pageOfKind(n, PG_FIRST, EV_GAME) >= 0 && inOrder(n), "a first snack and a first hop game each have a page, in the order they happened");
+  bool never = true; for (int i = 0; i < n; i++) if (g_pg[i].kind == EV_DIZZY || g_pg[i].kind == EV_BOOP || g_pg[i].kind == EV_CHARGE || g_pg[i].kind == EV_UPDATE || g_pg[i].kind == EV_GRUMPY || g_pg[i].kind == EV_WOKE) never = false;
+  CHECK(never && dCore.first[EV_DIZZY] != 0, "being dizzy happened and is in the diary, and is not a page; nor are boops, charging or updates");
+  int snacksPage = pageOfKind(n, PG_FIRST, EV_SNACK); key('f'); run(9000);
+  CHECK(pagesOf(CH_FIRSTS) == n && pageOfKind(n, PG_FIRST, EV_SNACK) == snacksPage, "a second snack is a number, not a page");
+  // weather firsts carry their look; a level and the best score go to Special; a friend's first message to Friends
+  setScene(2); hatSel = HAT_PARTY; noHat = false; setWeather(W_SNOW);
+  happened(EV_LEVEL, 3);
+  g_relay.waiting.push_back("w BBBBBB 1 10");
+  for (int i = 0; i < 4 * 60 * 10 && !dCore.count[EV_MSG_IN] && !halted; i++) { lastMotionAt = millis(); run(100); }
+  run(3000);
+  n = pagesOf(CH_FIRSTS);
+  int wx = -1; for (int i = 0; i < n; i++) if (g_pg[i].type == PG_WEATHER && g_pg[i].a == W_SNOW) wx = i;
+  CHECK(wx >= 0 && g_pg[wx].hasLook && (g_pg[wx].look.a & 15) == W_SNOW && ((g_pg[wx].look.a >> 4) & 3) == 2 && (g_pg[wx].look.b >> 3) == HAT_PARTY, "its first snow has a page, with the look of that moment: snow, the beach, the party hat");
+  CHECK(pageOfKind(n, PG_FIRST, EV_MET) == 0 && g_pg[0].hasLook, "the day they met still opens the chapter (on a unit set up under this version it has its look too)");
+  diaryNote(EV_BEST, 0, 9, simNow() + 90000u, false);          // the next day's best is a lower score
+  n = pagesOf(CH_SPECIAL);
+  CHECK(n >= 3 && g_pg[0].type == PG_NUMBERS && inOrder(n), "Special opens with the numbers");
+  int l2 = -1, l3 = -1, bestPg = -1; for (int i = 0; i < n; i++) { if (g_pg[i].type == PG_LEVEL && g_pg[i].a == 2) l2 = i; if (g_pg[i].type == PG_LEVEL && g_pg[i].a == 3) l3 = i; if (g_pg[i].type == PG_BEST) bestPg = i; }
+  CHECK(l2 >= 0 && l3 >= 0 && g_pg[l3].when == dCore.levelAt[3] && g_pg[l3].hasLook, "each level reached has a page with its date (a level jumped over too)");
+  { int bests = 0; for (int i = 0; i < n; i++) if (g_pg[i].type == PG_BEST) bests++;
+    CHECK(bestPg >= 0 && g_pg[bestPg].b == 23 && bests == 1, "and the best hop score has one page: the best of all, not each day's"); }
+  n = pagesOf(CH_FRIENDS);
+  CHECK(n == 1 && g_pg[0].type == PG_FRIEND && (((unsigned long)g_pg[0].a << 16) | g_pg[0].b) == 0xBBBBBBUL, "a friend's first message has a page that knows which friend");
+  // asking for the pages changes nothing
+  DiaryCore c0 = dCore; DiaryLog l0 = dLog; DiaryLooks k0 = dLooks; bool d0 = dCoreDirty, d1 = dLogDirty, d2 = dLooksDirty; unsigned long soon = diarySoonAt;
+  for (int ch = 0; ch < CH_COUNT; ch++) pagesOf(ch);
+  CHECK(memcmp(&c0, &dCore, sizeof(c0)) == 0 && memcmp(&l0, &dLog, sizeof(l0)) == 0 && memcmp(&k0, &dLooks, sizeof(k0)) == 0 && d0 == dCoreDirty && d1 == dLogDirty && d2 == dLooksDirty && soon == diarySoonAt,
+        "making the list reads the diary and changes none of it");
+  BookPage two[2]; CHECK(bookPages(CH_FIRSTS, two, 2) == 2 && bookPages(CH_FIRSTS, nullptr, 5) == 0, "it never writes past the room it is given");
+  saveCare(); diarySave(true);
+}
+static void t_v1190_book_again() {                           // after a restart the book is the same book
+  onBattery(); boot(); run(1000);
+  int n = pagesOf(CH_FIRSTS); char a[40], b[40];
+  CHECK(n >= 4 && g_pg[0].kind == EV_MET && inOrder(n), "the same pages after a restart");
+  bool same = true; for (int i = 0; i < n; i++) { bookCaption(g_pg[i], a, sizeof(a)); bookCaption(g_pg[i], b, sizeof(b)); if (strcmp(a, b) != 0 || !a[0]) same = false; }
+  CHECK(same, "and a page says the same thing each time it is asked");
+}
+static void t_v1190_book_captions() {                        // every caption there can be, measured in the page's bold font
+  bootLive(12); run(500);
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  int count = 0, wide = 0, odd = 0; int widest = 0; char worst[40] = "", t[40];
+  auto look = [&](const BookPage& p) {
+    bookCaption(p, t, sizeof(t)); count++;
+    int w = canvas.textWidth(t); if (w > widest) { widest = w; strlcpy(worst, t, sizeof(worst)); }
+    if (w > BOOK_CAPTION_W || !t[0]) { wide++; printf("      does not fit, or empty: '%s' (%d)\n", t, w); }
+    for (const char* q = t; *q; q++) if ((unsigned char)*q < 32 || (unsigned char)*q > 126) odd++;
+  };
+  BookPage p;
+  for (uint32_t day = 0; day < 2; day++) {
+    for (uint8_t k : BOOK_FIRSTS) { memset(&p, 0, sizeof(p)); p.type = PG_FIRST; p.kind = k; p.when = day * 86400UL; look(p); }
+    memset(&p, 0, sizeof(p)); p.type = PG_FRIEND; p.kind = EV_FRIEND; p.when = day * 86400UL; look(p);
+  }
+  for (int w = 0; w < W_COUNT + 1; w++) { memset(&p, 0, sizeof(p)); p.type = PG_WEATHER; p.kind = EV_WX; p.a = (uint8_t)w; look(p); }
+  memset(&p, 0, sizeof(p)); p.type = PG_NUMBERS; look(p);
+  for (int l = 2; l <= 20; l++) { memset(&p, 0, sizeof(p)); p.type = PG_LEVEL; p.kind = EV_LEVEL; p.a = (uint8_t)l; look(p); }
+  for (unsigned s : { 0u, 9u, 23u, 999u, 65535u }) { memset(&p, 0, sizeof(p)); p.type = PG_BEST; p.kind = EV_BEST; p.b = (uint16_t)s; look(p); }
+  for (int h = HAT_NONE; h < HAT_END; h++) { memset(&p, 0, sizeof(p)); p.type = PG_DAY; p.kind = EV_HOLIDAY; p.a = (uint8_t)h; look(p); }
+  for (int k : { EV_BIRTHDAY, EV_GOTCHA }) { memset(&p, 0, sizeof(p)); p.type = PG_DAY; p.kind = (uint8_t)k; look(p); }
+  printf("      %d captions; the widest is '%s' at %d of %d\n", count, worst, widest, BOOK_CAPTION_W);
+  CHECK(count >= 75 && wide == 0, "every caption fits its line on the page");
+  CHECK(odd == 0, "in plain letters, which are all the fonts have");
+}
+
+// A unit that has lived under v0.11.18 takes this version. Run by upgrade.sh, which builds the published v0.11.18
+// from the repository's history, lives a few days with it, and hands the stored state to these checks (UPGRADE_FROM).
+static std::map<std::string, std::string> g_nvs0, g_files0;
+static std::vector<std::string> changedKeys() {
+  std::vector<std::string> c;
+  for (auto& kv : g_nvs0) if (!sim::nvs.count(kv.first)) c.push_back("-" + kv.first); else if (sim::nvs[kv.first] != kv.second) c.push_back(kv.first);
+  for (auto& kv : sim::nvs) if (!g_nvs0.count(kv.first)) c.push_back("+" + kv.first);
+  return c;
+}
+static std::string joined(const std::vector<std::string>& v) { std::string s; for (auto& x : v) s += (s.empty() ? "" : " ") + x; return s; }
+static void upStart() {
+  sim::nvsLoad(); sim::filesLoad(); g_nvs0 = sim::nvs; g_files0 = sim::files;
+  onBattery(); relayOn(); boot();
+}
+static void t_up_1() {
+  sim::nvsLoad();
+  CHECK(sim::nvs.count("owner") && sim::nvs.count("xp") && sim::nvs.count("fkey") && strtof(sim::nvs["lat"].c_str(), nullptr) != tenth(strtof(sim::nvs["lat"].c_str(), nullptr)),
+        "(a unit that has lived under v0.11.18: an owner, progress, its key for the relay, and its place to four decimals)");
+  upStart();
+  std::vector<std::string> ch = changedKeys();
+  printf("      %zu settings and %zu stored files before; changed by the first start on v%s: %s\n", g_nvs0.size(), g_files0.size(), FW_VERSION, joined(ch).c_str());
+  printf("      it is %s's %s %s, level %d with %.0f points, %d diary days, %d diary notes, %d messages kept, %d friends\n",
+         ownerName.c_str(), PET_NAME[petKind], petName.c_str(), level, (double)xpF, (int)dDays.n, (int)dLog.n, msgLogN, friendN);
+  bool onlyPlace = true; for (auto& k : ch) if (k != "lat" && k != "lon") onlyPlace = false;
+  CHECK(onlyPlace && ch.size() == 2, "the first start changes two stored settings, the two halves of its place, and nothing else");
+  CHECK(sim::files == g_files0 && g_files0.size() >= 1, "every stored file (the diary among them) is byte for byte as it was");
+  CHECK(sim::portalsShown == 0 && everSetUp && sim::wifiSaved, "it does not ask to be set up again: its WiFi and its setup are as they were");
+  CHECK(ownerName == "Sam" && petName == "Biscuit" && petKind == 3 && city == "Testville" && level >= 2 && xpF > 20, "its owner, its name, its kind, its town and its progress are what they were");
+  CHECK(diaryOn && dDays.n >= 3 && dLog.n >= 3 && dCore.first[EV_MET] != 0 && msgLogN >= 2, "its diary has its days, its notes and the day they met; its messages are there");
+  CHECK(sim::nvs["fkey"] == g_nvs0["fkey"] && strcmp(friendKey, g_nvs0["fkey"].c_str()) == 0, "its key for the relay is the same, so the relay still knows it");
+  // (v0.11.90) the scrapbook, made from a diary that v0.11.18 wrote: its pages are there, and none claims a look
+  { int nf = pagesOf(CH_FIRSTS); bool none = true; for (int i = 0; i < nf; i++) if (g_pg[i].hasLook) none = false;
+    int firsts = nf, opens = nf ? g_pg[0].kind : -1;
+    int ns = pagesOf(CH_SPECIAL); int levels = 0; for (int i = 0; i < ns; i++) { if (g_pg[i].type == PG_LEVEL) levels++; if (g_pg[i].hasLook) none = false; }
+    int nfr = pagesOf(CH_FRIENDS); for (int i = 0; i < nfr; i++) if (g_pg[i].hasLook) none = false;
+    printf("      its book: %d pages in Firsts, %d in Friends, %d in Special (%d levels)\n", firsts, nfr, ns, levels);
+    CHECK(firsts >= 5 && opens == EV_MET && nfr >= 1 && levels == level - 1 && ns >= levels + 1, "the book made from that diary has its firsts, its friend's first message and its levels");
+    CHECK(none && looksKnown() == 0, "and every look is 'not known': v0.11.18 kept none, and none is made up"); }
+  uint32_t met = dCore.first[EV_MET]; int days = dDays.n, notes = dLog.n; float xp = xpF;
+  quiet(); run(60000);
+  CHECK(haveWx && wxUrl().find("latitude=33.4&longitude=-112.1&") != std::string::npos && allChecked(), "online it has its weather, for the rounded place, over checked connections only");
+  boopIt(); boopIt(); key('f'); run(9000); saveCare(); diarySave(true);
+  CHECK(dCore.first[EV_MET] == met && dDays.n >= days && dLog.n >= notes && xpF >= xp && !halted, "and life goes on from where it was: nothing in the diary or the progress went back");
+}
+static void t_up_2() {                                       // an ordinary restart on the new version
+  upStart();
+  std::vector<std::string> ch = changedKeys();
+  printf("      changed by the next start: %s\n", ch.empty() ? "(nothing)" : joined(ch).c_str());
+  CHECK(ch.empty() && sim::files == g_files0, "the next start changes nothing at all");
+  CHECK(ownerName == "Sam" && petName == "Biscuit" && dDays.n >= 3 && sim::portalsShown == 0, "and everything is still there");
+}
+
 
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
@@ -7239,6 +7327,7 @@ static std::vector<Test> tests = {
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
   { "v0.11.90: the ground and far ranges are painted by rows, and the picture is the same", { t_v1190_band_rows, t_v1190_band_rows_restart } },
+  { "v0.11.90: the scrapbook's pages", { t_v1190_book, t_v1190_book_again, t_v1190_book_captions } },
   { "v0.11.90: how it looked is kept beside each dated moment", { t_v1190_looks, t_v1190_looks_again, t_v1190_looks_older, t_v1190_looks_newer } },
   { "friends: more than six messages waiting at the relay", { t_more_than_six_waiting } },
   { "v0.11.11: Friends, a friend's page", { t_v1111_page } },

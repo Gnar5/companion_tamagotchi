@@ -4475,6 +4475,109 @@ void happened(uint8_t kind, int a, const char* who) {
   }
 }
 
+// ---------- (v0.11.90, toward v0.12) The scrapbook: which pages there are, and what each says ----------
+// Nothing is drawn here yet and nothing is stored: this is the book's list of pages, worked out from the diary as
+// it stands each time it is asked for. Only what was recorded gets a page, and nothing is made up: a page's look
+// is the one kept with its moment (dLooks) or "not known".
+//   Firsts    the day they met; the first cuddle, snack, hop game, fetch, hide and seek, visit indoors, dance,
+//             trick, morning and night; being named; the first of each kind of weather
+//   Friends   the first message from each friend
+//   Special   the numbers; each level with its date; birthdays, gotcha day and holidays; the best hop score
+//   Finds     empty until outings exist
+// Never a page: boops after the first cuddle's kind, dizzy, grumpy, naps, charging, updates, anything repeated.
+// (The dated list keeps the newest 96 moments, so weather firsts, friends and special days can still roll off it.
+// A block of their own for pages that must stay is planned, once a real unit's settings store has been measured.)
+enum { CH_FIRSTS, CH_FRIENDS, CH_SPECIAL, CH_FINDS, CH_COUNT };
+enum { PG_FIRST, PG_WEATHER, PG_FRIEND, PG_NUMBERS, PG_LEVEL, PG_DAY, PG_BEST };
+struct BookPage { uint8_t type, kind, a; uint16_t b; uint32_t when; bool guess, hasLook; DiaryLook look; };
+#define BOOK_MAX 48
+#define BOOK_CAPTION_W 160         // a caption's line on the page, in the bold font (checked for every caption in the rig)
+static const uint8_t BOOK_FIRSTS[] = { EV_MET, EV_PET, EV_SNACK, EV_GAME, EV_BALL, EV_HIDE, EV_HOUSE, EV_DANCE, EV_TRICK, EV_MORNING, EV_BED, EV_NAMED };
+static void bookFromNote(BookPage& p, int i, uint8_t type) {
+  memset(&p, 0, sizeof(p));
+  const DiaryNote& e = dLog.e[i];
+  p.type = type; p.kind = (uint8_t)(e.kind & 0x7F); p.a = e.a; p.b = e.b; p.when = e.when; p.guess = (e.kind & 0x80) != 0;
+  if (i < dLooks.n && lookKnown(dLooks.e[i])) { p.hasLook = true; p.look = dLooks.e[i]; }
+}
+int bookPages(int chapter, BookPage* out, int max) {
+  int n = 0;
+  if (!diaryOn || !out || max <= 0) return 0;
+  BookPage p;
+  if (chapter == CH_FIRSTS) {
+    for (uint8_t k : BOOK_FIRSTS) {
+      if (!dCore.first[k]) continue;
+      memset(&p, 0, sizeof(p));
+      p.type = PG_FIRST; p.kind = k; p.when = dCore.first[k]; p.guess = ((dCore.guessed[k / 32] >> (k % 32)) & 1) != 0;
+      for (int i = 0; i < dLog.n; i++)                 // (a first that is also in the dated list has its look there)
+        if ((dLog.e[i].kind & 0x7F) == k && dLog.e[i].when == p.when && i < dLooks.n && lookKnown(dLooks.e[i])) { p.hasLook = true; p.look = dLooks.e[i]; }
+      if (n < max) out[n++] = p;
+    }
+    for (int i = 0; i < dLog.n; i++) if ((dLog.e[i].kind & 0x7F) == EV_WX) { bookFromNote(p, i, PG_WEATHER); if (n < max) out[n++] = p; }
+  } else if (chapter == CH_FRIENDS) {
+    for (int i = 0; i < dLog.n; i++) if ((dLog.e[i].kind & 0x7F) == EV_FRIEND) { bookFromNote(p, i, PG_FRIEND); if (n < max) out[n++] = p; }
+  } else if (chapter == CH_SPECIAL) {
+    if (dCore.first[EV_MET]) { memset(&p, 0, sizeof(p)); p.type = PG_NUMBERS; if (n < max) out[n++] = p; }      // (when 0: it opens the chapter)
+    for (int l = 2; l <= 20; l++) {
+      if (!dCore.levelAt[l]) continue;
+      memset(&p, 0, sizeof(p));
+      p.type = PG_LEVEL; p.kind = EV_LEVEL; p.a = (uint8_t)l; p.when = dCore.levelAt[l]; p.guess = ((dCore.guessed[(40 + l) / 32] >> ((40 + l) % 32)) & 1) != 0;
+      for (int i = 0; i < dLog.n; i++)
+        if ((dLog.e[i].kind & 0x7F) == EV_LEVEL && dLog.e[i].a == l && i < dLooks.n && lookKnown(dLooks.e[i])) { p.hasLook = true; p.look = dLooks.e[i]; }
+      if (n < max) out[n++] = p;
+    }
+    int best = -1;
+    for (int i = 0; i < dLog.n; i++) {
+      uint8_t k = (uint8_t)(dLog.e[i].kind & 0x7F);
+      if (k == EV_BIRTHDAY || k == EV_GOTCHA || k == EV_HOLIDAY) { bookFromNote(p, i, PG_DAY); if (n < max) out[n++] = p; }
+      if (k == EV_BEST && (best < 0 || dLog.e[i].b > dLog.e[best].b)) best = i;
+    }
+    if (best >= 0) { bookFromNote(p, best, PG_BEST); if (n < max) out[n++] = p; }
+  }
+  // In the order they happened: that is how a story reads. The day they met opens Firsts whatever the clock said
+  // (it is written down a moment after the first thing that happened that day), as the numbers open Special.
+  auto at = [](const BookPage& g) -> uint32_t { return (g.type == PG_NUMBERS || (g.type == PG_FIRST && g.kind == EV_MET)) ? 0 : g.when; };
+  for (int i = 1; i < n; i++) {
+    BookPage k = out[i]; int j = i - 1;
+    while (j >= 0 && at(out[j]) > at(k)) { out[j + 1] = out[j]; j--; }
+    out[j + 1] = k;
+  }
+  return n;
+}
+// What a page says. Handwritten, a wording or two for each kind; which one is settled by the moment itself, so a
+// page reads the same every time it is opened, with or without WiFi.
+void bookCaption(const BookPage& p, char* out, size_t n) {
+  static const char* const FIRST[][2] = {
+    { "The day we met", "Day one, together" }, { "Our first cuddle", "The first cuddle" }, { "Our first snack", "First snack. Yum." },
+    { "First hop game", "Hop, hop, hop!" }, { "Our first fetch", "Fetch! The first" }, { "Hide and seek!", "You found me!" },
+    { "First visit indoors", "You came inside" }, { "Our first dance", "The first dance" }, { "My first trick", "A trick! The first" },
+    { "Our first morning", "A first morning" }, { "Our first night", "First good night" }, { "I got my name", "I got a name!" } };
+  static const char* const WX[W_COUNT] = { "Our first blue sky", "Our first gray sky", "Our first rainy day", "Our first storm", "Our first snow day",
+                                           "Our first fog", "Our first wind", "Our first dusty day", "Our first hot day", "Our first cold day" };
+  int pick = (int)((p.when / 86400UL + p.kind + p.a) & 1);
+  const char* t = "";
+  switch (p.type) {
+    case PG_FIRST:   for (size_t i = 0; i < sizeof(BOOK_FIRSTS); i++) if (BOOK_FIRSTS[i] == p.kind) t = FIRST[i][pick]; break;
+    case PG_WEATHER: t = p.a < W_COUNT ? WX[p.a] : "A new kind of sky"; break;
+    case PG_FRIEND:  t = pick ? "A new friend" : "A first hello"; break;
+    case PG_NUMBERS: t = "Our days so far"; break;
+    case PG_LEVEL:   snprintf(out, n, "Level %d!", (int)p.a); return;
+    case PG_BEST:    snprintf(out, n, "Best hops: %u", (unsigned)p.b); return;
+    case PG_DAY:
+      if (p.kind == EV_BIRTHDAY) t = "Happy birthday!";
+      else if (p.kind == EV_GOTCHA) t = "Our gotcha day";
+      else switch (p.a) {
+        case HAT_SANTA: t = "Christmas Day"; break;       case HAT_NEWYEAR: t = "New Year's Day"; break;
+        case HAT_HEARTS: t = "Valentine's Day"; break;    case HAT_SHAMROCK: t = "St. Patrick's Day"; break;
+        case HAT_BUNNY: t = "Easter"; break;              case HAT_USA: t = "The Fourth of July"; break;
+        case HAT_WITCH: t = "Halloween"; break;           case HAT_PILGRIM: t = "Thanksgiving"; break;
+        default: t = "A special day"; break;
+      }
+      break;
+    default: break;
+  }
+  strlcpy(out, t, n);
+}
+
 // ---------- Lines of its own (v0.11.1) ----------
 // Handwritten lines, for when the relay has given it nothing to say: no WiFi, away from home, or the voice not
 // switched on at the relay. (A unit whose owner unticked "Let it talk" stays silent.) Each line has a condition,
