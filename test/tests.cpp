@@ -4984,6 +4984,88 @@ static void t_v1111_send() {
 typedef std::vector<uint16_t> Shot;
 static Shot shot() { return Shot(cbuf, cbuf + 240 * 240); }
 static void dumpShot(const Shot& f, const char* name) { Shot keep = shot(); memcpy(cbuf, f.data(), 240 * 240 * 2); dumpFrame(name); memcpy(cbuf, keep.data(), 240 * 240 * 2); }
+// ---------- v0.11.90 (groundwork for v0.12): the ground and far ranges are painted by rows ----------
+// band() fills everything under a curve. It used to go down each column; now it goes along each row, which is
+// kinder to the canvas's memory on the board. The picture must be the same dot for dot, and so must the number
+// of dots painted. Serial key 7 switches back to columns for the bench.
+static float curveFlat0(int) { return 0; }
+static float curveAbove(int) { return -40; }                       // starts above the canvas: the whole canvas
+static float curveLastRow(int) { return 239; }
+static float curveBelow(int) { return 240; }                       // starts under the canvas: nothing
+static float curveFarBelow(int) { return 5000; }
+static float curveSaw(int x) { return 60 + (x * 7) % 150; }
+static float curveNoise(int x) { return hash3(x, 5, 9) * 300 - 30; }   // every column on its own, some off both ends
+static float curveStep(int x) { return x < 120 ? 100.9f : 30.2f; }
+static float curveOneLow(int x) { return x == 77 ? 12 : 238; }
+static void t_v1190_band_rows() {
+  bootLive(12); run(3000); addXp(600);
+  CHECK(bandRows, "as built, bands are painted by rows");
+  // 1. band() by itself, over a canvas with a pattern on it, for curves of every awkward kind
+  CurveFn curves[] = { curveFlat0, curveAbove, curveLastRow, curveBelow, curveFarBelow, curveSaw, curveNoise, curveStep, curveOneLow, groundFn };
+  int curveWrong = 0, curveCountsOff = 0;
+  for (CurveFn fn : curves) {
+    Shot got[2]; long dots[2];
+    for (int rows = 0; rows < 2; rows++) {
+      for (int i = 0; i < 240 * 240; i++) cbuf[i] = (uint16_t)(i * 31 + 7);
+      bandRows = rows; long d0 = sim::dotsPainted;
+      band(fn, { 200, 40, 90 });
+      dots[rows] = sim::dotsPainted - d0; got[rows] = shot();
+    }
+    if (got[0] != got[1]) curveWrong++;
+    if (dots[0] != dots[1]) curveCountsOff++;
+  }
+  CHECK(curveWrong == 0, "ten curves (flat, off the top, off the bottom, a sawtooth, noise, a step, one deep column, the real ground): rows and columns paint the same picture");
+  CHECK(curveCountsOff == 0, "and the same number of dots: nothing is painted twice");
+  { for (int i = 0; i < 240 * 240; i++) cbuf[i] = 0; bandRows = true; band(curveBelow, { 255, 255, 255 }); bool clean = true; for (int i = 0; i < 240 * 240; i++) if (cbuf[i]) clean = false;
+    CHECK(clean, "a curve that starts under the canvas paints nothing");
+    band(curveAbove, { 255, 255, 255 }); bool full = true; for (int i = 0; i < 240 * 240; i++) if (cbuf[i] != 0xFFFF) full = false;
+    CHECK(full, "and one that starts above it paints every dot"); }
+  // 2. the world's scenery, every scene at noon, dusk and night, in fair weather, snow, rain and a storm: drawn both ways
+  const float hours[3] = { 12.5f, 18.4f, 23.0f };
+  const Weather wxs[4] = { W_CLEAR, W_SNOW, W_RAIN, W_STORM };
+  int sceneWrong = 0, sceneCountsOff = 0, looked = 0; long bandDots = 0, allDots = 0;
+  for (int sc = 0; sc < 4; sc++) for (int h = 0; h < 3; h++) for (int w = 0; w < 4; w++) {
+    setHour(hours[h]); setScene(sc); setPet(sc); autoWeather = false; setWeather(wxs[w]); awakeUntil = millis() + 3600000UL; noNaps = true;
+    run(w == 1 ? 12000 : 3000); labelUntil = 0;
+    unsigned long now = millis(); Shot got[2]; long dots[2];
+    for (int rows = 0; rows < 2; rows++) {
+      for (int i = 0; i < 240 * 240; i++) cbuf[i] = 0;
+      bandRows = rows; srand(77); long d0 = sim::dotsPainted;
+      drawSky(now); sceneBack(); drawGround(); sceneProps(); sceneFront();
+      dots[rows] = sim::dotsPainted - d0; got[rows] = shot();
+    }
+    bandRows = true; looked++;
+    if (got[0] != got[1]) sceneWrong++;
+    if (dots[0] != dots[1]) sceneCountsOff++;
+    if (w == 0 && h == 0) { long d0 = sim::dotsPainted; drawGround(); bandDots += sim::dotsPainted - d0; allDots += dots[1]; }
+  }
+  CHECK(looked == 48 && sceneWrong == 0, "four scenes, three times of day, four kinds of weather: the scenery is the same dot for dot either way");
+  CHECK(sceneCountsOff == 0, "with the same number of dots painted");
+  printf("    (the ground alone is %ld of the %ld dots of scenery painted in the four scenes at noon)\n", bandDots, allDots);
+  // 3. whole pictures from the running toy: the same moment drawn both ways
+  setScene(1); setPet(1); setWeather(W_CLEAR); setHour(12.5f); run(3000); parkPet(112); run(500);
+  int liveWrong = 0;
+  for (int i = 0; i < 20; i++) {
+    run(33);
+    unsigned long now = millis(); Shot got[2];
+    for (int rows = 0; rows < 2; rows++) { bandRows = rows; srand(5); for (int k = 0; k < 240 * 240; k++) cbuf[k] = 0; drawSky(now); sceneBack(); drawClouds(0); drawSkyLife(); drawGround(); sceneProps(); drawGroundLife(); sceneFront(); got[rows] = shot(); }
+    bandRows = true;
+    if (got[0] != got[1]) liveWrong++;
+  }
+  CHECK(liveWrong == 0, "twenty moments of the forest with its river moving: the same both ways");
+  // 4. the bench key
+  run(200); sim::serialOut.clear(); key('7');
+  CHECK(!bandRows && said("a column at a time"), "serial key 7 goes back to columns, and says so");
+  key('7');
+  CHECK(bandRows && said("a row at a time"), "and 7 again to rows");
+  key('7');
+}
+static void t_v1190_band_rows_restart() {
+  boot(); run(300);
+  CHECK(bandRows, "what key 7 switched does not outlast a restart");
+  CHECK(said("Companion world v0.11.90"), "this is the development line toward v0.12 (never published)");
+}
+
 static const Col SHEET = { 30, 34, 60 }, RIM = { 74, 82, 128 };
 // The pictures drawn while a card is on its way, one loop at a time: how far down the card was in each, the
 // pictures themselves, and the first one in which it had come to rest
@@ -6871,6 +6953,7 @@ static std::vector<Test> tests = {
   { "v0.11.9: the status card, taps", { t_v119_taps } },
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
+  { "v0.11.90: the ground and far ranges are painted by rows, and the picture is the same", { t_v1190_band_rows, t_v1190_band_rows_restart } },
   { "friends: more than six messages waiting at the relay", { t_more_than_six_waiting } },
   { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
   { "v0.11.11: Friends, the mail", { t_v1111_mail } },

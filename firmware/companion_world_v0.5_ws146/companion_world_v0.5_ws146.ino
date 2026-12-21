@@ -252,7 +252,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.18"
+#define FW_VERSION      "0.11.90"   // development toward v0.12, on the v0.12 branch. Never published: releases are cut on main
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -985,14 +985,44 @@ static inline void lnThick(float x1, float y1, float x2, float y2, Col c) {
   }
 }
 // Fill everything below a curve y = fn(x)
+// (v0.11.90, groundwork for v0.12) The same dots as ever, painted a row at a time instead of a column at a time.
+// The canvas is kept row after row in memory, so going down a column lands in a different part of memory for
+// every dot, and there are 14,000 to 43,000 such dots in every picture of the world (the ground, the desert's
+// hills, the forest's tree line, the river). Along a row they sit side by side. Which dots are painted, and in
+// what color, has not changed: one call paints one color, so the order cannot show. Serial key 7 goes back to
+// columns, to compare with P on a board; the rig checks the two give the same picture dot for dot.
+bool bandRows = true;
 void band(CurveFn fn, Col c) {
   if (drawOff) return;
   uint16_t k = c565(c);
+  if (!bandRows) {                                       // the old way, kept for the bench
+    for (int x = 0; x < WORLD; x++) {
+      int y = (int)fn(x);
+      if (y < 0) y = 0;
+      if (y < WORLD) canvas.drawFastVLine(x, y, WORLD - y, k);
+    }
+    return;
+  }
+  int16_t top[WORLD];                                    // the first row painted in each column (WORLD: none)
+  int lo = WORLD, hi = 0;                                // the highest and the lowest of those
   for (int x = 0; x < WORLD; x++) {
     int y = (int)fn(x);
     if (y < 0) y = 0;
-    if (y < WORLD) canvas.drawFastVLine(x, y, WORLD - y, k);
+    if (y > WORLD) y = WORLD;
+    top[x] = (int16_t)y;
+    if (y < lo) lo = y;
+    if (y > hi) hi = y;
   }
+  for (int y = lo; y < hi; y++) {                        // rows the curve passes through: each run of columns that has begun by this row
+    int x = 0;
+    while (x < WORLD) {
+      while (x < WORLD && top[x] > y) x++;
+      int x0 = x;
+      while (x < WORLD && top[x] <= y) x++;
+      if (x > x0) canvas.drawFastHLine(x0, y, x - x0, k);
+    }
+  }
+  if (hi < WORLD) canvas.fillRect(0, hi, WORLD, WORLD - hi, k);   // below the curve's lowest point every column has begun: whole rows
 }
 static inline float hash3(int a, int b, int c) {
   uint32_t h = (uint32_t)a * 374761393u + (uint32_t)b * 668265263u + (uint32_t)c * 2147483647u;
@@ -7324,6 +7354,8 @@ void handleInput(unsigned long now) {
                 rowsKnown = false; paceReset();
                 Serial.printf("The picture is now sent %s. Counting starts over now.\n",
                               rowsOn ? "in strips, changed rows only (the usual way)" : stripsOn ? "in strips, the whole picture every time (key 5 or a restart goes back)" : "the old way, all at once (key 5 or a restart goes back)"); break;
+      case '7': bandRows = !bandRows; paceReset();           // (v0.11.90) for the bench: the ground and far ranges painted by rows (as built) or by columns (as before)
+                Serial.printf("The ground and the far ranges are painted %s. Counting starts over now.\n", bandRows ? "a row at a time (as built)" : "a column at a time (as before; key 7 or a restart goes back)"); break;
       case 'z': viewZoom = !viewZoom; prefs.putBool("zoom", viewZoom); buildMap();
                 Serial.printf("Picture: %s\n", viewZoom ? "exact 2x, edges cropped" : "whole world, stretched"); break;
     }
@@ -7382,6 +7414,7 @@ void setup() {
   stripsOn = STRIPS_DEFAULT;               // (v0.11.13) what the bench keys 1, 2 and 5 switched never outlasts a restart
   rowsOn = ROWS_DEFAULT; rowsKnown = false; rollRows = ROLL_ROWS; rollRow = 0;
   polish = POLISH_DEFAULT;                 // (v0.11.16) nor does a polish step chosen from the bench
+  bandRows = true;                         // (v0.11.90) nor painting by columns
   touchLogOn = false;                      // nor does the touch log
   hideOn = stillOn = true; sentOK = false; drawOff = false;   // (v0.11.14) and the shortcuts behind full cards are on
   canvas.fillScreen(TFT_BLACK);
