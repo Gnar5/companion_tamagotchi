@@ -6,6 +6,8 @@
 #   ./run.sh pictures        save frames of the houses, door and tricks to out/
 # Options (environment): SKETCH=path/to/other.ino  SOAK_SEED=7  SOAK_MIN=40  SOAK_DEMO=1
 #   GROUP_MOD=2 GROUP_REM=0 (and, beside it, GROUP_REM=1): every second group, to split a full run over two cores
+#   SEED_ADD=3: the same checks with other random numbers (to tell a real failure from an unlucky roll)
+#   ./upgrade.sh             does an update from the published v0.11.18 keep what a unit has? (about five minutes)
 set -e
 cd "$(dirname "$0")"
 SKETCH=${SKETCH:-$(pwd)/../firmware/companion_world_v0.5_ws146/companion_world_v0.5_ws146.ino}

@@ -4,7 +4,11 @@ A small Cloudflare Worker that passes friend messages between companions in diff
 how each unit is doing, and (where switched on) gives each creature a voice. Each companion talks out to it
 over its own WiFi, so nobody has to be on the same network.
 
-- One endpoint, `POST /sync`. The companion sends its unit ID, its key, its owner's first name, its creature
+- `GET /where` (for firmware v0.11.19 on) answers roughly where the asking internet connection is, for the
+  weather when no city was typed in: `ok`, then `p <latitude> <longitude> <region>`, both numbers rounded to a
+  tenth of a degree (about 11 km). It reads Cloudflare's own estimate for the request, stores nothing, logs
+  nothing, and needs no unit ID. `err unknown` (404) when Cloudflare has no estimate.
+- The main endpoint is `POST /sync`. The companion sends its unit ID, its key, its owner's first name, its creature
   and the creature's own name, any messages going out, and (firmware v0.11 on) a short report on itself. It
   gets back the rest of the group and any messages waiting for it.
 - Only the unit IDs in the group are let in.
@@ -102,10 +106,14 @@ npx wrangler deploy
   relay allows at most 40 per unit per day (`TALK_PER_DAY`). Roughly 150 calls a day for 10 units comes to
   about a dollar a month at Haiku's prices.
 - **Sent to Claude:** the creature's kind and its own name, personality, mood, the weather, the hour, the
-  scene, its level, the season, the owner's first name, its friends' names and creatures, and the last 12
-  things it said. From firmware v0.11.1 on, also the last few things that happened to it in its world (up to
+  scene, its level, the season, its own owner's first name, its friends' creatures (each as "Biscuit the
+  kitten", or "a kitten" when the creature has no name), and the last 12 things it said. **No other owner's
+  name is sent**: where one appears in what an older firmware reports, or in a line the creature said before,
+  the relay swaps in that friend's creature first. A friend whose owner has switched talking off ("Let it
+  talk" unticked) is not described at all: it is "a friend", with no name and no kind, and a unit whose own
+  talking is off causes no call to Claude whatever it sends. From firmware v0.11.1 on, also the last few things that happened to it in its world (up to
   five, from the last three hours, in the firmware's own fixed wordings, such as "had a snack" or "got a
-  heart from Sam") and how many days it has been around. Each of those is checked like a line before it is
+  heart from Biscuit") and how many days it has been around. Each of those is checked like a line before it is
   passed on. Nothing else: no sound, no location, no unit ID. A low mood is passed on as "low on energy", never as sadness.
 - **Three ways to switch it off.** An owner can untick "Let it talk" on the setup page: that unit then asks
   for nothing, and the relay writes nothing for it and holds back anything written for it (a song from a

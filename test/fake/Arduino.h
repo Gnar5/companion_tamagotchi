@@ -71,6 +71,11 @@ namespace sim {
   inline bool nvsFailBytes = false;                                          // true: writing a block of bytes fails
   inline int portalsShown = 0, wifiErased = 0;
   inline std::string portalName;                   // the WiFi network the setup page was offered on
+  inline std::string portalPass;                   // and the password it was given ("" = an open network)
+  inline bool whereWorks = true;                   // the relay's GET /where answers
+  inline std::string certBad;                      // only requests whose address contains this fail the certificate check ("" = none; certOk = false fails them all)
+  inline std::vector<std::string> portalScreen;    // the pieces of text on the screen while the setup page was open
+  inline std::string geoLat = "40.0000", geoLon = "-100.000";   // where the geocoding service says a typed city is
   inline std::vector<std::string> urls;
   // screen
   inline long frames = 0; inline uint32_t frameSum = 0;
@@ -488,17 +493,21 @@ class WiFiManager {
   void setConnectTimeout(int) {}
   void setEnableConfigPortal(bool e) { portalEnabled = e; }
   bool getWiFiIsSaved() { return sim::wifiSaved; }
-  bool autoConnect(const char* name) {
+  bool autoConnect(const char* name, const char* pass = nullptr) {
     WiFi.on = true;
     if (sim::wifiSaved && sim::wifiInRange) { delay(1500); sim::wifiConnected = true; return true; }
     if (sim::wifiSaved) delay(20000);
     if (!portalEnabled) return false;
-    return startConfigPortal(name);
+    return startConfigPortal(name, pass);
   }
-  bool startConfigPortal(const char* name) {
+  bool startConfigPortal(const char* name, const char* pass = nullptr) {
     WiFi.on = true;
     sim::portalsShown++; sim::portalName = name ? name : "";
+    sim::portalPass = pass ? pass : "";
+    if (sim::portalPass.size() && (sim::portalPass.size() < 8 || sim::portalPass.size() > 63)) sim::portalPass = "";   // (the real library ignores a password it cannot use, and opens the network without one)
+    sim::texts.clear();
     if (apCb) apCb(this);
+    sim::portalScreen.clear(); for (auto& d : sim::texts) sim::portalScreen.push_back(d.t);
     if (!sim::portalUser) { delay((unsigned long)portalTimeout * 1000UL); return false; }
     delay(40000);                                    // someone fills in the page
     for (auto* p : params) { if (p->id == "city") p->val = sim::portalCity; if (p->id == "owner") p->val = sim::portalOwner; if (p->id == "bday") p->val = sim::portalBday; if (p->id == "pname") p->val = sim::portalPetName; }
@@ -543,7 +552,7 @@ class HTTPClient {
     delay(secure ? 900 : 300);
     if (!sim::wifiConnected) return -1;
     if (secure ? !sim::httpsWorks : !sim::plainWorks) { delay(4000); return -1; }
-    if (checked && !sim::certOk) { delay(1500); return -1; }
+    if (checked && (!sim::certOk || (sim::certBad.size() && url.find(sim::certBad) != std::string::npos))) { delay(1500); return -1; }
     if (url.find("/ota/manifest.json") != std::string::npos) {
       if (sim::otaManifest.empty()) return 404;
       body = sim::otaManifest; return 200;
@@ -551,9 +560,10 @@ class HTTPClient {
     if (url.find("/ota/firmware-") != std::string::npos) { body.clear(); binSize = sim::otaBinSize; return 200; }
     char b[700];
     if (url.find("geocoding-api") != std::string::npos) {
-      snprintf(b, sizeof(b), "{\"results\":[{\"id\":1,\"name\":\"Testville\",\"latitude\":40.0000,\"longitude\":-100.000,\"admin1\":\"%s\"}]}", sim::wxRegion.c_str());
-    } else if (url.find("ip-api.com") != std::string::npos) {
-      snprintf(b, sizeof(b), "{\"status\":\"success\",\"regionName\":\"%s\",\"city\":\"Testville\",\"lat\":40.0000,\"lon\":-100.000}", sim::wxRegion.c_str());
+      snprintf(b, sizeof(b), "{\"results\":[{\"id\":1,\"name\":\"Testville\",\"latitude\":%s,\"longitude\":%s,\"admin1\":\"%s\"}]}", sim::geoLat.c_str(), sim::geoLon.c_str(), sim::wxRegion.c_str());
+    } else if (url.size() >= 6 && url.compare(url.size() - 6, 6, "/where") == 0) {      // the relay's rough place (v0.11.19)
+      if (!sim::whereWorks) return 404;
+      snprintf(b, sizeof(b), "ok\np 40.0 -100.0 %s\n", sim::wxRegion.c_str());
     } else if (url.find("api.open-meteo.com") != std::string::npos) {
       snprintf(b, sizeof(b), "{\"latitude\":40.0,\"longitude\":-100.0,\"utc_offset_seconds\":%ld,\"timezone\":\"Etc/GMT+7\","
                "\"current_units\":{\"temperature_2m\":\"F\"},\"current\":{\"time\":\"2026-12-05T19:00\",\"interval\":900,"
@@ -571,7 +581,7 @@ class HTTPClient {
     if (checked) sim::checkedUrls.push_back(url);
     delay(url.rfind("https://", 0) == 0 ? 900 : 300);
     if (!sim::wifiConnected) return -1;
-    if (!sim::httpsWorks || (checked && !sim::certOk)) { delay(1500); return -1; }
+    if (!sim::httpsWorks || (checked && (!sim::certOk || (sim::certBad.size() && url.find(sim::certBad) != std::string::npos)))) { delay(1500); return -1; }
     sim::relayPosts.push_back(b.s);
     if (!sim::relay) return 404;
     body.clear();

@@ -201,7 +201,7 @@ try {
   r = await sync(A);
   const song = r.text.split("\n").find((l) => l.startsWith("w BBBBBB 6 "));
   check(song && / Song 1\|523:340,/.test(song), "a song arrives with its tune: " + JSON.stringify(song));
-  check(r.text.includes("r BBBBBB 6 Ooh, a song from Jo Jo's sasquatch!") && r.text.includes("r BBBBBB 2 Ooh, a fart from Jo Jo's sasquatch!"), "and a line about each: " + JSON.stringify(r.text));
+  check(r.text.includes("r BBBBBB 6 Ooh, a song from a sasquatch!") && r.text.includes("r BBBBBB 2 Ooh, a fart from a sasquatch!"), "and a line about each: " + JSON.stringify(r.text));
   r = await sync({ ...C, out: "BBBBBB:6" });
   r = await sync(B);
   check(/w CCCCCC 6 \d+\n/.test(r.text), "a song from a unit with no voice arrives without a tune (the toy plays its own)");
@@ -238,7 +238,7 @@ try {
   r = await sync({ ...A, name: "Echo", pn: "Waffle", wi: "3", ctx: "pet:kitten;ev:caught the ball~found a rock~a heart from Jo Jo~I missed you;day:12" });
   idle = r.text.split("\n").filter((l) => l.startsWith("t i "));
   check(idle[0] === "t i ev 3 name Waffle", "recent events (but not a needy one) and its own name reach the model: " + JSON.stringify(idle));
-  check(idle[1] && idle[1].startsWith("t i sparks 3 pals Jo Jo's sasquatch Biscuit"), "three sparks, and friends with their creatures' names: " + JSON.stringify(idle));
+  check(idle[1] && idle[1].startsWith("t i sparks 3 pals Biscuit the sasquatch/an axol") && !idle[1].includes("Jo Jo"), "three sparks, and friends by their creatures, never by their owners' names: " + JSON.stringify(idle));
   check(idle[2] === "t i mood -", "no mood sent, none passed on: " + JSON.stringify(idle));
   r = await sync({ ...A, name: "Echo", pn: "Waffle", wi: "2", ctx: "pet:kitten;mood:sad" });
   check(r.text.includes("t i mood low on energy\n"), "a low mood reaches the model as low energy, never as sadness: " + JSON.stringify(r.text));
@@ -318,7 +318,7 @@ try {
   check(idle.length === 0 && wrongNames.length === 0, "but the rest of such a line is still checked: sent " + JSON.stringify(idle) + ", not logged right " + JSON.stringify(wrongNames));
   r = await sync({ ...B, pn: "Ghost", out: "EEEEEE:1" });
   r = await sync(J);
-  check(r.text.includes("r BBBBBB 1 Ooh, a heart from Jo Jo's sasquatch Ghost!\n"), "a line about a message from a creature called Ghost arrives: " + JSON.stringify(r.text));
+  check(r.text.includes("r BBBBBB 1 Ooh, a heart from Ghost the sasquatch!\n"), "a line about a message from a creature called Ghost arrives: " + JSON.stringify(r.text));
   r = await sync({ ...A, name: "Jesus" });
   r = await sync({ ...E, name: "Echo", pn: "Monster", wi: "3", ctx: "pet:kitten;ev:a heart from Jesus~I saw god~Monster found a rock" });
   check(r.text.includes("t i ev 2 name Monster\n"), "things that happened may name friends too (and a bad one is still dropped): " + JSON.stringify(r.text));
@@ -406,6 +406,59 @@ try {
     check(hints.length === 8 && badHints.length === 0, "and so would every hint: " + JSON.stringify(badHints));
     check(told.length >= 25 && badTold.length === 0, "what the toy tells of a moment arrives whole (40 letters, nothing the lists turn down): " + JSON.stringify(badTold));
     check(!own.some((l) => /santa|reindeer|north pole|\belf\b|\belves\b/i.test(l)), "no handwritten line makes a claim about Santa");
+  }
+
+  // ---------- Dec 21, 2026: whose names reach the AI service, and the place lookup ----------
+  {
+    const lastAsk = async () => JSON.parse(await (await fetch(BASE + "/__last_model_request")).text());
+    const nowS = Math.floor(Date.now() / 1000);
+    const P1 = { unit: "FFFF01", key: "aaaa0000bbbb1111", name: "Marigold", pet: "3", pal: "0", pn: "Pip" };
+    const P2 = { unit: "FFFF02", key: "cccc2222dddd3333", name: "Dexter", pet: "0", pal: "0", pn: "Rocket", tk: "0" };   // its owner switched talking off
+    await db.prepare("UPDATE units SET talk_n = 0 WHERE id = 'AAAAAA'").run();
+    await sync({ ...B, name: "Jo Jo", pn: "Ghost", out: "AAAAAA:1" });
+    await sync(P1);
+    await sync({ ...P2, out: "AAAAAA:0" });
+    for (const t of ["Jo Jo's sasquatch waved at me", "Dexter sent a snack, yum", "Rocket is a fast one"])
+      await db.prepare("INSERT INTO lines (unit, at, kind, text) VALUES ('AAAAAA', ?, 'i', ?)").bind(nowS, t).run();
+    r = await sync({ ...A, name: "Sam", pn: "Waffle", wi: "2", wp: "1",
+                     ctx: "pet:kitten;pep:Steady;mood:happy;ev:got a heart from Jo Jo~sent Marigold a wave~got a snack from Dexter~sent Rocket a ball~chased the ball" });
+    const ask = await lastAsk(), sent = JSON.stringify(ask);
+    check(ask && ask.context && ask.context.name === "Waffle", "(the stand-in model was asked on Sam's unit's behalf)");
+    check(!/jo jo|marigold|dexter/i.test(sent), "no friend's owner's name is anywhere in what goes to the AI service: " + sent.slice(0, 400));
+    check(!/rocket/i.test(sent), "and for a friend whose owner switched talking off, not its creature's name either");
+    const ev = ask.context.recent_events || [];
+    check(ev.includes("got a heart from Ghost") && ev.includes("sent Pip a wave"), "what just happened names the creatures in their owners' place: " + JSON.stringify(ev));
+    check(ev.includes("got a snack from a friend") && ev.includes("sent a friend a ball") && ev.includes("chased the ball"), "a friend with talking off is 'a friend'; the rest is untouched: " + JSON.stringify(ev));
+    const pals = ask.context.friends || [], from = (ask.want.reactions || []).map((x) => x.from);
+    check(pals.includes("Ghost the sasquatch") && pals.every((p) => /^(an? [a-z]+|a friend|[A-Za-z ]+ the [a-z]+)$/.test(p)), "its friends are described by creature and kind only: " + JSON.stringify(pals));
+    check(from.includes("Ghost the sasquatch") && from.includes("a friend") && !from.includes("Rocket the dinosaur"), "and so is who each arriving message is from: " + JSON.stringify(from));
+    check((ask.recent || []).includes("Ghost's sasquatch waved at me") && (ask.recent || []).includes("a friend sent a snack, yum") && (ask.recent || []).includes("a friend is a fast one"),
+          "lines it said before the fix are shown to the model with the names taken out: " + JSON.stringify(ask.recent));
+    check(ask.context.owner === "Sam", "(its own owner's first name still goes with its own request, as before)");
+    check(r.text.includes("f BBBBBB 1 0 Jo Jo\n") && r.text.includes("f FFFF02 0 0 Dexter\n") && r.text.includes("n FFFF02 Rocket\n"), "what toys show each other on their own screens is unchanged: names and all");
+    check(/r BBBBBB 1 Ooh, a heart from Ghost the sasquatch!\n/.test(r.text) && /r FFFF02 0 Ooh, a wave from a friend!\n/.test(r.text), "the lines about what arrived: " + JSON.stringify(r.text.split("\n").filter((l) => l.startsWith("r "))));
+    // a unit whose own talking is off asks the model nothing at all, whatever it sends
+    await sync({ ...B, name: "Jo Jo", pn: "Ghost", out: "FFFF02:1" });
+    const before = JSON.stringify(await lastAsk());
+    r = await sync({ ...P2, wi: "4", wp: "2", wh: "1", ctx: "pet:dinosaur;ev:got a heart from Jo Jo" });
+    check(JSON.stringify(await lastAsk()) === before && !/\n[thr] /.test(r.text) && /w BBBBBB 1 /.test(r.text), "talking off: its messages arrive, and nothing about it or its friends is sent to the AI service: " + JSON.stringify(r.text));
+
+    // GET /where: a rough place for the weather, to a tenth of a degree, nothing kept
+    const cf = (o) => ({ headers: { "x-test-cf": JSON.stringify(o) } });
+    const unitsBefore = (await db.prepare("SELECT COUNT(*) AS n FROM units").first()).n;
+    let w = await fetch(BASE + "/where", cf({ latitude: "33.44838", longitude: "-112.07404", region: "Arizona", city: "Phoenix", postalCode: "85001" }));
+    check(w.status === 200 && (await w.text()) === "ok\np 33.4 -112.1 Arizona\n", "the place is rounded to a tenth of a degree, with the region and no city or postcode");
+    w = await fetch(BASE + "/where", cf({ latitude: "47.6062", longitude: "-122.3321", region: "Washington" }));
+    check((await w.text()) === "ok\np 47.6 -122.3 Washington\n", "another place");
+    w = await fetch(BASE + "/where", cf({ latitude: "-0.04", longitude: "0.02", region: "<b>N\u00famero 5</b>" }));
+    check((await w.text()) === "ok\np 0.0 0.0 bNmero b\n", "nothing odd gets through in the region's name, and there is no minus zero");
+    w = await fetch(BASE + "/where", cf({}));
+    check(w.status === 404 && (await w.text()) === "err unknown\n", "no place known: it says so");
+    w = await fetch(BASE + "/where", cf({ latitude: "abc", longitude: "999" }));
+    check(w.status === 404, "nor a place that is not a place");
+    w = await fetch(BASE + "/where", { method: "POST", body: "x" });
+    check(w.status === 405, "POST /where is refused");
+    check((await db.prepare("SELECT COUNT(*) AS n FROM units").first()).n === unitsBefore, "asking where stores nothing");
   }
 } catch (e) {
   fail++; console.log("ERROR:", e.message);

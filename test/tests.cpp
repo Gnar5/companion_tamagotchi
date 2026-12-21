@@ -664,7 +664,7 @@ static void t_https_fail() {
   key('T'); run(20000);
   CHECK(said("SECURE TEST 1 (weather service): FAIL") && said("SECURE TEST 2 (GitHub): FAIL"), "reports FAIL when secure connections do not work");
   CHECK(said("secure connection error"), "with the reason");
-  CHECK(!halted && netFails == 0, "plain weather still works, nothing breaks");
+  CHECK(!halted, "and nothing breaks: it goes without until secure connections work again (v0.11.19: there is no plain weather to fall back on)");
   long f0 = sentAll(); run(1000);
   CHECK(sentAll() > f0, "picture keeps moving");
 }
@@ -776,7 +776,7 @@ static void t_ota_bad_download() {
   CHECK(otaState == 0 && said("not the size the manifest says") && !halted, "third failure (wrong size): it gives up until tomorrow's check");
 }
 static void t_ota_cert() {
-  sim::certOk = false; sim::otaManifest = manifest(NEWER);
+  sim::certBad = "/ota/"; sim::otaManifest = manifest(NEWER);      // (the update server's certificate alone: v0.11.19 checks the weather's too)
   bootLive(12); run(3000);
   CHECK(otaState == 0 && said("Update check failed"), "certificate does not check out: no update, and no falling back to an unchecked connection");
   CHECK(haveWx && !demoMode && netFails == 0, "the weather is unaffected");
@@ -2672,12 +2672,17 @@ static void t_v111_events() {
   ui = UI_WORLD; run(500);
   c = ask(); ev = ctxPart(c, "ev");
   printf("      ev: '%s'\n", ev.c_str());
-  CHECK(ev.find("sent Sam a wave") != std::string::npos && ev.find("got a heart from Sam") != std::string::npos, "messages are told with the friend's name, as the relay already knows it");
+  CHECK(ev.find("sent a kitten a wave") != std::string::npos && ev.find("got a heart from a kitten") != std::string::npos, "messages are told by the friend's creature (v0.11.19)");
+  CHECK(c.find("Sam") == std::string::npos, "and its owner's name is nowhere in what goes to the relay for the voice");
   { Recent r; memset(&r, 0, sizeof(r)); char t[48];
     r.kind = EV_MSG_IN; r.a = MK_FLOWERS; strcpy(r.who, "BBBBBB"); recentText(r, t, sizeof(t));
-    CHECK(strcmp(t, "got flowers from Sam") == 0, "flowers read right");
+    CHECK(strcmp(t, "got flowers from a kitten") == 0, "flowers read right");
     r.kind = EV_MSG_OUT; recentText(r, t, sizeof(t));
-    CHECK(strcmp(t, "sent Sam flowers") == 0, "both ways");
+    CHECK(strcmp(t, "sent a kitten flowers") == 0, "both ways");
+    strlcpy(friends[0].pname, "Ghost", sizeof(friends[0].pname)); recentText(r, t, sizeof(t));
+    CHECK(strcmp(t, "sent Ghost flowers") == 0, "a creature with a name goes by it");
+    friends[0].pname[0] = 0; strcpy(r.who, "ZZZZZZ"); recentText(r, t, sizeof(t));
+    CHECK(strcmp(t, "sent a friend flowers") == 0, "and one it does not know is a friend");
     r.kind = EV_NAMED; strcpy(r.who, "Mo;~x"); recentText(r, t, sizeof(t));
     CHECK(strchr(t, ';') == nullptr && strchr(t, '~') == nullptr, "nothing in a moment can break up the list it travels in");
     bool fit = true; char who[18] = "ABCDEFGHIJKLMNOPQ";
@@ -2863,7 +2868,7 @@ static void t_v111_diary_noclock3() {
   CHECK(dDays.n == 3 && dDays.d[2].snacks == 2 && dCore.count[EV_SNACK] == 2, "still away: the same guessed day carries on");
   key('q'); run(2500);
   CHECK(guessed(EV_TRICK) && dCore.count[EV_TRICK] == 1, "(and something new: a trick)");
-  sim::wifiInRange = true; fetchNow = true; run(8000);
+  sim::wifiInRange = true; fetchNow = true; run(15000);     // (15 s: from v0.11.19 the place and the weather are HTTPS requests, and a visit takes that much longer)
   CHECK(timeOK && !guessed(EV_TRICK), "home: this run's guess is put right");
   CHECK(guessed(EV_SNACK), "the earlier run's guess stays a guess");
   bool sorted = true; for (int i = 1; i < dDays.n; i++) if (dDays.d[i].day < dDays.d[i - 1].day) sorted = false;
@@ -3573,7 +3578,10 @@ static void t_v111_hints() {
   noNaps = true; nextHideAt = millis() + 10 * 3600000UL; theirOwn();
   parkPet(120);
   CHECK(hintDone == 0 && hintSeen == 0 && everSetUp, "(a unit that has shown no hints)");
-  { bool early = false; while (millis() < 21000 && !halted) { run(100); if (hintShowing() >= 0) early = true; }
+  // (The end of start-up counts as a touch, and start-up now takes over a second longer in the rig: v0.11.19 asks
+  // for the place and the weather over HTTPS. So how long ago "the last touch" was is set here, not left to chance.)
+  { bool early = false;
+    while (millis() < 19800 && !halted) { lastTouchAt = millis() - 3000UL; run(100); if (hintShowing() >= 0) early = true; }   // someone is there all along: the twenty seconds alone hold a hint back
     lastTouchAt = millis() - 60000UL;
     for (int k = 0; k < 400; k++) { run(100); if (hintShowing() >= 0) early = true; }
     CHECK(!early, "no hint in the first twenty seconds, and none while nobody is touching it"); }
@@ -4209,8 +4217,16 @@ static void t_v115_own_tricks() {
   CHECK(ownTricksOver(15, true, 100) == 0, "(and the rig's switch really switches them off)");
   ownTricksOn = true;
   // The flip that level 6 brings still turns up
-  level = 6; bool flipped = false;
-  for (int sec = 0; sec < 90 * 60 && !flipped; sec++) { fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL; run(1000); if (hopHeight == 24 && hopT >= 0) flipped = true; }
+  // (Looked for at each trick's start, by the height of the hop it began, for up to four hours. Until v0.11.19 this
+  // looked once a second for a flip in mid-air over ninety minutes: about one in eight orders of tricks got past
+  // that, and the longer start-up visit of v0.11.19 (HTTPS for the place and the weather) dealt it one of those.)
+  level = 6; bool flipped = false; int tricks6 = 0;
+  { unsigned long b = trickBusyUntil; hopHeight = 10;
+    for (int sec = 0; sec < 240 * 60 && !flipped; sec++) {
+      fullNeeds(); lastTouchAt = millis(); bubbleUntil = 0; nextHideAt = millis() + 3600000UL; nextSayAt = millis() + 3600000UL; run(1000);
+      if (trickBusyUntil != b) { b = trickBusyUntil; tricks6++; if (hopHeight == 24) flipped = true; }
+    } }
+  printf("      at level 6: the flip was trick number %d\n", tricks6);
   CHECK(flipped, "at level 6 the flip is among them");
   // Asleep at night: none
   setHour(23.5f); awakeUntil = 0; run(120000);
@@ -5391,6 +5407,10 @@ static void t_v1113_dim() {
   CHECK(memcmp(cbuf, in.data(), BYTES) == 0, "and none at all behind one that has not started");
   // on the real screens: the world behind the menu and the status card is the world, dimmed at strength 175
   slideBoot(3); slideOn = false;
+  // (By day three birds cross the sky every three quarters of a minute, by the clock. From v0.11.19 the start-up
+  // visit is over a second longer in the rig (HTTPS for the place and the weather), which put them in the strip
+  // of sky compared below. The comparison is of a still sky, so the birds are left out of it: polish 2.)
+  int polishWas = polish; polish = 2;
   for (UiMode m : { UI_MENU, UI_STATUS }) {
     goTo(UI_WORLD); run(100); pet.nextAt = millis() + 600000;
     Shot world = shot();                                              // (clear sky, creature parked: the top of the sky does not move)
@@ -5404,6 +5424,7 @@ static void t_v1113_dim() {
     }
     CHECK(n > 1000 && same == n, m == UI_MENU ? "behind the menu the sky is the sky of the world, dimmed at 175, dot for dot" : "and the same round the status card");
   }
+  polish = polishWas;
   goTo(UI_WORLD); run(100);
 }
 
@@ -6820,6 +6841,204 @@ static void t_v1116_polish() {
   CHECK(polish == 3, "a restart puts the polish back as built: a step chosen from the bench never outlasts one");
 }
 
+
+// ---------- v0.11.19: the privacy and security fixes ----------
+// Every request over HTTPS with the certificate checked; the place to a tenth of a degree, asked of the relay; a
+// password on the setup network; friends by their creatures in what goes to the voice; and an update from
+// v0.11.18 that leaves everything a unit has where it was.
+static bool allChecked() {
+  for (auto& u : sim::urls)
+    if (u.rfind("https://", 0) != 0 || std::find(sim::checkedUrls.begin(), sim::checkedUrls.end(), u) == sim::checkedUrls.end()) { printf("      not checked: %s\n", u.c_str()); return false; }
+  return true;
+}
+static bool asked(const char* part) { for (auto& u : sim::urls) if (u.find(part) != std::string::npos) return true; return false; }
+static std::string wxUrl() { std::string r; for (auto& u : sim::urls) if (u.find("api.open-meteo.com") != std::string::npos) r = u; return r; }
+static std::string sketchText() { std::ifstream f(SKETCH); std::stringstream ss; ss << f.rdbuf(); return ss.str(); }
+
+static void t_v1119_checked() {
+  relayOn(); bootLive(12); run(30000);
+  CHECK(haveWx && haveLoc && netFails == 0, "(a unit with no city typed in has found its place and its weather)");
+  CHECK(sim::urls.size() >= 3 && asked("/where") && asked("api.open-meteo.com") && asked("/sync") && allChecked(),
+        "the place, the weather and the relay: every request over HTTPS, with the certificate checked");
+  CHECK(!asked("ip-api") && !asked("http://"), "nothing over plain HTTP, and the old lookup service is not asked at all");
+  std::string src = sketchText();
+  CHECK(src.size() > 100000 && src.find("setInsecure") == std::string::npos && src.find("\"http://") == std::string::npos && src.find("ip-api") == std::string::npos,
+        "the sketch has no request that takes a certificate on trust, and no plain-HTTP address, anywhere in it");
+}
+static void t_v1119_badcert() {
+  bootLive(12); run(30000);
+  CHECK(haveWx && netFails == 0, "(weather in)");
+  sim::certOk = false; size_t n0 = sim::urls.size();
+  key('r'); run(30000);
+  CHECK(sim::urls.size() > n0 && allChecked() && !asked("http://"), "certificates that do not check out: it asks, is refused, and tries nothing weaker");
+  CHECK(netFails >= 1 && !halted, "the visit counts as failed and will be tried again; nothing breaks");
+  long f0 = sentAll(); run(1000);
+  CHECK(sentAll() > f0 && haveWx, "the picture keeps moving, with the weather it had");
+  key('T'); run(20000);
+  CHECK(said("SECURE TEST 1 (weather service): FAIL") && said("SECURE TEST 2 (GitHub): FAIL"), "key T says FAIL for a certificate that does not check out (before v0.11.19 it said PASS: it did not look)");
+  sim::certOk = true; key('r'); run(30000);
+  CHECK(netFails == 0 && haveWx, "and with good certificates again, the next visit is fine");
+}
+static void t_v1119_badcert_new() {                          // a unit that has never had weather, and certificates that never check out
+  sim::certOk = false;
+  bootLive(12); run(120000);
+  CHECK(!haveWx && !haveLoc && !halted && sim::urls.size() >= 1 && allChecked(), "no place and no weather, rather than either taken on trust");
+  long f0 = sentAll(); run(1000);
+  CHECK(sentAll() > f0 && ui == UI_WORLD, "the toy itself is as ever: it plays without them");
+}
+static void t_v1119_where() {
+  bootLive(12); run(30000);
+  CHECK(asked("companion-relay.crosscutanalytics.com/where") && haveLoc && lat == tenth(40.0f) && lon == tenth(-100.0f) && region == sim::wxRegion.c_str(),
+        "no city typed in: the rough place comes from the relay, with the region for the scenery");
+  CHECK(wxUrl().find("latitude=40.0&longitude=-100.0&") != std::string::npos, "and the weather is asked for that place, to one decimal");
+  CHECK(sim::nvs["lat"] == "40" && sim::nvs["lon"] == "-100" && !sim::nvs.count("place"), "which is all that is kept");
+}
+static void t_v1119_where_down() {                           // the relay cannot say (not deployed yet, or out of reach)
+  sim::whereWorks = false;
+  bootLive(12); run(30000);
+  CHECK(!haveLoc && !haveWx && !asked("api.open-meteo.com") && !halted, "a new unit with no city and no answer from the relay: no place, so no weather is asked for");
+  CHECK(!asked("ip-api") && allChecked(), "and it asks nobody else");
+  sim::whereWorks = true; key('r'); run(30000);
+  CHECK(haveLoc && haveWx, "once the relay answers, the next visit has both");
+}
+static void t_v1119_city() {                                 // a city typed in on the setup page
+  sim::geoLat = "33.44838"; sim::geoLon = "-112.07404";
+  makeSetUp(); sim::nvs["city"] = "Testville"; sim::nvsSave(); setHour(12); boot(); run(30000);
+  CHECK(haveLoc && haveWx && lat == tenth(33.4f) && lon == tenth(-112.1f), "the town's place is rounded to a tenth of a degree as it arrives");
+  CHECK(strtof(sim::nvs["lat"].c_str(), nullptr) == tenth(33.4f) && strtof(sim::nvs["lon"].c_str(), nullptr) == tenth(-112.1f), "and kept that way");
+  CHECK(wxUrl().find("latitude=33.4&longitude=-112.1&") != std::string::npos, "the weather service is told no more than that");
+  CHECK(!asked("/where") && !said("33.44") && !said("112.07"), "a typed city does not ask where the connection is, and the finer figures are not even in the log");
+}
+static void t_v1119_old_place() {                            // a unit that found its place under v0.11.18: four decimals kept
+  makeSetUp(); sim::nvs["lat"] = "33.4483986"; sim::nvs["lon"] = "-112.073997"; sim::nvs["haveLoc"] = "1"; sim::nvs["region"] = "Arizona"; sim::nvsSave();
+  sim::whereWorks = false;                                   // and the relay cannot say where it is now
+  setHour(12); boot();
+  CHECK(haveLoc && lat == tenth(33.4f) && lon == tenth(-112.1f), "the place it kept is rounded as it starts");
+  CHECK(strtof(sim::nvs["lat"].c_str(), nullptr) == tenth(33.4f) && strtof(sim::nvs["lon"].c_str(), nullptr) == tenth(-112.1f), "where it is kept, too, before it goes online at all");
+  run(30000);
+  CHECK(haveWx && wxUrl().find("latitude=33.4&longitude=-112.1&") != std::string::npos && region == "Arizona", "with no answer from the relay it keeps the place it had, and has its weather");
+}
+static void t_v1119_old_place_again() {
+  sim::whereWorks = false; setHour(12); boot();
+  std::string a = sim::nvs["lat"], b = sim::nvs["lon"];
+  CHECK(lat == tenth(33.4f) && lon == tenth(-112.1f), "(the next start finds it rounded)");
+  sim::nvs["lat"] = "x"; prefs.putBool("probe", true);
+  CHECK(sim::nvs["lat"] == "x", "and writes nothing: the rounding is done once");
+  sim::nvs["lat"] = a; sim::nvsSave();
+}
+static bool passShaped(const std::string& p) {
+  if (p.size() != 9 || p[4] != '-') return false;
+  for (size_t i = 0; i < 9; i++) if (i != 4 && !strchr("abcdefghjkmnpqrstuvwxyz23456789", p[i])) return false;
+  return true;
+}
+static bool onPortalScreen(const std::string& t) { return std::find(sim::portalScreen.begin(), sim::portalScreen.end(), t) != sim::portalScreen.end(); }
+static void t_v1119_pass() {                                 // a new unit: the setup page opens at once
+  boot();
+  std::string p = sim::portalPass;
+  printf("      the setup network: \"%s\", password \"%s\"\n", sim::portalName.c_str(), p.c_str());
+  CHECK(passShaped(p), "the setup network has a password: four and four letters and digits, none that look alike");
+  CHECK(onPortalScreen(p) && onPortalScreen(sim::portalName) && onPortalScreen("Password:"), "the screen shows the network's name and its password");
+  CHECK(!said(p.c_str()), "the password is not in the serial log");
+  bool kept = false; for (auto& kv : sim::nvs) if (kv.second.find(p) != std::string::npos) kept = true;
+  CHECK(!kept && apPass[0] == 0, "it is kept nowhere, and forgotten when the page closes");
+  CHECK(p.find(unitId) == std::string::npos && p.find("C3B2A1") == std::string::npos, "it is not made from anything the network's name gives away");
+  std::ofstream(sim::dir + "/pass1.txt") << p;
+}
+static void t_v1119_pass_again() {                           // the same unit, switched on again: another password
+  boot();
+  std::string was; std::ifstream(sim::dir + "/pass1.txt") >> was;
+  CHECK(passShaped(sim::portalPass) && passShaped(was) && sim::portalPass != was, "every time the setup page opens, a new password");
+}
+static void t_v1119_pass_later() {                           // a unit in use: holding BOOT opens setup
+  bootLive(12); run(3000);
+  CHECK(sim::portalsShown == 0 && sim::portalPass.empty(), "(set up and online: no setup network at all)");
+  bootPress(6200); run(500);
+  std::string p1 = sim::portalPass;
+  CHECK(sim::portalsShown == 1 && passShaped(p1) && onPortalScreen(p1), "the setup page opened later has a password too, on the screen");
+  bootPress(6200); run(500);
+  CHECK(sim::portalsShown == 2 && passShaped(sim::portalPass) && sim::portalPass != p1, "and a different one the next time");
+}
+static void t_v1119_pass_screen() {                          // the screen itself, with the widest things it can be asked to show
+  bootLive(12); run(1000);
+  const char* widest[3] = { "wwww-wwww", "mmmm-mmmm", "2222-2222" };
+  int faults = 0;
+  for (int i = 0; i < 3; i++) {
+    strlcpy(apPass, widest[i], sizeof(apPass)); strlcpy(apName, "Companion-Setup-DDDDDD", sizeof(apName));
+    targetN = 0; sim::texts.clear(); drawSetupJoin();
+    RoundFaults f = roundFaults(true); faults += f.textOut;
+  }
+  CHECK(faults == 0, "the name and the widest password there can be both sit inside the round screen's text area");
+  canvas.setFont(&fonts::Font4);
+  CHECK(canvas.fontHeight() >= 26, "the password is in the large font");
+  int distinct = 0; { std::set<std::string> seen; for (int i = 0; i < 200; i++) { newApPass(); if (passShaped(apPass)) seen.insert(apPass); } distinct = (int)seen.size(); }
+  CHECK(distinct == 200, "two hundred made in a row are all well formed and all different");
+  apPass[0] = 0;
+}
+static void t_v1119_voice() {                                // what goes to the relay for the voice names creatures, not people
+  onBattery(); relayOn(); bootLive(12); run(8000);
+  CHECK(friendN >= 1 && strcmp(friends[0].name, "Sam") == 0, "(a friend whose owner is Sam, and whose kitten has no name yet)");
+  char t[48]; Recent r; memset(&r, 0, sizeof(r)); r.kind = EV_MSG_IN; r.a = MK_HEART; strcpy(r.who, "BBBBBB");
+  recentText(r, t, sizeof(t));
+  CHECK(strcmp(t, "got a heart from a kitten") == 0, "a message from it is told by the kind of creature it is");
+  strlcpy(friends[0].pname, "Biscuit", sizeof(friends[0].pname)); recentText(r, t, sizeof(t));
+  CHECK(strcmp(t, "got a heart from Biscuit") == 0, "or by the creature's own name");
+  bool clean = true, fits = true;
+  strlcpy(friends[0].name, "Bartholomew Jr", sizeof(friends[0].name)); strlcpy(friends[0].pname, "Twelve chars", sizeof(friends[0].pname));
+  for (int k = EV_MSG_IN; k <= EV_MSG_OUT; k++) for (int a = 0; a < MK_COUNT; a++) {
+    r.kind = (uint8_t)k; r.a = (uint16_t)a;
+    if (!recentText(r, t, sizeof(t))) continue;
+    if (strstr(t, "Bartholomew")) clean = false;
+    if (strlen(t) > 40) { fits = false; printf("      too long: '%s'\n", t); }
+  }
+  CHECK(clean, "its owner's name is in none of them, whatever was sent");
+  CHECK(fits, "and each still fits the 40 letters the relay keeps");
+  char shown[24]; friendShort("BBBBBB", shown, sizeof(shown));
+  CHECK(strstr(shown, "Bartholomew") != nullptr, "on the toy's own screen a friend is named as ever");
+}
+// A unit that has lived under v0.11.18 takes this version. Run by upgrade.sh, which builds the published v0.11.18
+// from the repository's history, lives a few days with it, and hands the stored state to these checks (UPGRADE_FROM).
+static std::map<std::string, std::string> g_nvs0, g_files0;
+static std::vector<std::string> changedKeys() {
+  std::vector<std::string> c;
+  for (auto& kv : g_nvs0) if (!sim::nvs.count(kv.first)) c.push_back("-" + kv.first); else if (sim::nvs[kv.first] != kv.second) c.push_back(kv.first);
+  for (auto& kv : sim::nvs) if (!g_nvs0.count(kv.first)) c.push_back("+" + kv.first);
+  return c;
+}
+static std::string joined(const std::vector<std::string>& v) { std::string s; for (auto& x : v) s += (s.empty() ? "" : " ") + x; return s; }
+static void upStart() {
+  sim::nvsLoad(); sim::filesLoad(); g_nvs0 = sim::nvs; g_files0 = sim::files;
+  onBattery(); relayOn(); boot();
+}
+static void t_up_1() {
+  sim::nvsLoad();
+  CHECK(sim::nvs.count("owner") && sim::nvs.count("xp") && sim::nvs.count("fkey") && strtof(sim::nvs["lat"].c_str(), nullptr) != tenth(strtof(sim::nvs["lat"].c_str(), nullptr)),
+        "(a unit that has lived under v0.11.18: an owner, progress, its key for the relay, and its place to four decimals)");
+  upStart();
+  std::vector<std::string> ch = changedKeys();
+  printf("      %zu settings and %zu stored files before; changed by the first start on v%s: %s\n", g_nvs0.size(), g_files0.size(), FW_VERSION, joined(ch).c_str());
+  printf("      it is %s's %s %s, level %d with %.0f points, %d diary days, %d diary notes, %d messages kept, %d friends\n",
+         ownerName.c_str(), PET_NAME[petKind], petName.c_str(), level, (double)xpF, (int)dDays.n, (int)dLog.n, msgLogN, friendN);
+  bool onlyPlace = true; for (auto& k : ch) if (k != "lat" && k != "lon") onlyPlace = false;
+  CHECK(onlyPlace && ch.size() == 2, "the first start changes two stored settings, the two halves of its place, and nothing else");
+  CHECK(sim::files == g_files0 && g_files0.size() >= 1, "every stored file (the diary among them) is byte for byte as it was");
+  CHECK(sim::portalsShown == 0 && everSetUp && sim::wifiSaved, "it does not ask to be set up again: its WiFi and its setup are as they were");
+  CHECK(ownerName == "Sam" && petName == "Biscuit" && petKind == 3 && city == "Testville" && level >= 2 && xpF > 20, "its owner, its name, its kind, its town and its progress are what they were");
+  CHECK(diaryOn && dDays.n >= 3 && dLog.n >= 3 && dCore.first[EV_MET] != 0 && msgLogN >= 2, "its diary has its days, its notes and the day they met; its messages are there");
+  CHECK(sim::nvs["fkey"] == g_nvs0["fkey"] && strcmp(friendKey, g_nvs0["fkey"].c_str()) == 0, "its key for the relay is the same, so the relay still knows it");
+  uint32_t met = dCore.first[EV_MET]; int days = dDays.n, notes = dLog.n; float xp = xpF;
+  quiet(); run(60000);
+  CHECK(haveWx && wxUrl().find("latitude=33.4&longitude=-112.1&") != std::string::npos && allChecked(), "online it has its weather, for the rounded place, over checked connections only");
+  boopIt(); boopIt(); key('f'); run(9000); saveCare(); diarySave(true);
+  CHECK(dCore.first[EV_MET] == met && dDays.n >= days && dLog.n >= notes && xpF >= xp && !halted, "and life goes on from where it was: nothing in the diary or the progress went back");
+}
+static void t_up_2() {                                       // an ordinary restart on the new version
+  upStart();
+  std::vector<std::string> ch = changedKeys();
+  printf("      changed by the next start: %s\n", ch.empty() ? "(nothing)" : joined(ch).c_str());
+  CHECK(ch.empty() && sim::files == g_files0, "the next start changes nothing at all");
+  CHECK(ownerName == "Sam" && petName == "Biscuit" && dDays.n >= 3 && sim::portalsShown == 0, "and everything is still there");
+}
+
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
@@ -6981,6 +7200,15 @@ static std::vector<Test> tests = {
   { "v0.11.18: a guessed day is left alone", { t_v1118_guess, t_v1118_guess_again } },
   { "v0.11.18: a morning, a trip, and a day list out of order", { t_v1118_morning, t_v1118_trip, t_v1118_repair, t_v1118_repaired, t_v1118_repaired_again } },
   { "v0.11.18: east of Greenwich", { t_v1118_east } },
+  { "v0.11.19: every request checks the certificate", { t_v1119_checked } },
+  { "v0.11.19: certificates that do not check out", { t_v1119_badcert } },
+  { "v0.11.19: a new unit, and certificates that never check out", { t_v1119_badcert_new } },
+  { "v0.11.19: the place comes from the relay, to a tenth of a degree", { t_v1119_where } },
+  { "v0.11.19: a new unit, and no answer from the relay about the place", { t_v1119_where_down } },
+  { "v0.11.19: a typed city, and a place kept from before", { t_v1119_city, t_v1119_old_place, t_v1119_old_place_again } },
+  { "v0.11.19: the setup network has a password", { t_v1119_pass, t_v1119_pass_again, t_v1119_pass_later, t_v1119_pass_screen } },
+  { "v0.11.19: the voice names creatures, not people", { t_v1119_voice } },
+  { "upgrade: a unit on v0.11.18 takes this version", { t_up_1, t_up_2 } },
 };
 
 int main(int argc, char** argv) {
@@ -6992,16 +7220,20 @@ int main(int argc, char** argv) {
     Test& t = tests[ti];
     bool isSoak = strcmp(t.name, "soak") == 0;
     if (only ? strstr(t.name, only) == nullptr : (isSoak || strncmp(t.name, "pictures", 8) == 0)) continue;
+    bool isUpgrade = strncmp(t.name, "upgrade:", 8) == 0;      // needs a stored state made by v0.11.18: see upgrade.sh
+    const char* from = getenv("UPGRADE_FROM");
+    if (isUpgrade && !from) { if (only) printf("%s\n    (skipped: run ./upgrade.sh, which makes the v0.11.18 state these checks start from)\n", t.name); continue; }
     if (mod > 1 && (int)(ti % (size_t)mod) != rem) continue;
     char dir[64]; snprintf(dir, sizeof(dir), "/tmp/simstate_%d_%zu", (int)getpid(), ti);
     std::string cmd = std::string("rm -rf ") + dir + " && mkdir -p " + dir; if (system(cmd.c_str()) != 0) return 2;
+    if (isUpgrade) { cmd = std::string("cp -r ") + from + "/. " + dir + "/"; if (system(cmd.c_str()) != 0) return 2; }
     printf("%s\n", t.name); fflush(stdout);
     for (size_t bi = 0; bi < t.boots.size(); bi++) {
       int fd[2]; if (pipe(fd) != 0) return 2;
       pid_t pid = fork();
       if (pid == 0) {
         close(fd[0]);
-        sim::dir = dir; srand(1000 + (unsigned)ti * 17 + (unsigned)bi);
+        sim::dir = dir; srand(1000 + (unsigned)ti * 17 + (unsigned)bi + (getenv("SEED_ADD") ? (unsigned)atoi(getenv("SEED_ADD")) : 0u));   // SEED_ADD=n: the same checks with other random numbers
         loadSimState();
         t.boots[bi]();
         saveSimState();
