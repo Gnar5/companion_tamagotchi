@@ -60,6 +60,7 @@ const SPARE = 2;            // extra lines asked of the model, since some will n
 const KIND_SONG = 6;
 const PETS = ["dinosaur", "sasquatch", "axolotl", "kitten"];
 const KINDS = ["wave", "heart", "fart", "flowers", "ball", "snack", "song"];
+const aKind = (kind) => (/^[aeiou]/.test(kind) ? "an " : "a ") + kind;   // "a kitten", "an axolotl"
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', pet INTEGER NOT NULL DEFAULT 0, pal INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, sent_n INTEGER NOT NULL DEFAULT 0, talk_day INTEGER NOT NULL DEFAULT 0, talk_n INTEGER NOT NULL DEFAULT 0)",
@@ -346,8 +347,9 @@ function parseCtx(s, names) {
   return ctx;
 }
 
+let lastModelRequest = null;           // (the local tests only: what was last sent to the stand-in model)
 async function callModel(env, request) {
-  if (env.FAKE_MODEL) return fakeModel(request, env);
+  if (env.FAKE_MODEL) { lastModelRequest = JSON.parse(JSON.stringify(request)); return fakeModel(request, env); }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 7000);
   try {
@@ -399,10 +401,29 @@ function fakeModel(req, env) {
   };
 }
 
+// GET /where (firmware v0.11.19 on): roughly where the caller is, for its weather, when its owner typed in no city.
+// It is worked out by Cloudflare from the address the request came from, the same address any server sees. The
+// answer is rounded to a tenth of a degree (about 11 km, 7 miles: enough for a forecast, too coarse for a street
+// or a neighborhood) and a region's name ("Arizona") for choosing the scene. No unit ID or key is asked for, and
+// nothing is stored or logged. Before this the toy asked a lookup service over plain HTTP.
+//   ok
+//   p <latitude> <longitude> <region>
+function where(request, env) {
+  let cf = request.cf || {};
+  if (env.FAKE_MODEL && request.headers.get("x-test-cf")) { try { cf = JSON.parse(request.headers.get("x-test-cf")); } catch { cf = {}; } }   // (the local tests only)
+  const la = parseFloat(cf.latitude), lo = parseFloat(cf.longitude);
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) return reply("err unknown\n", 404);
+  const tenth = (v) => { const r = Math.round(v * 10) / 10; return (r === 0 ? 0 : r).toFixed(1); };
+  const region = cleanName(cf.region || "", 40).replace(/[^A-Za-z .'-]/g, "");
+  return reply(`ok\np ${tenth(la)} ${tenth(lo)} ${region}\n`);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/" && request.method === "GET") return reply("companion relay ok\n");
+    if (url.pathname === "/where") return request.method === "GET" ? where(request, env) : reply("err use GET\n", 405);
+    if (env.FAKE_MODEL && url.pathname === "/__last_model_request") return reply(JSON.stringify(lastModelRequest) + "\n");   // (the local tests only)
     if (url.pathname !== "/sync") return reply("err not found\n", 404);
     if (request.method !== "POST") return reply("err use POST\n", 405);
 
@@ -463,15 +484,32 @@ export default {
     await db.prepare("DELETE FROM waves WHERE at < ?").bind(now - KEEP_DAYS * 86400).run();
     const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n ASC LIMIT ?").bind(unit, MAX_DELIVER).all();
     const rows = inbox.results || [];
-    const friends = await db.prepare("SELECT id, name, pet, pal, pname FROM units WHERE id != ? ORDER BY id").bind(unit).all();
+    const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
-    // How a friend is described to the model: "Sam's kitten Biscuit", "Sam's kitten", "Biscuit the kitten", "a kitten"
+    // How a friend is described to the model (Dec 21, 2026): by its creature, "Biscuit the kitten" or "a kitten", and
+    // NEVER by its owner's name: a person's name is not sent to the AI service on somebody else's account. A friend
+    // whose owner has switched talking off ("Let it talk" unticked: its unit sends tk=0) is not described at all: it
+    // is "a friend", with no name and no kind. (The names that toys show each other on their own screens are a
+    // different thing and are unchanged: those never leave the relay.)
     const who = (id) => {
       const r = roster.find((x) => x.id === id);
-      if (!r) return "a friend";
+      if (!r || !r.talk) return "a friend";
       const kind = PETS[r.pet % 4];
-      if (r.name) return `${r.name}'s ${kind}${r.pname ? " " + r.pname : ""}`;
-      return r.pname ? `${r.pname} the ${kind}` : `a ${kind}`;
+      return r.pname ? `${r.pname} the ${kind}` : aKind(kind);
+    };
+    // The same, short, for the middle of a sentence ("got a heart from Biscuit")
+    const whoShort = (r) => (!r.talk ? "a friend" : r.pname || aKind(PETS[r.pet % 4]));
+    // Text on its way to the model has every friend's owner's name taken out and the creature put in its place
+    // (firmware before v0.11.19 writes "got a heart from Sam" in what just happened, and lines said before the fix
+    // may hold such names too); and for a friend with talking off, its creature's name is taken out as well.
+    const scrub = (t) => {
+      let out = String(t || "");
+      for (const r of [...roster].sort((x, y) => (y.name || "").length - (x.name || "").length)) {
+        const swap = (word) => { if (word && word.length >= 2) out = out.replace(new RegExp(`(^|[^A-Za-z0-9])${esc(word)}(?=[^A-Za-z0-9]|$)`, "gi"), (m, lead) => lead + whoShort(r)); };
+        swap(r.name);
+        if (!r.talk) swap(r.pname);
+      }
+      return out;
     };
 
     // The names in play for this unit (its owner's, its own, its friends' and their creatures'), longest first
@@ -496,6 +534,7 @@ export default {
       };
       if (want.idle || want.tap || want.hum || want.songs || want.reactions.length) {
         const ctx = parseCtx(f.get("ctx"), names);
+        if (ctx.recent_events) ctx.recent_events = ctx.recent_events.map(scrub);
         // Background facts it tends to circle are only mentioned to the model some of the time
         if (Math.random() < 0.75) delete ctx.fav;
         if (Math.random() < 0.5) delete ctx.scene;
@@ -506,13 +545,14 @@ export default {
         if (pals.length) ctx.friends = pals;
         const said = await db.prepare("SELECT text FROM lines WHERE unit = ? AND kind IN ('i', 'p', 'r') ORDER BY n DESC LIMIT ?").bind(unit, LOOK_BACK).all();
         const saidLines = (said.results || []).map((x) => x.text);
-        avoid = overused(saidLines);
         before = new Set(saidLines.map((l) => l.toLowerCase()));
+        const saidForModel = saidLines.map(scrub);                 // what the model is shown of them
+        avoid = overused(saidForModel);
         talk = await callModel(env, {
           context: ctx,
           sparks: pick(SPARKS, 3),
           avoid_words: avoid,
-          recent: saidLines.slice(0, RECENT_LINES),
+          recent: saidForModel.slice(0, RECENT_LINES),
           want,
           reply_as: { idle: ["line", "..."], tap: ["line", "..."], hum: { title: "...", notes: [["C5", 2]] },
                       songs: [{ title: "...", notes: [["C5", 2]] }], reactions: ["one line per item in want.reactions, in order"] },
