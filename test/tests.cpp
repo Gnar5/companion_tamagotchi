@@ -7039,6 +7039,72 @@ static void t_up_2() {                                       // an ordinary rest
   CHECK(ownerName == "Sam" && petName == "Biscuit" && dDays.n >= 3 && sim::portalsShown == 0, "and everything is still there");
 }
 
+
+// ---------- v0.11.90 (toward v0.12's scrapbook): how it looked, kept beside each dated moment ----------
+static int lkWx(const DiaryLook& k) { return k.a & 15; }
+static int lkScene(const DiaryLook& k) { return (k.a >> 4) & 3; }
+static int lkHat(const DiaryLook& k) { return k.b >> 3; }
+static int lkPal(const DiaryLook& k) { return k.b & 7; }
+static int lkHour(const DiaryLook& k) { return k.c >> 3; }
+static int lkKind(const DiaryLook& k) { return (k.c >> 1) & 3; }
+static int looksKnown() { int n = 0; for (int i = 0; i < dLooks.n; i++) if (lookKnown(dLooks.e[i])) n++; return n; }
+static void t_v1190_looks() {
+  onBattery(); setDate(6, 10); bootLive(14); run(3000); quiet();
+  CHECK(sizeof(DiaryLook) == 3 && sizeof(DiaryLooks) == 292 && sizeof(DiaryLog) == 772 && DIARY_VER == 1, "three bytes a moment, 292 in all; the diary's own blocks and their version are what they were");
+  CHECK(dLooks.n == dLog.n && looksOn, "(as many looks as dated moments, from the start)");
+  setScene(1); setWeather(W_RAIN); hatSel = HAT_CROWN; noHat = false; petPal = 2;
+  { int wx = -1; for (int i = 0; i < dLog.n; i++) if ((dLog.e[i].kind & 0x7F) == EV_WX && dLog.e[i].a == W_RAIN) wx = i;
+    CHECK(wx >= 0 && lookKnown(dLooks.e[wx]) && lkWx(dLooks.e[wx]) == W_RAIN, "its first rain is a dated moment, and that moment's look is of the rain"); }
+  int n0 = dLog.n;
+  diaryNote(EV_NAMED, 0, 0, simNow(), false);
+  DiaryLook k = dLooks.e[dLog.n - 1];
+  CHECK(dLog.n == n0 + 1 && dLooks.n == dLog.n && lookKnown(k), "a dated moment gets its look");
+  CHECK(lkWx(k) == W_RAIN && lkScene(k) == 1 && lkHat(k) == HAT_CROWN && lkPal(k) == 2 && lkKind(k) == petKind && lkHour(k) == (int)dayHour && !(k.a & 0x40),
+        "rain, the forest, the crown, its colors, its kind, the hour, out of doors: as it was");
+  weather = W_SNOW; hatSel = HAT_FLOWER; petInside = true;
+  key('g'); run(500); gameScore = 23; key('g'); run(500);              // a best score: a dated moment the ordinary way
+  petInside = false;
+  int best = -1; for (int i = 0; i < dLog.n; i++) if ((dLog.e[i].kind & 0x7F) == EV_BEST) best = i;
+  CHECK(best >= 0 && lookKnown(dLooks.e[best]) && lkWx(dLooks.e[best]) == W_SNOW && lkHat(dLooks.e[best]) == HAT_FLOWER, "one made by playing gets the look of that moment, not of the one before");
+  CHECK(lkWx(dLooks.e[n0]) == W_RAIN, "and the earlier one keeps its own");
+  saveCare(); diarySave(true);
+  CHECK(prefs.getBytesLength("dlook") == sizeof(DiaryLooks) && prefs.getBytesLength("dlog") == sizeof(DiaryLog) && !dLooksDirty, "it is saved beside the list, in a block of its own");
+}
+static void t_v1190_looks_again() {                          // a restart, and then more moments than the list holds
+  onBattery(); boot(); run(1000);
+  int named = -1; for (int i = 0; i < dLog.n; i++) if ((dLog.e[i].kind & 0x7F) == EV_NAMED) named = i;
+  CHECK(dLooks.n == dLog.n && named >= 0 && lookKnown(dLooks.e[named]) && lkWx(dLooks.e[named]) == W_RAIN && lkHat(dLooks.e[named]) == HAT_CROWN, "after a restart each moment still has its look");
+  for (int i = 0; i < DIARY_NOTES + 5; i++) { weather = (Weather)(i % W_COUNT); diaryNote(EV_UPDATE, (uint8_t)(i & 255), (uint16_t)(1000 + i), simNow() + (uint32_t)i * 4000u, false); }
+  bool with = dLog.n == DIARY_NOTES && dLooks.n == DIARY_NOTES;
+  for (int i = 0; i < dLog.n; i++) { int made = dLog.e[i].b - 1000; if (made < 0 || lkWx(dLooks.e[i]) != made % W_COUNT || !lookKnown(dLooks.e[i])) with = false; }
+  CHECK(with && dLog.e[0].b == 1005, "when the list is full and the oldest go, every look stays with its own moment");
+  diarySave(true);
+  // an older version runs for a while and adds a moment of its own: it rewrites the list and knows nothing of the looks
+  DiaryLog theirs = dLog;
+  memmove(&theirs.e[0], &theirs.e[1], sizeof(DiaryNote) * (DIARY_NOTES - 1));
+  theirs.e[DIARY_NOTES - 1] = { simNow() + 900000u, EV_NAMED, 0, 0 };
+  prefs.putBytes("dlog", &theirs, sizeof(theirs));
+}
+static void t_v1190_looks_older() {                          // back on this version
+  onBattery(); boot();
+  CHECK(diaryOn && dLog.n == DIARY_NOTES && (dLog.e[DIARY_NOTES - 1].kind & 0x7F) == EV_NAMED && dLog.e[0].b == 1006, "the list is exactly as the older version left it");
+  CHECK(dLooks.n == dLog.n && looksKnown() == 0, "its looks no longer fit the list, so every one is 'not known' rather than on the wrong moment");
+  weather = W_FOG; diaryNote(EV_UPDATE, 1, 5000, simNow() + 950000u, false);
+  CHECK(looksKnown() == 1 && lkWx(dLooks.e[dLog.n - 1]) == W_FOG, "and from here on it keeps them again");
+  diarySave(true);
+  DiaryLooks newer; memset(&newer, 7, sizeof(newer)); newer.ver = LOOK_VER + 1;      // a later version's record, in a layout this one cannot read
+  prefs.putBytes("dlook", &newer, sizeof(newer));
+}
+static void t_v1190_looks_newer() {
+  sim::nvsLoad(); std::string theirs = sim::nvs["dlook"];
+  onBattery(); boot();
+  CHECK(diaryOn && !looksOn && looksKnown() == 0, "a later version's record of the looks: the diary is read as ever, the looks are 'not known'");
+  int n = dLog.n; weather = W_HOT; diaryNote(EV_UPDATE, 2, 6000, simNow() + 990000u, false); diarySave(true);
+  CHECK(dLog.n == n && !dLogDirty && sim::nvs["dlook"] == theirs && theirs.size() == 2 * sizeof(DiaryLooks), "moments are still saved, and that record is never written over");
+  key('G'); run(500); key('G'); run(3000);                    // the gift-wrap reset
+  CHECK(!sim::nvs.count("dlook") && !sim::nvs.count("dlog"), "the gift-wrap reset clears it with the rest of the diary");
+}
+
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
@@ -7173,6 +7239,7 @@ static std::vector<Test> tests = {
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
   { "v0.11.90: the ground and far ranges are painted by rows, and the picture is the same", { t_v1190_band_rows, t_v1190_band_rows_restart } },
+  { "v0.11.90: how it looked is kept beside each dated moment", { t_v1190_looks, t_v1190_looks_again, t_v1190_looks_older, t_v1190_looks_newer } },
   { "friends: more than six messages waiting at the relay", { t_more_than_six_waiting } },
   { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
   { "v0.11.11: Friends, the mail", { t_v1111_mail } },

@@ -4026,6 +4026,29 @@ void sfxFart() { beep(110, 140); beep(82, 200); beep(98, 120); }
 // (an update that would not start must not cost the diary) and nothing is recorded until that version is back.
 // The gift-wrap reset wipes the settings store and the diary with it.
 DiaryCore dCore; DiaryDays dDays; DiaryLog dLog;
+// (v0.11.90, toward v0.12's scrapbook) How it looked at each dated moment, so that a page can show the moment as
+// it was: the weather, the scene, indoors or out, the hat it wore, its colors, its kind and the hour. A block of
+// its own, "dlook", beside the diary's three: one entry for each note in dLog, in the same order. DIARY_VER and
+// the three older blocks are not touched, so every earlier version reads its diary exactly as before and never
+// sees this block. A moment from before this was kept has an entry that says "not known" (all zeros), and the
+// scrapbook then falls back on what the owner chose for those (the right hour, its scene, the calendar's hat,
+// today's looks). `sum` ties the block to the list it describes: if an older version has added to or shifted the
+// list in between, the sum no longer fits and every entry is "not known" again, rather than on the wrong moment.
+#define LOOK_VER 1
+struct DiaryLook { uint8_t a, b, c; };   // a: known 0x80, indoors 0x40, scene <<4, weather.  b: hat <<3, colors.  c: hour <<3, kind <<1
+struct DiaryLooks { uint8_t ver, n; uint16_t sum; DiaryLook e[DIARY_NOTES]; };
+DiaryLooks dLooks; bool dLooksDirty = false, looksOn = true;
+uint16_t lookSum() { uint32_t v = dLog.n; for (int i = 0; i < dLog.n; i++) v = (v * 31u + (dLog.e[i].kind & 0x7Fu) + 1u) % 65521u; return (uint16_t)v; }
+DiaryLook lookNow() {
+  DiaryLook k;
+  int hour = (int)dayHour; if (hour < 0) hour = 0; if (hour > 23) hour = 23;
+  k.a = (uint8_t)(0x80 | (petInside ? 0x40 : 0) | ((scene & 3) << 4) | ((int)weather & 15));
+  k.b = (uint8_t)(((hatNow() & 31) << 3) | (petPal & 7));
+  k.c = (uint8_t)((hour << 3) | ((petKind & 3) << 1));
+  return k;
+}
+bool lookKnown(const DiaryLook& k) { return (k.a & 0x80) != 0; }
+void looksReset() { memset(&dLooks, 0, sizeof(dLooks)); dLooks.ver = LOOK_VER; dLooks.n = dLog.n; }
 bool diaryOn = true;                       // false: a newer version's diary is in the store, hands off
 bool dCoreDirty = false, dDaysDirty = false, dLogDirty = false, diaryFullSaid = false;
 unsigned long diarySoonAt = 0, dDaysSavedAt = 0;
@@ -4153,9 +4176,13 @@ void diaryNote(uint8_t kind, uint8_t a, uint16_t b, uint32_t t, bool guess) {
   }
   if (dLog.n >= DIARY_NOTES) {                           // full: the oldest goes
     memmove(&dLog.e[0], &dLog.e[1], sizeof(DiaryNote) * (DIARY_NOTES - 1));
+    memmove(&dLooks.e[0], &dLooks.e[1], sizeof(DiaryLook) * (DIARY_NOTES - 1));      // ...and how it looked goes with it
     dLog.n = DIARY_NOTES - 1;
   }
+  dLooks.e[dLog.n] = lookNow(); dLooksDirty = true;      // how it looked just now, beside the note
+  if (kind == EV_WX) dLooks.e[dLog.n].a = (uint8_t)((dLooks.e[dLog.n].a & 0xF0) | (a & 15));   // (a new kind of weather is noted as it arrives: the look is of that weather)
   DiaryNote& e = dLog.e[dLog.n++];
+  dLooks.n = dLog.n;
   e.when = t; e.kind = (uint8_t)(kind | (guess ? 0x80 : 0)); e.a = a; e.b = b;
   if (guess) dRunNotes++;
   dLogDirty = true;
@@ -4215,6 +4242,18 @@ void diaryLoad() {
   if (dDays.n > DIARY_DAYS) dDays.n = DIARY_DAYS;
   if (dLog.n > DIARY_NOTES) dLog.n = DIARY_NOTES;
   dCoreDirty = dDaysDirty = dLogDirty = false;
+  // How it looked: used only if it is this version's block and fits the list as it stands. A newer version's block is
+  // left alone (and nothing is written over it); anything else starts as "not known" for every moment there is.
+  looksReset(); dLooksDirty = false; looksOn = true;
+  if (prefs.isKey("dlook")) {
+    static DiaryLooks got;
+    size_t have = prefs.getBytesLength("dlook");
+    if (have == sizeof(got)) {
+      prefs.getBytes("dlook", &got, sizeof(got));
+      if (got.ver > LOOK_VER) looksOn = false;
+      else if (got.ver == LOOK_VER && got.n == dLog.n && got.sum == lookSum()) dLooks = got;
+    } else if (have > sizeof(got)) looksOn = false;
+  }
   if (diaryOn && !diaryDaysInOrder()) { diaryDaysTidy(); dDaysDirty = true; }   // (v0.11.18) a list an earlier version left with a later day
                                                                                // before an earlier one (see diaryZoneFirst) is put in order
   dRunFirst = 0; dRunNotes = 0; dRunDays = 0;
@@ -4226,6 +4265,7 @@ void diaryLoad() {
 // Forget it all (the gift-wrap reset has just emptied the settings store): nothing may be written back
 void diaryWipe() {
   memset(&dCore, 0, sizeof(dCore)); memset(&dDays, 0, sizeof(dDays)); memset(&dLog, 0, sizeof(dLog));
+  looksReset(); dLooksDirty = false;
   dCoreDirty = dDaysDirty = dLogDirty = ownSaidDirty = dSpecialAsk = false;
   diaryOn = false; diarySoonAt = 0; recentN = 0;
 }
@@ -4240,7 +4280,13 @@ void diarySave(bool force) {
     return;
   }
   if (dCoreDirty && prefs.putBytes("dcore", &dCore, sizeof(dCore)) == sizeof(dCore)) dCoreDirty = false;
+  bool logWas = dLogDirty;
   if (dLogDirty && prefs.putBytes("dlog", &dLog, sizeof(dLog)) == sizeof(dLog)) dLogDirty = false;
+  // How it looked is written whenever the list was (so the two stay in step), after it, and never over a newer version's
+  if (looksOn && (dLooksDirty || logWas) && !dLogDirty) {
+    dLooks.ver = LOOK_VER; dLooks.n = dLog.n; dLooks.sum = lookSum();
+    if (prefs.putBytes("dlook", &dLooks, sizeof(dLooks)) == sizeof(dLooks)) dLooksDirty = false;
+  }
   if (dDaysDirty && (force || !dDaysSavedAt || now - dDaysSavedAt > 600000UL)) {     // (the tallies change all day: at most every ten minutes)
     if (prefs.putBytes("ddays", &dDays, sizeof(dDays)) == sizeof(dDays)) dDaysDirty = false;
     dDaysSavedAt = now ? now : 1;
@@ -4272,6 +4318,8 @@ void diaryPrint() {
   Serial.printf("Diary: %d kinds of moment, %d days, %d dated moments. %u bytes in the settings store, which has %u entries to spare (it pauses under %d).\n",
                 kinds, (int)dDays.n, (int)dLog.n, (unsigned)(sizeof(dCore) + sizeof(dDays) + sizeof(dLog)),
                 (unsigned)(freeNow > NVS_SPARE ? freeNow - NVS_SPARE : 0), DIARY_ROOM);
+  { int known = 0; for (int i = 0; i < dLooks.n; i++) if (lookKnown(dLooks.e[i])) known++;
+    Serial.printf("  how it looked is kept for %d of the %d dated moments (%u bytes more)%s\n", known, (int)dLog.n, (unsigned)sizeof(dLooks), looksOn ? "" : "; a newer version's record is there and is left alone"); }
   for (int k = 1; k < EV_KINDS; k++) {
     if (!dCore.first[k]) continue;
     diaryWhen(dCore.first[k], (dCore.guessed[k / 32] >> (k % 32)) & 1, w, sizeof(w));
