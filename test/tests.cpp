@@ -7193,7 +7193,89 @@ static void t_up_2() {                                       // an ordinary rest
 }
 
 
+
+// ---------- v0.12 art gate: first drawings of finds (NOT in the firmware; pictures for the owner to judge) ----------
+// The plan says no system is built before its drawings have been seen on a sheet. These are proposals, drawn with
+// the sketch's own helpers at the sizes they would have: about 16 canvas dots on the shelf or the ground, and
+// larger on their page in the book.
+static const char* FIND_NAME[12] = { "shell", "feather", "acorn", "pebble", "button", "bottle cap", "pinecone", "clover", "sea glass", "marble", "old key", "starfish" };
+static void drawFind(int k, float x, float y, float s) {
+  auto X = [&](float v) { return x + v * s; }; auto Y = [&](float v) { return y + v * s; };
+  const Col ink = { 60, 44, 40 };
+  switch (k) {
+    case 0:                                                   // shell: a fan with ribs
+      fCirc(X(0), Y(-1), 7 * s, { 250, 214, 196 }); fRR(X(-8), Y(1), 16 * s, 7 * s, 0, { 246, 238, 220 });
+      fTri(X(-7), Y(0), X(7), Y(0), X(0), Y(7), { 250, 214, 196 });
+      for (int i = -2; i <= 2; i++) ln(X(0), Y(6), X(i * 3.0f), Y(-7 + fabsf(i) * 1.2f), { 222, 150, 140 });
+      fRR(X(-2), Y(5), 4 * s, 2.5f * s, 1, { 222, 150, 140 });
+      break;
+    case 1:                                                   // feather
+      fEll(X(1), Y(-1), 3.2f * s, 7 * s, { 70, 170, 190 }); fEll(X(2), Y(-2), 1.4f * s, 5 * s, { 150, 220, 225 });
+      ln(X(-3), Y(8), X(2), Y(-7), { 250, 246, 236 }); ln(X(-2), Y(8), X(-4), Y(8), ink);
+      break;
+    case 2:                                                   // acorn
+      fEll(X(0), Y(2), 5 * s, 6 * s, { 196, 138, 72 }); fEll(X(-1.5f), Y(1), 1.5f * s, 3 * s, { 226, 176, 110 });
+      fRR(X(-6), Y(-5), 12 * s, 5 * s, 2.5f * s, { 122, 82, 50 }); fRR(X(-1), Y(-8), 2 * s, 3.5f * s, 1, { 92, 60, 38 });
+      break;
+    case 3:                                                   // pebble
+      fEll(X(0), Y(2), 7.5f * s, 5 * s, { 150, 154, 168 }); fEll(X(-2), Y(0), 3.5f * s, 1.6f * s, { 204, 208, 218 });
+      ln(X(-3), Y(4), X(4), Y(3), { 250, 246, 236 });
+      break;
+    case 4:                                                   // button
+      fCirc(X(0), Y(0), 7 * s, { 196, 60, 70 }); fCirc(X(0), Y(0), 5 * s, { 232, 96, 100 });
+      fCirc(X(-2), Y(-1.5f), 1.1f * s, ink); fCirc(X(2), Y(-1.5f), 1.1f * s, ink); fCirc(X(-2), Y(2), 1.1f * s, ink); fCirc(X(2), Y(2), 1.1f * s, ink);
+      break;
+    case 5:                                                   // bottle cap, crimped
+      for (int i = 0; i < 10; i++) fCirc(X(cosf(i * 0.628f) * 6.2f), Y(sinf(i * 0.628f) * 6.2f), 1.8f * s, { 190, 140, 40 });
+      fCirc(X(0), Y(0), 6 * s, { 255, 194, 77 }); fCirc(X(0), Y(0), 3.5f * s, { 255, 226, 150 });
+      fTri(X(-1.5f), Y(-2), X(-1.5f), Y(2), X(2.2f), Y(0), { 190, 140, 40 });
+      break;
+    case 6:                                                   // pinecone
+      fEll(X(0), Y(1), 5 * s, 7 * s, { 110, 72, 44 });
+      for (int r = 0; r < 4; r++) for (int c = -1; c <= 1; c++) { float w = (r == 0 || r == 3) ? 0.6f : 1.0f; fEll(X(c * 3.0f * w + ((r & 1) ? 1.5f : 0)), Y(-4 + r * 3.2f), 1.6f * s, 1.3f * s, { 176, 124, 76 }); }
+      fRR(X(-1), Y(-9), 2 * s, 3 * s, 1, { 80, 120, 60 });
+      break;
+    case 7:                                                   // four-leaf clover
+      ln(X(0), Y(1), X(2), Y(8), { 60, 130, 70 }); ln(X(1), Y(1), X(3), Y(8), { 60, 130, 70 });
+      fCirc(X(-3), Y(-3), 3.4f * s, { 80, 176, 96 }); fCirc(X(3), Y(-3), 3.4f * s, { 80, 176, 96 }); fCirc(X(-3), Y(2.5f), 3.4f * s, { 80, 176, 96 }); fCirc(X(3), Y(2.5f), 3.4f * s, { 80, 176, 96 });
+      fCirc(X(-3.5f), Y(-3.8f), 1.2f * s, { 150, 220, 150 }); fCirc(X(2.5f), Y(-3.8f), 1.2f * s, { 150, 220, 150 });
+      break;
+    case 8:                                                   // sea glass
+      fTri(X(-7), Y(4), X(6), Y(6), X(1), Y(-7), { 96, 200, 190 }); fRR(X(-6), Y(1), 11 * s, 5 * s, 2.5f * s, { 96, 200, 190 });
+      fTri(X(-3), Y(2), X(2), Y(3), X(0.5f), Y(-3.5f), { 170, 232, 222 }); ln(X(-5), Y(5), X(4), Y(6), { 60, 150, 150 });
+      break;
+    case 9:                                                   // marble
+      fCirc(X(0), Y(0), 6.5f * s, { 64, 110, 210 }); fEll(X(1), Y(1), 4.5f * s, 2 * s, { 250, 246, 236 }); fEll(X(1), Y(2), 3.5f * s, 1.2f * s, { 236, 96, 120 });
+      fCirc(X(-2.5f), Y(-3), 1.6f * s, { 200, 224, 255 });
+      break;
+    case 10:                                                  // old key
+      fCirc(X(-4.5f), Y(0), 3.8f * s, { 214, 160, 60 }); fCirc(X(-4.5f), Y(0), 1.7f * s, { 246, 238, 220 });
+      fRR(X(-1.5f), Y(-1.2f), 10 * s, 2.4f * s, 1, { 214, 160, 60 }); fRR(X(4.5f), Y(1), 1.8f * s, 3.4f * s, 0, { 214, 160, 60 }); fRR(X(7), Y(1), 1.6f * s, 2.4f * s, 0, { 214, 160, 60 });
+      break;
+    default:                                                  // starfish
+      for (int i = 0; i < 5; i++) { float a = -1.5708f + i * 1.2566f; fTri(X(cosf(a) * 8), Y(sinf(a) * 8), X(cosf(a + 1.9f) * 3.2f), Y(sinf(a + 1.9f) * 3.2f), X(cosf(a - 1.9f) * 3.2f), Y(sinf(a - 1.9f) * 3.2f), { 244, 140, 70 }); }
+      fCirc(X(0), Y(0), 3.6f * s, { 244, 140, 70 }); fCirc(X(0), Y(0), 1.4f * s, { 255, 200, 140 });
+      break;
+  }
+}
+static void t_pictures_finds() {
+  bootLive(12); run(3000); setScene(0); setPet(3); setWeather(W_CLEAR); labelUntil = 0; parkPet(120); run(500);
+  // 1. at the size they would have in the world and on the shelf (16 dots), on the real world's picture
+  for (int i = 0; i < 12; i++) drawFind(i, 55 + (i % 6) * 26, i < 6 ? 196 : 214, 1.0f);
+  dumpFrame("finds_world");
+  // 2. twice that, on the book's paper, as on their own pages
+  canvas.fillScreen(canvas.color565(246, 238, 220));
+  for (int i = 0; i < 12; i++) drawFind(i, 63 + (i % 4) * 38, 78 + (i / 4) * 42, 2.0f);
+  dumpFrame("finds_page");
+  // 3. at 16 dots on paper, to judge whether each still reads at that size
+  canvas.fillScreen(canvas.color565(246, 238, 220));
+  for (int i = 0; i < 12; i++) drawFind(i, 63 + (i % 4) * 38, 78 + (i / 4) * 42, 1.0f);
+  dumpFrame("finds_small");
+  for (int i = 0; i < 12; i++) printf("      %d %s\n", i + 1, FIND_NAME[i]);
+}
+
 static std::vector<Test> tests = {
+  { "pictures: finds (art gate)", { t_pictures_finds } },
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
   { "needs: about 4 days from full to empty", { t_needs_rate, t_needs_away } },
