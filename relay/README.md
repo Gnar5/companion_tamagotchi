@@ -106,10 +106,12 @@ npx wrangler deploy
   relay allows at most 40 per unit per day (`TALK_PER_DAY`). Roughly 150 calls a day for 10 units comes to
   about a dollar a month at Haiku's prices.
 - **Sent to Claude:** the creature's kind and its own name, personality, mood, the weather, the hour, the
-  scene, its level, the season, its own owner's first name, its friends' creatures (each as "Biscuit the
-  kitten", or "a kitten" when the creature has no name), and the last 12 things it said. **No other owner's
-  name is sent**: where one appears in what an older firmware reports, or in a line the creature said before,
-  the relay swaps in that friend's creature first. A friend whose owner has switched talking off ("Let it
+  scene, its level, the season, its friends' creatures (each as "Biscuit the kitten", or "a kitten" when the
+  creature has no name), and the last 12 things it said. **No person's name is sent, the unit's own owner's
+  included** (Dec 21): where a friend's owner's name appears in what an older firmware reports, or in a line
+  the creature said before, the relay swaps in that friend's creature first, and its own owner's name becomes
+  "my person". The creature is told it knows nobody's name. When an owner switches talking off, the lines
+  the relay has stored for that unit are deleted at that check-in. A friend whose owner has switched talking off ("Let it
   talk" unticked) is not described at all: it is "a friend", with no name and no kind, and a unit whose own
   talking is off causes no call to Claude whatever it sends. From firmware v0.11.1 on, also the last few things that happened to it in its world (up to
   five, from the last three hours, in the firmware's own fixed wordings, such as "had a snack" or "got a

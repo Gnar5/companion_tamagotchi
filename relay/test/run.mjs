@@ -367,6 +367,9 @@ try {
   let last = "";
   for (let i = 0; i < 45; i++) last = (await sync({ ...B, wi: "2" })).text;
   check(!last.includes("\nt "), "at most 40 model calls a unit a day");
+  // (A's owner switched talking off earlier in this run, which deletes the lines stored for it (Dec 21). So it asks
+  // again here, for the log to have each kind to show.)
+  await sync({ ...A, wi: "4", wp: "2", wh: "1" });
   const nB = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'BBBBBB'").first()).c;
   const nA = (await db.prepare("SELECT COUNT(*) AS c FROM lines WHERE unit = 'AAAAAA'").first()).c;
   const kinds = (await db.prepare("SELECT DISTINCT kind FROM lines ORDER BY kind").all()).results.map((x) => x.kind).join("");
@@ -434,9 +437,31 @@ try {
     check(from.includes("Ghost the sasquatch") && from.includes("a friend") && !from.includes("Rocket the dinosaur"), "and so is who each arriving message is from: " + JSON.stringify(from));
     check((ask.recent || []).includes("Ghost's sasquatch waved at me") && (ask.recent || []).includes("a friend sent a snack, yum") && (ask.recent || []).includes("a friend is a fast one"),
           "lines it said before the fix are shown to the model with the names taken out: " + JSON.stringify(ask.recent));
-    check(ask.context.owner === "Sam", "(its own owner's first name still goes with its own request, as before)");
+    check(ask.context.owner === undefined && !/\bsam\b/i.test(sent), "nor its own owner's name: no person's name goes to the AI service at all (Dec 21)");
+    await db.prepare("INSERT INTO lines (unit, at, kind, text) VALUES ('AAAAAA', ?, 'i', ?)").bind(nowS + 1, "Sam, look at this crumb").run();
+    await sync({ ...A, name: "Sam", pn: "Waffle", wi: "2", ctx: "pet:kitten;ev:got named Waffle by Sam~had a snack" });
+    { const again = await lastAsk(), s2 = JSON.stringify(again);
+      check(!/\bsam\b/i.test(s2) && (again.recent || []).includes("my person, look at this crumb"), "where its owner's name is in what it reports or said before, the name is taken out first: " + JSON.stringify([again.context.recent_events, again.recent])); }
+    { const srcText = readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+      check(/It is not told its owner's name/.test(srcText) && !/Use the owner's first name/.test(srcText) && !/ctx\.owner = /.test(srcText), "and the instructions tell the model it is not told any person's name"); }
     check(r.text.includes("f BBBBBB 1 0 Jo Jo\n") && r.text.includes("f FFFF02 0 0 Dexter\n") && r.text.includes("n FFFF02 Rocket\n"), "what toys show each other on their own screens is unchanged: names and all");
     check(/r BBBBBB 1 Ooh, a heart from Ghost the sasquatch!\n/.test(r.text) && /r FFFF02 0 Ooh, a wave from a friend!\n/.test(r.text), "the lines about what arrived: " + JSON.stringify(r.text.split("\n").filter((l) => l.startsWith("r "))));
+    // switching talking off deletes what the relay has stored of that unit's lines, and nobody else's
+    {
+      const count = async (u) => (await db.prepare("SELECT COUNT(*) AS n FROM lines WHERE unit = ?").bind(u).first()).n;
+      for (const [k, t] of [["i", "a thought it had"], ["p", "a line for a tap"], ["x", "a line turned down"]])
+        await db.prepare("INSERT INTO lines (unit, at, kind, text) VALUES ('FFFF01', ?, ?, ?)").bind(nowS, k, t).run();
+      const others = await count("AAAAAA");
+      await sync(P1);
+      check((await count("FFFF01")) === 3 && others >= 3, "(a unit with three lines stored at the relay, talking on; and another unit with " + others + ")");
+      await sync({ ...P1, tk: "0" });
+      check((await count("FFFF01")) === 0, "its owner switches talking off: its stored lines are deleted at that check-in");
+      check((await count("AAAAAA")) === others, "another unit's lines are left alone");
+      const u = await db.prepare("SELECT name, pname, key, talk FROM units WHERE id = 'FFFF01'").first();
+      check(u.name === "Marigold" && u.pname === "Pip" && u.talk === 0 && u.key === P1.key, "and nothing else about the unit is touched");
+      await sync(P1);
+      check((await db.prepare("SELECT talk FROM units WHERE id = 'FFFF01'").first()).talk === 1, "(and talking can be switched back on)");
+    }
     // a unit whose own talking is off asks the model nothing at all, whatever it sends
     await sync({ ...B, name: "Jo Jo", pn: "Ghost", out: "FFFF02:1" });
     const before = JSON.stringify(await lastAsk());

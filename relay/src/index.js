@@ -306,7 +306,7 @@ Make it feel like a real little someone with an inner life, not a greeting card.
 - The weather, the scene and its favorite weather are background: at most one line of a reply mentions any of them, and never as a wish for different weather.
 - Never use a word from avoid_words, and never repeat or closely echo anything in "recent".
 - context.lv is its level and context.day how many days it has been around; it mentions either rarely, if ever.
-- context.name is its own name; it may use it now and then, the way someone talks to themselves. Use the owner's first name in at most one line of a reply, and often not at all. Now and then it may mention a friend from context.friends.
+- context.name is its own name; it may use it now and then, the way someone talks to themselves. It is not told its owner's name, or any person's, and never uses or guesses one: its owner is "you" or nobody at all. Now and then it may mention a friend from context.friends.
 - It is content on its own. Never needy, clingy, lonely or guilt-tripping: it never says it missed anyone, was waiting, was left, forgotten or ignored; never asks anyone to stay, come back or visit more; never makes its happiness depend on its owner; and never remarks on how long anyone was away.
 - Reactions: about that friend and that exact thing (a fart is gross-funny, flowers are lovely, a ball means play...), each different.
 Rules for every line: first person, as the creature; warm and kind; at most 40 characters; plain letters and punctuation only (no emoji, no hashtags, no quotes); nothing scary, sad, mean, rude or grown-up (silly fart jokes are fine); never mention AI, phones, the internet or money; never ask for personal details; never tell anyone to do anything.
@@ -348,8 +348,10 @@ function parseCtx(s, names) {
 }
 
 let lastModelRequest = null;           // (the local tests only: what was last sent to the stand-in model)
-async function callModel(env, request) {
-  if (env.FAKE_MODEL) { lastModelRequest = JSON.parse(JSON.stringify(request)); return fakeModel(request, env); }
+async function callModel(env, request, testOwner) {
+  // (testOwner: the local tests choose what the stand-in model answers by the unit's owner's name. It is never part
+  // of the request, which is all that the real model is sent.)
+  if (env.FAKE_MODEL) { lastModelRequest = JSON.parse(JSON.stringify(request)); return fakeModel(request, env, testOwner); }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 7000);
   try {
@@ -376,13 +378,13 @@ async function callModel(env, request) {
 // exercise one check each.
 let fakeCalls = 0;
 function fakeWord(n) { let s = ""; n += 20000; while (s.length < 5) { s = String.fromCharCode(97 + (n % 26)) + s; n = Math.floor(n / 26); } return s; }
-function fakeModel(req, env) {
+function fakeModel(req, env, testOwner) {
   const w = req.want || {};
   const call = fakeCalls++;
   const word = (i) => fakeWord(call * 32 + i);
   const line = (k, i) => (i === 1 ? `${word(i)} \u{1F600} ${k} ${i}` : i === 2 ? "this line is far far far too long to fit on the little screen" : i === 3 ? "visit www.example.com" : `${word(i)} ${k} ${i}`);
   const tune = (title) => ({ title, notes: [["C5", 2], ["E5", 2], ["G5", 2], ["R", 1], ["C6", 4], ["Z9", 1], ["C2", 1]] });
-  const owner = req.context.owner;
+  const owner = testOwner;
   const special = {
     Namey: ["Hi Namey!", "Namey, look!", "no name here", "Ha, Nameyish is not it"],
     Needy: ["I missed you so much", "Do not leave me alone", "You came back!", "How old are you?", "A fine crumb, this one", "Where were you all day?"],
@@ -457,8 +459,11 @@ export default {
     // The insert is a no-op if the unit already has a row, so two first calls at once cannot both win.
     await db.prepare("INSERT OR IGNORE INTO units (id, key, name, pet, pal, seen) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(unit, key, name, pet, pal, now).run();
-    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at FROM units WHERE id = ?").bind(unit).first();
+    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at, talk FROM units WHERE id = ?").bind(unit).first();
     if (!me || me.key !== key) return reply("err wrong key\n", 403);
+    // Its owner has just switched talking off: the lines written for it and kept here (to avoid repeats, and the
+    // ones turned down) are deleted. Nothing on the toy is touched: what it already holds is its own.
+    if (!wantsTalk && me.talk !== 0) await db.prepare("DELETE FROM lines WHERE unit = ?").bind(unit).run();
     await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ? WHERE id = ?")
       .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, unit).run();
 
@@ -502,8 +507,10 @@ export default {
     // Text on its way to the model has every friend's owner's name taken out and the creature put in its place
     // (firmware before v0.11.19 writes "got a heart from Sam" in what just happened, and lines said before the fix
     // may hold such names too); and for a friend with talking off, its creature's name is taken out as well.
+    // And the unit's own owner's name is taken out too (Dec 21: no person's name goes to the AI service at all).
     const scrub = (t) => {
       let out = String(t || "");
+      if (name && name.length >= 2) out = out.replace(new RegExp(`(^|[^A-Za-z0-9])${esc(name)}(?=[^A-Za-z0-9]|$)`, "gi"), (m, lead) => lead + "my person");
       for (const r of [...roster].sort((x, y) => (y.name || "").length - (x.name || "").length)) {
         const swap = (word) => { if (word && word.length >= 2) out = out.replace(new RegExp(`(^|[^A-Za-z0-9])${esc(word)}(?=[^A-Za-z0-9]|$)`, "gi"), (m, lead) => lead + whoShort(r)); };
         swap(r.name);
@@ -539,7 +546,7 @@ export default {
         if (Math.random() < 0.75) delete ctx.fav;
         if (Math.random() < 0.5) delete ctx.scene;
         if (Math.random() < 0.5) delete ctx.wx;
-        ctx.owner = name || undefined;
+        delete ctx.owner;                             // (never: the owner's name stays out of what the model is sent)
         ctx.name = pname || undefined;
         const pals = roster.slice(0, 4).map((r) => who(r.id));
         if (pals.length) ctx.friends = pals;
@@ -556,7 +563,7 @@ export default {
           want,
           reply_as: { idle: ["line", "..."], tap: ["line", "..."], hum: { title: "...", notes: [["C5", 2]] },
                       songs: [{ title: "...", notes: [["C5", 2]] }], reactions: ["one line per item in want.reactions, in order"] },
-        });
+        }, name);
         await db.prepare("UPDATE units SET talk_day = ?, talk_n = ? WHERE id = ?").bind(day, callsToday + 1, unit).run();
       }
     }

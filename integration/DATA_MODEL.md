@@ -222,7 +222,7 @@ If messaging reaches the app later, the questions to settle first:
 
 | Data | Leaves the toy to | Notes |
 |---|---|---|
-| Owner's first name, creature's name and kind | Relay, every group member, the AI model (first name and creature only), a paired phone | The model gets a unit's own owner's first name with that unit's own requests, and no other owner's name (relay, Dec 21): friends are described by their creatures, and not at all when their owner has talking switched off |
+| Owner's first name, creature's name and kind | Relay, every group member, the AI model (the creature only; no first name since Dec 21), a paired phone | The model gets no person's name at all (relay, Dec 21): not the unit's own owner's, not a friend's owner's. Friends are described by their creatures, and not at all when their owner has talking switched off. Lines stored for a unit are deleted when its owner switches talking off |
 | Level, battery, firmware, restart reason | Relay, a paired phone | |
 | City-level place (from the internet address, or the city typed in) | The weather service, as coordinates; the location lookup sees the internet address | Never to the relay. A paired phone is not told it; the phone tells the toy, rounded to about 10 km |
 | What happened today, in fixed wordings | Relay and the AI model, only if talking is on | |

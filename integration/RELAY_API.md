@@ -127,10 +127,12 @@ w 0A1B2C 1 0
   the relay makes one call to an AI model (Claude Haiku) and returns lines, a tune, and reactions.
 - At most 40 model calls per unit per day.
 - **Sent to the model:** creature kind and name, a personality word, mood, weather, hour, scene, level,
-  season, its own owner's first name, friends' creatures ("Biscuit the kitten", or "a kitten"), its last 12
-  lines, and up to five fixed-wording events from the last three hours. No unit ID, no location, no sound.
-- **No other owner's name goes to the model** (Dec 21): the relay swaps in the friend's creature wherever one
-  appears in reported events or earlier lines, so this holds for firmware older than v0.11.19 too. A friend
+  season, friends' creatures ("Biscuit the kitten", or "a kitten"), its last 12 lines, and up to five
+  fixed-wording events from the last three hours. No unit ID, no location, no sound.
+- **No person's name goes to the model, the unit's own owner's included** (Dec 21, the owner's decision): the
+  relay swaps in the friend's creature wherever a friend's owner's name appears in reported events or earlier
+  lines (so this holds for firmware older than v0.11.19 too), and "my person" for the unit's own owner.
+- **Switching talking off deletes** the lines stored for that unit (`tk=0` after `tk` on), at that check-in. A friend
   whose owner has talking switched off (`tk=0`) is described only as "a friend". A unit with `tk=0` causes no
   model call.
 - **Every line is checked before a unit sees it:** plain letters, 44 characters, and four word lists (never
