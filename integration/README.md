@@ -6,6 +6,8 @@ app). First written Dec 21, 2026, against firmware v0.11.18.
 **Nothing about Bluetooth or app access is built yet** (a development-board experiment, `bench/ble_bench`, exists and has been compiled). These documents describe what exists, and propose
 what does not. Each one says which is which.
 
+**For the app engineer, Dec 21:** [REVIEW_RESPONSE.md](REVIEW_RESPONSE.md) answers the M0 review and says what to look at.
+
 Read in this order:
 
 | # | Document | What it is |
