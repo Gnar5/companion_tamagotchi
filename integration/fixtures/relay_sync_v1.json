@@ -1,0 +1,220 @@
+[
+  {
+    "name": "health",
+    "note": "GET / answers a fixed line",
+    "request": {
+      "method": "GET",
+      "path": "/"
+    },
+    "response": {
+      "status": 200,
+      "body": "companion relay ok\n"
+    }
+  },
+  {
+    "name": "first_call_enrolls",
+    "note": "A unit's first call: its key is remembered. Nobody else in the group has called yet, so no friends are listed",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\n"
+    }
+  },
+  {
+    "name": "second_unit_sees_first",
+    "note": "Another unit joins: it is told about the first (f line, then n line with the creature's name)",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\n"
+    }
+  },
+  {
+    "name": "send_two",
+    "note": "Sam's unit sends a wave (0) and a heart (1) to Juniper's unit. The answer does not say they were taken: 'ok' is the acknowledgment",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&out=0D4E5F:0,0D4E5F:1"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\n"
+    }
+  },
+  {
+    "name": "receive_two",
+    "note": "Juniper's unit calls: both are waiting (w lines: from, kind, age in seconds). They are deleted as this answer is written",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\nw 0A1B2C 0 0\nw 0A1B2C 1 0\n"
+    }
+  },
+  {
+    "name": "receive_again_empty",
+    "note": "Calling again: nothing waiting. If the previous answer was lost on the way, those two messages are gone",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\n"
+    }
+  },
+  {
+    "name": "voice_lines",
+    "note": "Sam's unit asks for 2 lines to say on its own and 1 for taps, and a tune to hum (the local test model stands in for Claude)",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&wi=2&wp=1&wh=1&ctx=pet%3Akitten%3Bpep%3ASteady%3Bfav%3Arain%3Bmood%3Ahappy%3Bwx%3Aclear%3Bhour%3A14%3Bscene%3Adesert%3Blv%3A5%3Bdoing%3Ahanging%20out%3Bseason%3Awinter%3Bday%3A12%3Bev%3Ahad%20a%20snack~played%20fetch"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\nt i abdpg sit 0\nt i abdph sit 1\nt p abdpq tap 10\nh Hum Along|523:340,659:340,784:340,0:170,1047:680\n"
+    }
+  },
+  {
+    "name": "talk_off",
+    "note": "A unit whose owner unticked 'Let it talk' sends tk=0 and asks for nothing",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0D4E5F&key=8899aabbccddeeff&name=Juniper&pet=2&pal=1&pn=Pickle&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&tk=0"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\n"
+    }
+  },
+  {
+    "name": "old_firmware",
+    "note": "Firmware older than v0.11 sends only the first five fields",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0F6A7B&key=0123456789abcdef&name=Avery&pet=0&pal=2"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0A1B2C 3 0 Sam\nn 0A1B2C Biscuit\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\n"
+    }
+  },
+  {
+    "name": "out_to_stranger_dropped",
+    "note": "A message to a unit that is not in the group is dropped without an error",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&v=0.11.18&bt=80&ch=0&lv=5&up=42&rs=power%20on&out=FFFFFF:0"
+    },
+    "response": {
+      "status": 200,
+      "body": "ok\nf 0D4E5F 2 1 Juniper\nn 0D4E5F Pickle\nf 0F6A7B 0 2 Avery\n"
+    }
+  },
+  {
+    "name": "wrong_key",
+    "note": "Right unit ID, different key",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=ffffffffffffffff&name=Sam&pet=3&pal=0"
+    },
+    "response": {
+      "status": 403,
+      "body": "err wrong key\n"
+    }
+  },
+  {
+    "name": "not_in_group",
+    "note": "A unit ID that is not in the group",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=ABCDEF&key=00112233445566aa&name=X&pet=0&pal=0"
+    },
+    "response": {
+      "status": 403,
+      "body": "err not in the group\n"
+    }
+  },
+  {
+    "name": "bad_unit",
+    "note": "A unit ID that is not six hex digits",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=XYZ&key=00112233445566aa"
+    },
+    "response": {
+      "status": 400,
+      "body": "err bad unit\n"
+    }
+  },
+  {
+    "name": "bad_key",
+    "note": "A key that is not 16 to 64 hex digits",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=short"
+    },
+    "response": {
+      "status": 400,
+      "body": "err bad key\n"
+    }
+  },
+  {
+    "name": "too_long",
+    "note": "A body over 2,000 characters",
+    "request": {
+      "method": "POST",
+      "path": "/sync",
+      "body": "unit=0A1B2C&key=00112233445566aa&name=Sam&pet=3&pal=0&pn=Biscuit&ctx=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    "response": {
+      "status": 400,
+      "body": "err too long\n"
+    }
+  },
+  {
+    "name": "not_found",
+    "note": "Any other path",
+    "request": {
+      "method": "GET",
+      "path": "/v2/sync"
+    },
+    "response": {
+      "status": 404,
+      "body": "err not found\n"
+    }
+  },
+  {
+    "name": "use_post",
+    "note": "GET on /sync",
+    "request": {
+      "method": "GET",
+      "path": "/sync"
+    },
+    "response": {
+      "status": 405,
+      "body": "err use POST\n"
+    }
+  }
+]

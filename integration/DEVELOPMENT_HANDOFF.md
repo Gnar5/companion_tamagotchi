@@ -1,0 +1,214 @@
+# Development handoff
+
+Two tracks from Dec 21, 2026: the physical Companion, and a native iOS app. This document says who does
+what, in what order, how the shared contract changes, and what is still undecided.
+
+## 1. Responsibilities
+
+| Area | Firmware engineer | App engineer | Owner |
+|---|---|---|---|
+| `companion_tamagotchi` repository | **owns** | reads; proposes changes by issue or pull request to `/integration` only | merges disputes |
+| `companion_ios` repository | reads | **owns** | |
+| ESP32-S3 firmware, gameplay, progression, rendering, battery | **owns** | | tests on hardware |
+| Bluetooth on the toy: stack, pairing, advertising, framing, message handling | **owns** | | |
+| The protocol documents and fixtures in `/integration` | **owns the files**; changes need the app engineer's review | reviews; proposes | arbitrates |
+| Cloudflare relay and database | **owns the code** | consumes | **deploys** (the only person who can) |
+| Firmware updates over the air | **owns** | shows state, asks for a check | publishes to gift units by his word |
+| iOS architecture, SwiftUI, design system on the phone | advises on the toy's look | **owns** | |
+| Core Bluetooth on iOS: scanning, state restoration, reconnect | | **owns** | |
+| Onboarding and device management screens | | **owns** | |
+| Phone as gateway: carrying sealed envelopes to the relay | defines what is carried | **owns the carrying** | |
+| App testing, TestFlight, App Store | | **owns** | holds the Apple developer account |
+| Privacy rules, what children's data may be used for, parental controls | implements on the toy and relay | implements in the app | **decides** |
+| Physical testing: boards, phones, cables, meters | writes the test, reads the log | writes the test, reads the log | **does it.** Neither engineer can see a board or a phone |
+
+Rules both engineers keep:
+
+1. Neither changes the other's code.
+2. Neither ships a change to anything in `/integration` without the other's review.
+3. Neither adds a server, an analytics service or a third-party SDK that sees an owner's data without the
+   owner's decision.
+4. Experimental Bluetooth firmware goes to development boards only, until the owner says a version is proven.
+
+## 2. What exists on day one
+
+| Thing | State |
+|---|---|
+| Firmware v0.11.18 | Released. No Bluetooth |
+| Relay | Deployed. One endpoint. No app access |
+| `/integration` | Seven documents, two fixture files, one generator script |
+| Bluetooth on the toy | **A size probe only** (it compiles and fits). Never run on a board |
+| iOS app | Nothing |
+| Apple developer account, bundle ID | Not set up |
+
+## 3. Milestones
+
+Each has one owner-visible result. Dates are not promised: the firmware side also carries the v0.12
+gameplay work, which has priority on gift units.
+
+| # | Milestone | Firmware engineer | App engineer | Owner | Done when |
+|---|---|---|---|---|---|
+| **M0** | **Contract review** | Answers questions; revises | Reads `/integration`; answers section 7; objects where it is wrong | Decides D2, D3, D6 | Protocol 1.0 is marked agreed in `BLE_PROTOCOL.md` |
+| **M1** | **Bench proof and simulator** (in parallel) | A test sketch on a development board settles assumptions A1 to A8. Go or no-go on the design | The app against a simulated Companion: pairing flow, status screen, WiFi setup screens, every fixture and scenario | Runs the test sketch; buys a current meter | A1 to A8 written into `BLE_PROTOCOL.md` as facts; the app passes the fixture checks |
+| **M2** | **First contact** | A development build of the real firmware: advertising, passkey pairing, `hello`, `status.get`, `identify`, the `sleep` event | The same four operations against real hardware; state restoration; re-arming | The test in section 8 | Section 8 passes on two phones |
+| **M3** | **Setup without the captive page** | `wifi.scan`, `wifi.join`, `wifi.list`, `wifi.forget`, `setup.get`, `setup.set`, `time.set`, `wx.set`, three saved networks | Onboarding from a toy in its box to a named creature online | A person who has never seen it sets one up | Done in under 3 minutes with no help |
+| **M4** | **The phone carries** | Relay v2 code (`/v2/sync`, sealed, acknowledged delivery); `relay.carry` on the toy | Carrying in the foreground and from a background wake | Deploys the relay; runs measurements B1 to B7 and the reconnect table | The decision table in `CONNECTIVITY_ARCHITECTURE.md` 9.4 is filled in with real numbers |
+| **M5** | **Out of the lab** | The Bluetooth firmware as an ordinary release, stack off until pairing mode is opened | TestFlight build | His own unit first for a week, then family | No regression in battery or naps on a unit that never pairs |
+| **M6** | Later, in an order to be decided | Owner grants, backups, scrapbook reads | Device page when the toy is away, backup and restore, scrapbook viewing | | |
+
+**Recommended first integration milestone: M2,** kept deliberately small. It proves the four things that
+cannot be proven in a simulator: the passkey pairing on Apple's sheet, encryption-required attributes, the
+framing at a real MTU, and reconnection after a nap with the app in the background. It needs no WiFi work,
+no relay change and no deploy.
+
+## 4. Dependencies and blockers
+
+| Blocker | Blocks | Who clears it |
+|---|---|---|
+| Apple developer account and a bundle ID | Any build on a real phone; M2 | Owner |
+| Which boards are development boards, and a second update channel for them | M1, M2 | Owner names them; firmware engineer adds the channel |
+| A1 to A4 (stack, passkey, private addresses, sleep) | The whole design. If A2 fails, pairing is redesigned | Firmware engineer, with the owner's bench |
+| Free space in the settings store on a real unit | How many bonds and networks can be promised | Owner reads it (serial key `D`) |
+| A JSON library for the sketch, or the decision to use another encoding (D1) | M2 | Both, at M0 |
+| An inline current meter | Every battery number; M4 | Owner |
+| Relay deploy | M4 only | Owner |
+| Minimum iOS version, and AccessorySetupKit or not (D2) | The pairing flow's design | App engineer proposes, owner decides |
+| v0.12 gameplay work on the same firmware | Firmware engineer's time | Owner sets priority |
+| TestFlight builds expire after 90 days | Any family use | App engineer keeps a build fresh |
+
+## 5. Changing the contract
+
+The contract is: `BLE_PROTOCOL.md`, `RELAY_API.md` Part 2, `DATA_MODEL.md` Part 2, and the two fixture files.
+
+1. **Where it lives.** In `companion_tamagotchi/integration`. The iOS repository refers to it by commit and
+   does not keep an edited copy.
+2. **How it changes.** A pull request that changes the document, `tools/make_fixtures.py`, and the
+   regenerated `fixtures/ble_v1.json` together. The generator checks itself; a pull request whose JSON does
+   not match its script is not merged.
+3. **Who agrees.** The other engineer reviews every change. The owner decides when they disagree, and decides
+   anything touching privacy alone.
+4. **Kinds of change.**
+
+   | Kind | Examples | Version | Needs |
+   |---|---|---|---|
+   | Clarification | wording, a new example | none | one review |
+   | Addition | a new op, a new optional field, a new event, a new capability name, a new error code | minor + 1 | one review; older peers must keep working untouched |
+   | Break | a field changes meaning or type, an op is removed, framing or security changes | major + 1 | a written migration, both majors supported for 90 days, the owner's yes |
+
+5. **Both sides test against the fixtures.** The firmware's desktop rig and the app's unit tests each load
+   `fixtures/ble_v1.json` and must encode and decode every message and frame in it identically.
+6. **Requests between engineers** are issues in the repository that owns the code, titled `integration:`.
+   Neither waits on chat memory.
+7. **A change log** is kept at the end of this file.
+
+## 6. Open architectural decisions
+
+| # | Decision | Default in these documents | Needs | Decides |
+|---|---|---|---|---|
+| D1 | Message encoding | JSON | App engineer's review; a library choice on the toy | Both |
+| D2 | AccessorySetupKit, or plain Core Bluetooth scanning; minimum iOS | AccessorySetupKit suggested (it can remove a stale accessory, and on iOS 26 survives a force-quit) | Its limits with a 128-bit service UUID and no company ID | App engineer, owner |
+| D3 | Passkey typed on the phone, or the same number shown on both with a tap | Passkey | A try of both on the bench | Owner |
+| D4 | Hold the link while the toy is awake, or connect, exchange and drop | Hold | Measurement B3 | Firmware engineer |
+| D5 | Advertise during naps | No | Measurement B6 | Owner, from numbers |
+| D6 | How many phones per toy, and whether a "parent" role exists | Two phones: owner and guest | Settings-store room; the owner's view on parental controls | Owner |
+| D7 | Build the ESP32 core ourselves to keep a link through naps | No | A4, then B6 | Firmware engineer |
+| D8 | Proving that a replacement board may take a backup | Undecided | A product decision | Owner |
+| D9 | Does the first release talk to the relay as itself (grants), or only carry | Only carry | | Both |
+| D10 | Firmware updates over Bluetooth | Not planned | A bulk channel | Later |
+| D11 | Android | Nobody owns it | | Owner |
+| D12 | Should the phone hold messages for a sleeping toy | No | Whether latency turns out to matter | Later |
+| D13 | Voice features (voice messages, speech to text, a speaking creature) | **Not designed.** They break the rule that microphone sound never leaves the toy | A privacy decision, consent for children, what is kept and where | Owner, before any design |
+| D14 | How long the relay keeps the voice log and unit reports | 300 lines a unit, reports until replaced | A retention rule once children's units are on it | Owner |
+| D15 | Where the relay lives long term | One Cloudflare account, custom domain | | Owner |
+
+## 7. Questions for the app engineer
+
+Answers go into the documents they change.
+
+1. **Encoding (D1).** Is JSON acceptable for 1.0, given messages under 500 bytes? If you want protobuf or
+   CBOR, say what it buys the app.
+2. **AccessorySetupKit (D2).** Can it discover a peripheral by a 128-bit service UUID alone, with no
+   Bluetooth SIG company identifier and no fixed name? Does it change how the system pairing sheet appears
+   for a passkey? What is the minimum iOS you would support, and what do we lose below it?
+3. **Passkey flow.** When the toy demands encryption on first access, does iOS reliably show the passkey
+   sheet with the app in the foreground? Anything the peripheral must do (or avoid) for that?
+4. **State restoration.** After a background relaunch, how much time do you actually get, and can a network
+   request reliably finish in it? What should the toy's `relay.carry` timeout be?
+5. **MTU and write type.** What does `maximumWriteValueLength` return on the phones you will test? Any
+   reason not to use Write With Response for every frame in 1.0?
+6. **Connection parameters.** Which values does Apple's current accessory guideline allow for the idle
+   interval and peripheral latency? We need exact numbers to request.
+7. **The stale-bond trap.** What can the app detect, and what is the least painful recovery you can build?
+8. **Simulator.** Will you simulate at the Core Bluetooth boundary (a fake peripheral object) or with a
+   second device acting as the peripheral? If the second, we can provide a small reference peripheral sketch.
+9. **Weather and place.** Which source will the app use, and can you guarantee the phone's precise location
+   is rounded before it leaves the phone?
+10. **Children.** Which App Store category and age rating do you intend, and what does that forbid (analytics,
+    third-party SDKs, links out)? What will the privacy label say?
+11. **Logs.** What can the owner export from the app during a bench test, and how? He is the only bridge
+    between your logs and the toy's.
+12. **What is missing from `status.get`** for the screens you plan?
+13. **Anything in `BLE_PROTOCOL.md` that Core Bluetooth makes impossible or unreliable.** Say so plainly:
+    this contract was written from the peripheral's side.
+
+## 8. Checklist: the first hardware-to-iPhone test (M2)
+
+**Before the day**
+
+- [ ] Protocol 1.0 is marked agreed, and both sides pass the fixture checks
+- [ ] A1 to A4 have answers from the test sketch
+- [ ] The development build is on a development board, by cable, with serial logging on
+- [ ] The app is on two iPhones (two different models if possible), with a way to export its log
+- [ ] Both logs print `boot` and `now` from `hello`
+- [ ] A gift unit on stable firmware is within reach, to show that nothing about it changed
+
+**Discovery and pairing**
+
+- [ ] With pairing mode closed and no bond, the toy cannot be seen by the app or by a generic BLE scanner
+- [ ] Pairing mode opened on the toy: the app finds it within 5 seconds
+- [ ] Info reads correctly before pairing; the unit ID matches the toy's screen
+- [ ] iOS shows its passkey sheet; the digits on the toy work
+- [ ] A wrong passkey fails cleanly, three in a row close pairing mode
+- [ ] A second phone that has not paired can connect during pairing mode but cannot read TX or write RX
+- [ ] After pairing mode closes, an unpaired phone is dropped within 5 seconds
+
+**Session**
+
+- [ ] `hello` both ways; the role is `owner`; the MTU and frame size are printed on both sides
+- [ ] `status.get` matches the toy's profile card: name, level, battery
+- [ ] `identify` makes the right toy hop
+- [ ] A request sent before `hello` is refused
+- [ ] The picture stays at 30 a second with the link up (serial key `P`)
+- [ ] Free memory with the link up is printed, and its lowest value
+
+**Sleep and return**
+
+- [ ] Left alone 10 minutes: the `sleep` event arrives, then the link drops
+- [ ] Picked up: reconnects with the app in the foreground. Time noted
+- [ ] The same with the app in the background, with the phone locked, and after an hour
+- [ ] The same after iOS has been made to remove the app from memory
+- [ ] After a force-quit: it does not reconnect until the app is opened (or does, on iOS 26 with
+      AccessorySetupKit). Whichever happens is written down
+- [ ] Twenty wakes: how many reconnected, and the slowest
+
+**Breaking things**
+
+- [ ] The toy is switched off mid-message: the app discards the partial message and re-arms
+- [ ] The phone walks out of range and back: reconnects without anyone touching either
+- [ ] Bluetooth off and on at the phone
+- [ ] The toy's bond is removed on the toy: the app detects the stale bond and guides the owner
+- [ ] The toy restarts: `boot` goes up and the app refreshes
+
+**Nothing else moved**
+
+- [ ] The development board still naps, wakes, joins WiFi, talks to the relay, and takes an update
+- [ ] The gift unit on stable firmware shows no Bluetooth presence at all
+
+**Bring back:** both logs, the MTU on each phone, reconnect times, lowest free memory, frame time, and a
+plain list of anything that surprised anyone.
+
+## 9. Change log
+
+| Date | Change |
+|---|---|
+| 2026-12-21 | First draft of all seven documents and both fixture files. Protocol 1.0 proposed, not agreed |

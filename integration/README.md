@@ -1,0 +1,31 @@
+# Integration: the Companion and its iOS app
+
+The shared contract between this repository (the toy: firmware, relay, updates) and `companion_ios` (the
+app). First written Dec 21, 2026, against firmware v0.11.18.
+
+**Nothing about Bluetooth or app access is built yet.** These documents describe what exists, and propose
+what does not. Each one says which is which.
+
+Read in this order:
+
+| # | Document | What it is |
+|---|---|---|
+| 1 | [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) | The product, the hardware and its limits, how the firmware works and ships, the design language |
+| 2 | [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md) | Who owns what, milestones, blockers, how the contract changes, open decisions, the first test |
+| 3 | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | **Proposed.** The Bluetooth LE protocol, version 1.0 |
+| 4 | [CONNECTIVITY_ARCHITECTURE.md](CONNECTIVITY_ARCHITECTURE.md) | **Proposed.** Phone link, WiFi and offline; what iOS and the ESP32-S3 allow; how the trade-offs get measured |
+| 5 | [RELAY_API.md](RELAY_API.md) | The relay as deployed, and **proposed** additions for a phone acting as a gateway |
+| 6 | [DATA_MODEL.md](DATA_MODEL.md) | Every piece of data, where it lives, and who is authoritative |
+| 7 | [TEST_FIXTURES.md](TEST_FIXTURES.md) | Sample messages, frames, signatures and scenarios for a simulated Companion |
+
+Machine-readable:
+
+- [fixtures/relay_sync_v1.json](fixtures/relay_sync_v1.json): real requests and answers, captured from the relay's code.
+- [fixtures/ble_v1.json](fixtures/ble_v1.json): the proposed protocol's messages, frames and signatures.
+- [tools/make_fixtures.py](tools/make_fixtures.py): builds and checks the second file. Python 3, no packages.
+
+Three things to hold on to:
+
+1. **The toy works alone.** No phone, no internet and no account are ever required.
+2. **The toy is the only home of the creature.** A phone carries and displays. It never holds progress.
+3. **A link is a visit, not a tether.** The toy sleeps most of the day and no radio is on while it does.
