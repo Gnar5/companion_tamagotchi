@@ -79,9 +79,9 @@ static bool bleUp = false, advOn = false, advSlow = false;
 // One enrolled owner: the phone that paired with the code while pairing mode was open. Kept in this sketch's own
 // settings ("blebench"; never the Companion's "world"), by the identity address the stack resolves for it.
 static Preferences benchStore;
-static String ownerId = "";
+static char ownerId[24] = "";                        // written the moment pairing completes (in the stack's callback), so the very first write on RX is already judged against it
 static volatile bool enrollWanted = false, ownerCheckWanted = false, infoWanted = false;
-static char enrollId[24] = "";
+static uint32_t linkGen = 0;                         // every connection gets the next number: work queued for one is never done for another that reuses its handle
 static volatile int failedTries = 0;                 // failed pairing attempts since pairing mode was opened: three close it
 static volatile unsigned long lockedUntil = 0;       // ...for five minutes
 static unsigned long pairingOpenedAt = 0, wakeAt = 0;
@@ -89,13 +89,13 @@ static bool advAlways = false;                       // key A: advertise even wh
 static int advMsNow = -1;
 // What the bench keeps for each link. A new connection starts with none of it, whatever its handle was used for before.
 struct Link {
-  bool used; uint16_t h; unsigned long connAt; bool session, failCounted;
+  bool used; uint16_t h; uint32_t gen; unsigned long connAt, protAt; bool session, failCounted;
   int rxMid, rxNext, rxCount; size_t rxLen; unsigned long rxAt; uint8_t rx[256];
   uint8_t txMid; long lastId; size_t lastReqLen; uint8_t lastReq[256]; char lastRes[320]; unsigned long identAt; uint32_t evtSeq;
 };
 static Link links[3];
 // Frames written to RX wait here for loop(): the stack's own task has a small stack, so nothing is worked out there.
-struct Wrote { uint16_t h; bool owner; uint16_t n; uint8_t d[253]; };
+struct Wrote { uint16_t h; uint32_t gen; bool owner; uint16_t n; uint8_t d[253]; };
 static Wrote wrote[8]; static volatile uint8_t wroteIn = 0, wroteOut = 0; static volatile uint32_t wroteLost = 0;
 static bool frameOn = false;         // the stand-in for drawing a picture every 33 ms
 static volatile bool nvsAfterPair = false; static unsigned long nvsAfterAt = 0;
@@ -134,18 +134,18 @@ static void sayConn(const char* what, const BLEConnInfo& c) {
 static bool trusted(const BLEConnInfo& c) { return c.isEncrypted() && c.isAuthenticated(); }
 // The owner's link: encrypted, by a bond made with the passkey, and that bond is the one enrolled owner's.
 static bool isOwner(const BLEConnInfo& c) {
-  return c && c.isEncrypted() && c.isAuthenticated() && c.isBonded() && ownerId.length() > 0 && ownerId == c.getIdAddress().toString().c_str();
+  return c && c.isEncrypted() && c.isAuthenticated() && c.isBonded() && ownerId[0] && strcmp(ownerId, c.getIdAddress().toString().c_str()) == 0;
 }
 static Link* linkOf(uint16_t h) { for (auto& L : links) if (L.used && L.h == h) return &L; return nullptr; }
 static void linkNew(uint16_t h) {
   Link* L = linkOf(h);
   if (!L) for (auto& x : links) if (!x.used) { L = &x; break; }
   if (!L) return;
-  memset(L, 0, sizeof(*L)); L->used = true; L->h = h; L->connAt = millis(); L->rxMid = -1;
+  memset(L, 0, sizeof(*L)); L->used = true; L->h = h; L->gen = ++linkGen; L->connAt = millis(); L->rxMid = -1;
 }
 static void linkGone(uint16_t h) { Link* L = linkOf(h); if (L) memset(L, 0, sizeof(*L)); }
 static bool ownerBondThere() {
-  for (auto& a : BLE.getSecurity().getBondedDevices()) if (ownerId == a.toString().c_str()) return true;
+  for (auto& a : BLE.getSecurity().getBondedDevices()) if (strcmp(ownerId, a.toString().c_str()) == 0) return true;
   return false;
 }
 static void infoSet();
@@ -157,7 +157,7 @@ static int advWanted() {
   bool ownerLinked = false;
   for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) ownerLinked = true;
   if (pairingOpen) return millis() - pairingOpenedAt < 30000UL ? 20 : 153;
-  if (!ownerId.length()) return 0;                                  // no bonded phone and pairing closed: silent
+  if (!ownerId[0]) return 0;                                  // no bonded phone and pairing closed: silent
   if (ownerLinked && !advAlways) return 0;                          // linked to its phone: silent
   if (advSlow) return 1023;                                         // (key v holds it at the slow rate)
   return millis() - wakeAt < 30000UL ? 153 : 1023;
@@ -168,7 +168,7 @@ static void advApply(bool force = false) {
   BLEAdvertising adv = BLE.getAdvertising();
   if (advOn) { adv.stop(); advOn = false; }
   advMsNow = want;
-  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "?" : ownerId.length() ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
+  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "?" : ownerId[0] ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
   adv.setInterval((uint16_t)want, (uint16_t)want);
   BTStatus st = adv.start();
   advOn = (bool)st;
@@ -222,8 +222,8 @@ static void bleStart() {
       return;
     }
     if (isOwner(c)) { say("OWNER's link is protected (its existing bond)"); return; }
-    if (pairingOpen && !ownerId.length()) {                         // the first passkey pairing while pairing mode is open: this phone is the owner
-      strlcpy(enrollId, c.getIdAddress().toString().c_str(), sizeof(enrollId));
+    if (pairingOpen && !ownerId[0]) {                         // the first passkey pairing while pairing mode is open: this phone is the owner
+      strlcpy(ownerId, c.getIdAddress().toString().c_str(), sizeof(ownerId));   // the owner from this instant; loop() only stores it
       enrollWanted = true; pairingOpen = false; failedTries = 0; nvsAfterPair = true;
       say("PAIRED with the code. Pairing mode closes; this phone is the owner.");
       return;
@@ -258,7 +258,8 @@ static void bleStart() {
     size_t n = 0; const uint8_t* d = chr.getValue(&n);
     uint8_t next = (uint8_t)((wroteIn + 1) % 8);
     if (!d || n > sizeof(wrote[0].d) || next == wroteOut) { wroteLost = wroteLost + 1; return; }
-    Wrote& w = wrote[wroteIn]; w.h = c.getHandle(); w.owner = isOwner(c); w.n = (uint16_t)n; memcpy(w.d, d, n);
+    Link* L = linkOf(c.getHandle());
+    Wrote& w = wrote[wroteIn]; w.h = c.getHandle(); w.gen = L ? L->gen : 0; w.owner = isOwner(c); w.n = (uint16_t)n; memcpy(w.d, d, n);
     wroteIn = next;
   });
   // TX. Two ways to declare it, to find out what the stack enforces by itself (key t switches and restarts):
@@ -295,7 +296,7 @@ static void bleStart() {
   bleUp = true;
   BLE.getAdvertising().addServiceUUID(SVC_UUID);
   wakeAt = millis();
-  say("OWNER: %s", ownerId.length() ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
+  say("OWNER: %s", ownerId[0] ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
   advStart();
   mem("Bluetooth on, advertising");
   store("with Bluetooth on");
@@ -383,7 +384,9 @@ static void message(Link* L, const uint8_t* raw, size_t n) {
 // One frame from RX, in loop(). The rules of section 7.
 static void rxFrame(const Wrote& w) {
   Link* L = linkOf(w.h); if (!L) return;
-  if (!w.owner) { dropNow(w.h, "a write on RX from a link that is not the owner's: nothing was looked at"); return; }
+  if (L->gen != w.gen) { say("RX frame for a connection that has ended (its handle %u is in use again): thrown away, nothing looked at", (unsigned)w.h); return; }
+  // The owner check twice: as it was when the write arrived, and again now that it is about to be acted on
+  if (!w.owner || !isOwner(server.getConnInfo(w.h))) { dropNow(w.h, "a write on RX from a link that is not the owner's: nothing was looked at"); return; }
   const char* bad = nullptr; unsigned long now = millis();
   if (L->rxMid >= 0 && now - L->rxAt >= 5000UL) L->rxMid = -1;      // five seconds of silence inside a message: the part held is gone
   if (w.n < 4) bad = "too short";
@@ -408,7 +411,7 @@ static void rxFrame(const Wrote& w) {
 }
 static void infoSet() {                              // Info: 16 bytes anyone may read. Unit zeros, firmware 0.0.0: this is not a Companion.
   uint8_t info[16] = { 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x00, 0x01, 0, 0 };      // largest message accepted: 256
-  info[10] = (uint8_t)(1 | (pairingOpen ? 2 : 0) | (ownerId.length() ? 4 : 0));
+  info[10] = (uint8_t)(1 | (pairingOpen ? 2 : 0) | (ownerId[0] ? 4 : 0));
   chInfo.setValue(info, sizeof(info));
 }
 static void sleepHint() {                            // key h: the sleep hint to the owner's session, then the drop 200 ms later
@@ -548,7 +551,7 @@ static void help() {
 static void state() {
   say("STATE  %s  run %04X  pairing mode %s", BENCH_VERSION, (unsigned)runId, pairingOpen ? "open" : "closed");
   say("STATE  %s  Bluetooth %s  advertising %d (asked as %d ms)  address %s  TX %s  owner %s  failed attempts %d%s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advMsNow,
-      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerId.length() ? "enrolled" : "none", (int)failedTries,
+      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerId[0] ? "enrolled" : "none", (int)failedTries,
       (lockedUntil && (long)(lockedUntil - millis()) > 0) ? "  PAIRING LOCKED" : "");
   for (auto& L : links) if (L.used) say("       handle %u  session %s  frames sent %u  last request id %ld", (unsigned)L.h, L.session ? "open" : "none", (unsigned)L.txMid, L.lastId);
   if (wroteLost) say("       RX frames lost before loop() could take them: %lu", (unsigned long)wroteLost);
@@ -575,23 +578,23 @@ static void key(char k) {
     case 'v': advSlow = !advSlow; say("Advertising: %s", advSlow ? "held at 1022.5 ms" : "following the table"); if (bleUp) advApply(); break;
     case 'o':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      if (!ownerId.length()) { say("There is no owner."); break; }
+      if (!ownerId[0]) { say("There is no owner."); break; }
       for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) server.disconnect(c.getHandle());
-      for (auto& a : BLE.getSecurity().getBondedDevices()) if (ownerId == a.toString().c_str()) { BTStatus st = BLE.getSecurity().deleteBond(a); say("OWNER's bond deleted (%s)", st.toString()); }
-      ownerId = ""; benchStore.remove("owner"); infoSet(); advApply();
+      for (auto& a : BLE.getSecurity().getBondedDevices()) if (strcmp(ownerId, a.toString().c_str()) == 0) { BTStatus st = BLE.getSecurity().deleteBond(a); say("OWNER's bond deleted (%s)", st.toString()); }
+      ownerId[0] = 0; benchStore.remove("owner"); infoSet(); advApply();
       say("OWNER removed. The phone still holds its half: Settings, Bluetooth, forget \"Companion bench\".");
       break;
     case 'l': if (bleUp) bonds(); else say("Start Bluetooth first (b)."); break;
     case 'x':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      { store("before deleting bonds"); BTStatus st = BLE.getSecurity().deleteAllBonds(); ownerId = ""; benchStore.remove("owner"); infoSet(); advApply(); say("ALL BONDS and the owner deleted (%s). On each phone: Settings, Bluetooth, forget \"Companion bench\".", st.toString()); store("after deleting bonds"); }
+      { store("before deleting bonds"); BTStatus st = BLE.getSecurity().deleteAllBonds(); ownerId[0] = 0; benchStore.remove("owner"); infoSet(); advApply(); say("ALL BONDS and the owner deleted (%s). On each phone: Settings, Bluetooth, forget \"Companion bench\".", st.toString()); store("after deleting bonds"); }
       break;
     case 'k': if (bleUp) for (const BLEConnInfo& c : server.getConnections()) { BTStatus st = server.disconnect(c.getHandle()); say("DROPPING handle %u (%s)", (unsigned)c.getHandle(), st.toString()); } break;
     case 'c': if (bleUp) linkTiming(true); break;
     case 'C': if (bleUp) linkTiming(false); break;
     case 'p':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      if (ownerId.length()) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
+      if (ownerId[0]) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
       if (lockedUntil && (long)(lockedUntil - millis()) > 0) { say("PAIRING MODE stays closed: three attempts failed. %ld s to go.", (long)(lockedUntil - millis()) / 1000); break; }
       pairingOpen = true; pairingOpenedAt = millis(); failedTries = 0; lockedUntil = 0; infoSet(); advApply(true);
       say("PAIRING MODE open for two minutes: a phone may pair with the code.");
@@ -618,7 +621,7 @@ void setup() {
   delay(1500);
   if (keep.magic != KEEP_MAGIC) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
   benchStore.begin("blebench", false);               // this sketch's own settings. It never opens the Companion's ("world")
-  ownerId = benchStore.getString("owner", "");
+  strlcpy(ownerId, benchStore.getString("owner", "").c_str(), sizeof(ownerId));
   help();
   runId = (uint16_t)esp_random();
   say("Started. Run %04X. Reset reason %d. Built with ESP32 core %s.", (unsigned)runId, (int)esp_reset_reason(), ESP_ARDUINO_VERSION_STR);
@@ -631,7 +634,7 @@ void loop() {
   while (Serial.available()) { int k = Serial.read(); if (k > ' ') key((char)k); }
   while (wroteOut != wroteIn) { rxFrame(wrote[wroteOut]); wroteOut = (uint8_t)((wroteOut + 1) % 8); }   // frames written to RX
   if (enrollWanted) {                               // a phone just paired with the code: it is the owner from now on
-    enrollWanted = false; ownerId = enrollId; benchStore.putString("owner", ownerId); infoSet();
+    enrollWanted = false; benchStore.putString("owner", ownerId); infoSet();
     say("OWNER enrolled and stored.");
   }
   if (infoWanted) { infoWanted = false; if (bleUp) infoSet(); }
@@ -641,13 +644,16 @@ void loop() {
     for (const BLEConnInfo& c : server.getConnections()) {           // the deadlines of section 9
       Link* L = linkOf(c.getHandle()); if (!L || L->session) continue;
       if (!trusted(c) && !pairingOpen && now - L->connAt > 5000UL) { L->connAt = now; dropNow(c.getHandle(), "not protected within 5 seconds, and pairing mode is closed"); }
-      else if (isOwner(c) && now - L->connAt > 15000UL) { L->connAt = now; dropNow(c.getHandle(), "no hello within 15 seconds"); }
+      else if (isOwner(c)) {                                         // 15 seconds for hello, counted from when the link became protected:
+        if (!L->protAt) L->protAt = now ? now : 1;                   // a slow hand typing the code takes nothing from them
+        else if (now - L->protAt > 15000UL) { L->protAt = now; dropNow(c.getHandle(), "no hello within 15 seconds of the link being protected"); }
+      }
     }
     static unsigned long advAt = 0;
     if (now - advAt > 500) { advAt = now; advApply(); }
     if (ownerCheckWanted && server.getConnectedCount() == 0) {       // after every pairing attempt and every disconnect: is the owner's bond still there? (H5)
       ownerCheckWanted = false;
-      if (ownerId.length()) say(ownerBondThere() ? "OWNER's bond is still in the store." : "BLOCKER (H5): THE OWNER's BOND IS GONE from the stack's store, and nobody removed it at the board.");
+      if (ownerId[0]) say(ownerBondThere() ? "OWNER's bond is still in the store." : "BLOCKER (H5): THE OWNER's BOND IS GONE from the stack's store, and nobody removed it at the board.");
     }
   }
   if (dropConn != 0xFFFF) {                         // a link the callbacks asked to be dropped, and a bond that is not to be kept

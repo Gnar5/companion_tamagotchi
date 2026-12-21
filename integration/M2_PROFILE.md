@@ -1,6 +1,10 @@
 # Companion Link: the M2 profile (first contact)
 
-**Status: proposed, revision 3, Dec 21, 2026, for the app engineer's final acceptance. Not implemented.**
+**Status: AGREED for development, revision 3, Dec 21, 2026.** Accepted by the app engineer the same day
+(`companion_ios`, `Docs/M2-acceptance.md`, commit `794849f`), at firmware commit `c92c133`, fixtures SHA-256
+`3ba3318583e5f4584182e70a2cbb742a902453f63e6c9af1c025703e1afb3e1f`. **Production Bluetooth stays closed until
+the hardware evidence of section 14 (H1 to H9) is in and the owner has reviewed it.** Not implemented in the
+firmware. Three wording fixes asked for in the acceptance were made after it; they change no bytes.
 No production Bluetooth code is written on either side until both sides have agreed this page and its
 fixtures. The full protocol (`BLE_PROTOCOL.md`, Link 1.0) stays proposed; where the two differ, **this page
 is the contract for M2**.
@@ -205,8 +209,8 @@ byte of the message.
 | Largest message | **256 bytes** (Info, and `hello`'s `max_msg`) | **1,024 bytes**. The app must accept that much and says so in `hello` |
 | `msg_id` | starts at 0 on each connection, plus one per message, 255 is followed by 0 | the same, counted separately |
 
-Frames may be shorter than the link allows. At the smallest link (20 bytes a frame) `hello` is 8 frames up
-and 11 down.
+Frames may be shorter than the link allows. At the smallest link (20 bytes a frame) `hello` is 7 frames up
+(8 with the optional `os` field) and 11 down; a whole first visit is 36 frames there and 7 at 182.
 
 **Putting a message together** (the reference receiver in `tools/make_m2_fixtures.py` is these rules):
 
@@ -225,8 +229,9 @@ When the **toy** throws a message away inside a session it answers once with id 
 says nothing: its request times out, and what happens next is section 6's rule for that request (a read may
 be asked again with the same id; `identify` is not).
 
-Notifications can be lost even on a working link. Nothing in M2 depends on one arriving: a missing answer
-is asked for again, a missing hint changes only what the app displays.
+Notifications can be lost even on a working link. Nothing in M2 depends on one arriving: a missing answer to
+a request that changes nothing may be asked for again (section 6: only those; never `identify`), a missing
+hint changes only what the app displays.
 
 ## 8. Messages
 
@@ -392,7 +397,7 @@ The bench sketch prints the same facts in words (it has no screen, so it also pr
 1. **Now:** the app stays simulation-only against these fixtures. The firmware side runs `bench/ble_bench`
    (revision 3: the owner and session gate of section 2, a `hello` reader, RX with response only) on a
    development board with each test phone, one at a time, each as the only owner and as the bystander, and
-   returns a redacted report: board and core versions, phone roles, H1 to H8. No passkeys, addresses or
+   returns a redacted report: board and core versions, phone roles, H1 to H9. No passkeys, addresses or
    children's data in it. What is not measured stays open.
 2. **Then:** a development build of the real firmware with this profile, on a development board with a
    cable. A1 to A8 are measured again there; reconnect time (A9) is measured for the first time.
