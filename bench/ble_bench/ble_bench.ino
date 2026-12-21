@@ -432,6 +432,21 @@ static void burst() {                              // 1,024 bytes of message (th
   }
   say("BURST: no session (the owner's phone must be linked, subscribed and have said hello).");
 }
+static void linkTiming(bool slow) {
+  BLEConnParams p; memset(&p, 0, sizeof(p));
+  if (slow) { p.minInterval = 384; p.maxInterval = 408; p.latency = 1; p.timeout = 600; }      // idle: 480 to 510 ms, may skip one, 6 s timeout
+  else { p.minInterval = 24; p.maxInterval = 36; p.latency = 0; p.timeout = 600; }             // active: 30 to 45 ms, 6 s timeout
+  for (const BLEConnInfo& c : server.getConnections()) {
+    BTStatus st = server.updateConnParams(c.getHandle(), p);
+    say("ASKED handle %u for a %s link (%s). The phone decides; watch for LINK TIMING.", (unsigned)c.getHandle(), slow ? "slow, 480 to 510 ms" : "fast, 30 to 45 ms", st.toString());
+  }
+}
+static void bonds() {
+  std::vector<BTAddress> b = BLE.getSecurity().getBondedDevices();
+  say("BONDS: %u", (unsigned)b.size());
+  for (auto& a : b) say("   %s", a.toString().c_str());
+}
+
 // ---------- the nap test ----------
 // Twenty seconds of the firmware's kind of nap: light sleep, a timer wake every 250 ms, and nothing else.
 static void napTest() {
