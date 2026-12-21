@@ -1343,6 +1343,10 @@ struct FakeRelay {
   std::vector<std::string> waiting;                 // "w <from> <kind> <age>" lines for this unit
   std::vector<std::string> received;                // "<to>:<kind>" items this unit sent
   int status = 200; std::string why;
+  int perAnswer = 6;                                // how many waiting messages one answer carries; the rest stay waiting. Six, as the
+                                                    // relay itself (relay/src/index.js, MAX_DELIVER). 0: all of them at once, as it did
+                                                    // until Dec 21, 2026
+  std::vector<int> gave;                            // how many each answer that carried any carried
   bool talk = false;                                // the voice switched on for this unit
   std::vector<std::string> react;                   // "r ..." lines to send with the next delivery
   int asks = 0;
@@ -1358,8 +1362,9 @@ struct FakeRelay {
     }
     reply = "ok\n";
     for (auto& l : roster) reply += l + "\n";
-    for (auto& w : waiting) reply += w + "\n";
-    waiting.clear();
+    int given = 0;
+    while (!waiting.empty() && (perAnswer == 0 || given < perAnswer)) { reply += waiting.front() + "\n"; waiting.erase(waiting.begin()); given++; }
+    if (given) gave.push_back(given);
     if (body.find("&wi=") != std::string::npos) asks++;
     if (talk) {
       for (int i = 0; i < num(body, "&wi="); i++) reply += "t i Idle line " + std::to_string(asks) + "." + std::to_string(i) + "\n";
@@ -4653,6 +4658,43 @@ static void mailArrives(std::initializer_list<const char*> lines) {
   run(9000); ui = UI_WORLD; labelUntil = 0; unsay();
 }
 
+// More messages waiting at the relay than one answer carries. The firmware reads six "w" lines from an answer
+// (MAX_INBOX) and ignores any more, so the relay hands over six at a time and keeps the rest (Dec 21, 2026; before
+// that it sent up to 20 and deleted them all, and whatever came after the sixth was lost).
+static void t_more_than_six_waiting() {
+  friendsBoot(1);
+  ui = UI_WORLD; run(200);
+  CHECK(MAX_INBOX == 6, "the firmware takes six messages from one answer (if this changes, so must MAX_DELIVER in the relay)");
+  int log0 = msgLogN, unread0 = unreadCount(nullptr);
+  g_relay.gave.clear();
+  for (int i = 0; i < 10; i++) { char l[32]; snprintf(l, sizeof(l), "w BBBBBB %d %d", i % 6, 100 - i); g_relay.waiting.push_back(l); }   // (kinds 0 to 5: no songs)
+  for (int i = 0; i < 3000 && msgLogN - log0 < 10; i++) { lastMotionAt = millis(); run(100); }
+  CHECK(msgLogN - log0 == 10, "ten waiting: all ten reach the mail");
+  CHECK(g_relay.waiting.empty() && g_relay.gave.size() == 2 && g_relay.gave[0] == 6 && g_relay.gave[1] == 4, "in two visits: six, then the other four");
+  { bool inOrder = msgLogN - log0 == 10;
+    for (int i = 0; inOrder && i < 10; i++) inOrder = msgLog[log0 + i].kind == i % 6 && strcmp(msgLog[log0 + i].who, "BBBBBB") == 0 && !(msgLog[log0 + i].flags & MSG_MINE);
+    CHECK(inOrder, "each once, in the order they were sent"); }
+  CHECK(unreadCount(nullptr) - unread0 == 10, "and all ten count as unread until they are looked at");
+  // twenty-five: five visits, none lost
+  run(20000); ui = UI_WORLD; unsay();
+  log0 = msgLogN; g_relay.gave.clear();
+  for (int i = 0; i < 25; i++) { char l[32]; snprintf(l, sizeof(l), "w %s %d %d", i % 2 ? "CCCCCC" : "BBBBBB", i % 6, 300 - i); g_relay.waiting.push_back(l); }
+  for (int i = 0; i < 6000 && msgLogN - log0 < 25; i++) { lastMotionAt = millis(); run(100); }
+  CHECK(msgLogN - log0 == 25 && g_relay.waiting.empty(), "twenty-five waiting: all twenty-five reach the mail");
+  CHECK(g_relay.gave.size() == 5 && g_relay.gave[0] == 6 && g_relay.gave[3] == 6 && g_relay.gave[4] == 1, "six at a time over five visits");
+  { bool inOrder = msgLogN - log0 == 25;
+    for (int i = 0; inOrder && i < 25; i++) inOrder = msgLog[log0 + i].kind == i % 6 && strcmp(msgLog[log0 + i].who, i % 2 ? "CCCCCC" : "BBBBBB") == 0;
+    CHECK(inOrder, "in the order they were sent, from both friends"); }
+  // What went wrong before, kept as a record of why the relay sends six: ten in one answer, and only six are kept
+  run(20000); ui = UI_WORLD; unsay();
+  log0 = msgLogN; g_relay.gave.clear(); g_relay.perAnswer = 0;
+  for (int i = 0; i < 10; i++) { char l[32]; snprintf(l, sizeof(l), "w BBBBBB %d %d", i % 6, 100 - i); g_relay.waiting.push_back(l); }
+  for (int i = 0; i < 1500 && !g_relay.waiting.empty(); i++) { lastMotionAt = millis(); run(100); }
+  run(90000);
+  CHECK(g_relay.gave.size() == 1 && g_relay.gave[0] == 10 && msgLogN - log0 == 6, "(a relay that puts ten in one answer: the firmware keeps the first six and the other four are gone)");
+  g_relay.perAnswer = 6;
+}
+
 // A friend's page
 static void t_v1111_page() {
   friendsBoot(1);
@@ -6829,6 +6871,7 @@ static std::vector<Test> tests = {
   { "v0.11.9: the status card, taps", { t_v119_taps } },
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
+  { "friends: more than six messages waiting at the relay", { t_more_than_six_waiting } },
   { "v0.11.11: Friends, a friend's page", { t_v1111_page } },
   { "v0.11.11: Friends, the mail", { t_v1111_mail } },
   { "v0.11.11: Friends, the things to send", { t_v1111_send } },

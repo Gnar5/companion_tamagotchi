@@ -212,3 +212,7 @@ plain list of anything that surprised anyone.
 | Date | Change |
 |---|---|
 | 2026-12-21 | First draft of all seven documents and both fixture files. Protocol 1.0 proposed, not agreed |
+| 2026-12-21 | Added `assets/`: the toy's art as PNG files for the app, with a manifest (commit `1362a8f`). No change to the contract |
+| 2026-12-21 | Added `bench/ble_bench` (outside this folder): a development-board experiment for assumptions A1 to A8. It uses the proposed UUIDs and Info layout and none of the message protocol. Compiled, not yet run on a board (commit `e2ed762`) |
+| 2026-12-21 | **Relay delivery fix** (found in the app engineer's review): an answer carries at most six waiting messages, oldest first, and the rest stay queued. Before, messages after the sixth were lost. `RELAY_API.md` 1.5 and 1.9, `TEST_FIXTURES.md` 7 and `fixtures/relay_sync_v1.json` (22 exchanges) updated. In the code; in service when the owner deploys (commit `88f7fde`) |
+| 2026-12-21 | Not yet in these documents: the owner's M2 decisions and the app engineer's proposed protocol changes. They go in together, once reconciled |
