@@ -107,6 +107,10 @@ def main():
             same = r.size == l.size and np.array_equal(np.asarray(r)[:, ::-1], np.asarray(l))
             mirror.setdefault(kind["name"], []).append(bool(same))
     facts["facing_left_is_exact_mirror"] = {k: all(v) for k, v in mirror.items()}
+    # the colors must have come through: a creature's body and the interface's cream are never black
+    first_color = lambda c: next(v for v in c.values() if isinstance(v, list))
+    if any(sum(first_color(c)) == 0 for k in facts["creatures"] for c in k["colors"]) or sum(facts["interface_colors"]["cream"]) == 0:
+        problems.append("facts.json: colors came out as zeros")
 
     manifest = {"about": "Made by integration/tools/make_assets.py from the firmware's own drawing code. Do not edit by hand.",
                 "facts": facts, "ground_y_every_8_px": ground,

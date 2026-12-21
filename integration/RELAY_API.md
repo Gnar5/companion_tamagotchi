@@ -8,6 +8,8 @@ to it over HTTPS. It passes friends' messages, gives the creature a voice, and r
   One difference from what is deployed, until the owner deploys again: the delivery fix of Dec 21, 2026
   (section 1.5).
 - **Part 2 is proposed.** Nothing in it is built or deployed. Deploying the relay is done by the owner alone.
+  **The app engineer's review (Dec 21) found it not ready:** see `DEVELOPMENT_HANDOFF.md` section 10, M4 rows.
+  It will be redrawn before M4. The relay is not part of M2.
 
 Address: `https://companion-relay.crosscutanalytics.com`
 
@@ -159,6 +161,8 @@ queries.
 2. **A lost answer can duplicate sends.** `ok` is the only acknowledgment. If it is lost, the unit sends
    again and the friend gets two.
 3. **No message has an ID.** Neither problem above can be fixed by the reader.
+   Also: `ok` covers the whole call, including sends the relay did not take (over the hourly limit, a
+   friend outside the group), and the toy then counts them as sent.
 4. **The key travels in every request,** and the relay stores it as plain text. Anyone who can read one
    request body can be that unit forever. Over direct HTTPS that is the relay and the unit. Through a phone
    it would also be the app, which is why Part 2 exists.

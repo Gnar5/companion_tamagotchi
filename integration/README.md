@@ -3,7 +3,7 @@
 The shared contract between this repository (the toy: firmware, relay, updates) and `companion_ios` (the
 app). First written Dec 21, 2026, against firmware v0.11.18.
 
-**Nothing about Bluetooth or app access is built yet.** These documents describe what exists, and propose
+**Nothing about Bluetooth or app access is built yet** (a development-board experiment, `bench/ble_bench`, exists and has been compiled). These documents describe what exists, and propose
 what does not. Each one says which is which.
 
 Read in this order:
@@ -12,7 +12,8 @@ Read in this order:
 |---|---|---|
 | 1 | [PROJECT_OVERVIEW.md](PROJECT_OVERVIEW.md) | The product, the hardware and its limits, how the firmware works and ships, the design language |
 | 2 | [DEVELOPMENT_HANDOFF.md](DEVELOPMENT_HANDOFF.md) | Who owns what, milestones, blockers, how the contract changes, open decisions, the first test |
-| 3 | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | **Proposed.** The Bluetooth LE protocol, version 1.0 |
+| 3 | [M2_PROFILE.md](M2_PROFILE.md) | **Proposed, revision 2, in review.** The narrow subset built first: pair, `hello`, status, one hop, nap, return |
+| 3b | [BLE_PROTOCOL.md](BLE_PROTOCOL.md) | **Proposed.** The wider Bluetooth LE protocol, version 1.0 |
 | 4 | [CONNECTIVITY_ARCHITECTURE.md](CONNECTIVITY_ARCHITECTURE.md) | **Proposed.** Phone link, WiFi and offline; what iOS and the ESP32-S3 allow; how the trade-offs get measured |
 | 5 | [RELAY_API.md](RELAY_API.md) | The relay as it stands, and **proposed** additions for a phone acting as a gateway |
 | 6 | [DATA_MODEL.md](DATA_MODEL.md) | Every piece of data, where it lives, and who is authoritative |
@@ -21,6 +22,7 @@ Read in this order:
 Machine-readable:
 
 - [fixtures/relay_sync_v1.json](fixtures/relay_sync_v1.json): real requests and answers, captured from the relay's code.
+- [fixtures/ble_m2.json](fixtures/ble_m2.json): the M2 profile as byte-exact transcripts and vectors. [tools/make_m2_fixtures.py](tools/make_m2_fixtures.py) builds and checks it.
 - [fixtures/ble_v1.json](fixtures/ble_v1.json): the proposed protocol's messages, frames and signatures.
 - [tools/make_fixtures.py](tools/make_fixtures.py): builds and checks the second file. Python 3, no packages.
 

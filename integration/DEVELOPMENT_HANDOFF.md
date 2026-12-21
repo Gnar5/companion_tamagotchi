@@ -48,9 +48,9 @@ gameplay work, which has priority on gift units.
 
 | # | Milestone | Firmware engineer | App engineer | Owner | Done when |
 |---|---|---|---|---|---|
-| **M0** | **Contract review** | Answers questions; revises | Reads `/integration`; answers section 7; objects where it is wrong | Decides D2, D3, D6 | Protocol 1.0 is marked agreed in `BLE_PROTOCOL.md` |
-| **M1** | **Bench proof and simulator** (in parallel) | A test sketch on a development board settles assumptions A1 to A8. Go or no-go on the design | The app against a simulated Companion: pairing flow, status screen, WiFi setup screens, every fixture and scenario | Runs the test sketch; buys a current meter | A1 to A8 written into `BLE_PROTOCOL.md` as facts; the app passes the fixture checks |
-| **M2** | **First contact** | A development build of the real firmware: advertising, passkey pairing, `hello`, `status.get`, `identify`, the `sleep` event | The same four operations against real hardware; state restoration; re-arming | The test in section 8 | Section 8 passes on two phones |
+| **M0** | **Contract review** | Answers questions; revises | Reads `/integration`; answers section 7; objects where it is wrong | Decides D2, D3, D6 | **The M2 profile (`M2_PROFILE.md`) is marked agreed by both.** Link 1.0 as a whole stays proposed. *State Dec 21: review received, D2, D3 and D6 decided, profile revision 2 out for the app engineer's review* |
+| **M1** | **Bench proof and simulator** (in parallel) | A disposable test sketch (`bench/ble_bench`, no message protocol in it) on a development board settles assumptions A1 to A8, with each test phone separately as the only owner and as an unpaired bystander. Go or no-go on the design | The app against a simulated Companion: pairing flow, status screen, WiFi setup screens, every fixture and scenario | Runs the test sketch; buys a current meter | A1 to A8 written into `BLE_PROTOCOL.md` as facts; the app passes the fixture checks |
+| **M2** | **First contact** | A development build of the real firmware to `M2_PROFILE.md`: advertising, passkey pairing by the Gate read, `hello`, `status.get`, `identify`, the `sleep` hint. A1 to A8 measured again on it; A9 for the first time | The same against real hardware; reconnecting after a real nap; state restoration | The test in section 8 | Section 8 passes on each test phone, each as the only owner. No relay change and no deploy |
 | **M3** | **Setup without the captive page** | `wifi.scan`, `wifi.join`, `wifi.list`, `wifi.forget`, `setup.get`, `setup.set`, `time.set`, `wx.set`, three saved networks | Onboarding from a toy in its box to a named creature online | A person who has never seen it sets one up | Done in under 3 minutes with no help |
 | **M4** | **The phone carries** | Relay v2 code (`/v2/sync`, sealed, acknowledged delivery); `relay.carry` on the toy | Carrying in the foreground and from a background wake | Deploys the relay; runs measurements B1 to B7 and the reconnect table | The decision table in `CONNECTIVITY_ARCHITECTURE.md` 9.4 is filled in with real numbers |
 | **M5** | **Out of the lab** | The Bluetooth firmware as an ordinary release, stack off until pairing mode is opened | TestFlight build | His own unit first for a week, then family | No regression in battery or naps on a unit that never pairs |
@@ -105,12 +105,12 @@ The contract is: `BLE_PROTOCOL.md`, `RELAY_API.md` Part 2, `DATA_MODEL.md` Part 
 
 | # | Decision | Default in these documents | Needs | Decides |
 |---|---|---|---|---|
-| D1 | Message encoding | JSON | App engineer's review; a library choice on the toy | Both |
-| D2 | AccessorySetupKit, or plain Core Bluetooth scanning; minimum iOS | AccessorySetupKit suggested (it can remove a stale accessory, and on iOS 26 survives a force-quit) | Its limits with a 128-bit service UUID and no company ID | App engineer, owner |
-| D3 | Passkey typed on the phone, or the same number shown on both with a tap | Passkey | A try of both on the bench | Owner |
+| D1 | Message encoding | **Decided Dec 21: compact JSON, compared by value** (`M2_PROFILE.md` section 8) | A pinned, bounded JSON library on the toy, measured | Both |
+| D2 | AccessorySetupKit, or plain Core Bluetooth scanning; minimum iOS | **Decided Dec 21: iOS 18 or later, plain Core Bluetooth first.** AccessorySetupKit is compared separately (it needs a second matcher beside the UUID: the name beginning `Companion `) | | App engineer, owner |
+| D3 | Passkey typed on the phone, or the same number shown on both with a tap | **Decided Dec 21: a fresh six-digit passkey shown on the toy, typed on Apple's sheet** | Bench result H1 | Owner |
 | D4 | Hold the link while the toy is awake, or connect, exchange and drop | Hold | Measurement B3 | Firmware engineer |
 | D5 | Advertise during naps | No | Measurement B6 | Owner, from numbers |
-| D6 | How many phones per toy, and whether a "parent" role exists | Two phones: owner and guest | Settings-store room; the owner's view on parental controls | Owner |
+| D6 | How many phones per toy, and whether a "parent" role exists | **Decided Dec 21: one owner phone per toy in the first release, no guest.** Several phones, parental controls, and one phone managing several toys are on the roadmap | A redesign of roles before a second phone exists | Owner |
 | D7 | Build the ESP32 core ourselves to keep a link through naps | No | A4, then B6 | Firmware engineer |
 | D8 | Proving that a replacement board may take a backup | Undecided | A product decision | Owner |
 | D9 | Does the first release talk to the relay as itself (grants), or only carry | Only carry | | Both |
@@ -151,11 +151,15 @@ Answers go into the documents they change.
 13. **Anything in `BLE_PROTOCOL.md` that Core Bluetooth makes impossible or unreliable.** Say so plainly:
     this contract was written from the peripheral's side.
 
+**Answered Dec 21** in the app repository (`companion_ios`, `Docs/For-Claude.md` and
+`Docs/M0-integration-review.md`, against commit `dd927b1`). What each answer changed is in
+`M2_PROFILE.md` section 15; what is still not agreed is in its section 16.
+
 ## 8. Checklist: the first hardware-to-iPhone test (M2)
 
 **Before the day**
 
-- [ ] Protocol 1.0 is marked agreed, and both sides pass the fixture checks
+- [ ] The M2 profile is marked agreed, and both sides pass the checks in `fixtures/ble_m2.json`
 - [ ] A1 to A4 have answers from the test sketch
 - [ ] The development build is on a development board, by cable, with serial logging on
 - [ ] The app is on two iPhones (two different models if possible), with a way to export its log
@@ -215,4 +219,26 @@ plain list of anything that surprised anyone.
 | 2026-12-21 | Added `assets/`: the toy's art as PNG files for the app, with a manifest (commit `1362a8f`). No change to the contract |
 | 2026-12-21 | Added `bench/ble_bench` (outside this folder): a development-board experiment for assumptions A1 to A8. It uses the proposed UUIDs and Info layout and none of the message protocol. Compiled, not yet run on a board (commit `e2ed762`) |
 | 2026-12-21 | **Relay delivery fix** (found in the app engineer's review): an answer carries at most six waiting messages, oldest first, and the rest stay queued. Before, messages after the sixth were lost. `RELAY_API.md` 1.5 and 1.9, `TEST_FIXTURES.md` 7 and `fixtures/relay_sync_v1.json` (22 exchanges) updated. In the code; in service when the owner deploys (commit `88f7fde`) |
-| 2026-12-21 | Not yet in these documents: the owner's M2 decisions and the app engineer's proposed protocol changes. They go in together, once reconciled |
+| 2026-12-21 | **M2 profile, revision 2** (`M2_PROFILE.md`, `fixtures/ble_m2.json`, `tools/make_m2_fixtures.py`): the app engineer's review reconciled, and the owner's decisions D1, D2, D3, D6 recorded. Adds the Gate value; TX protected by the toy's own gate; one owner phone; one connection is one session; ids, remembered answers and no automatic repeats; fixed frame and message limits per direction; 13 transcripts and 40 vectors. `BLE_PROTOCOL.md` revised to match and to record what reading core 4.0.0 settled. `fixtures/ble_v1.json` unchanged. Section 10 added: the review's open issues beyond M2 |
+| 2026-12-21 | `assets/manifest.json`: colors were all zeros (an export bug). Fixed; pictures unchanged |
+| 2026-12-21 | `bench/ble_bench` revision 2: Gate, a pairing-mode switch, deletion of any bond not made with the code, the review's link timings |
+
+## 10. Open issues from the review, by milestone
+
+Found by the app engineer against the first draft. **Accepted as open; none is designed or built yet.** Each
+is to be resolved in the document it belongs to before its milestone starts.
+
+| Before | Issue | Document |
+|---|---|---|
+| M3 | `ota.check` offline answers need `retry_ms` and a retry rule. `wifi.join` needs an operation id, a real reachability check, captive portals, odd SSIDs, and must keep the old network when a new one fails. `setup.set` must not create consent or copy the talk default | `BLE_PROTOCOL.md` 11 |
+| M3 | Order on a phone-only visit: clock, then relay, then weather. Trust in the clock tracked separately for display and for security. Today the firmware only talks to friends when a WiFi network is saved; phone-only use needs that separated, and a way to finish setup with no WiFi | `CONNECTIVITY_ARCHITECTURE.md` |
+| M3 | `DATA_MODEL.md` says the app never receives the city, yet `setup.get` returns it. One of the two changes. Whether the app may call a weather service other than the relay is the owner's decision | `DATA_MODEL.md` 2.8, `BLE_PROTOCOL.md` 12 |
+| M3 | **In the firmware today** (confirmed in the code Dec 21): weather requests accept any certificate and can fall back to plain HTTP; the place lookup by IP address is plain HTTP; coordinates go to the weather service with four decimals. So "nothing finer than a tenth of a degree" is not true of the toy as it stands | firmware; `PROJECT_OVERVIEW.md` |
+| M3 | **In the firmware today** (confirmed): the setup page's own WiFi network has no password, and the page shows the saved names, city and birthday back to whoever joins it during setup | firmware |
+| M4 | A sealed request is readable by the phone that carries it: the seal stops changes, not reading. `relay.carry`'s wording must say so, or the contents must be encrypted as well. A refused request must not come back as `ok:true` | `RELAY_API.md` part 2, `fixtures/ble_v1.json` |
+| M4 | An exchange number and a message's identity solve different problems. Messages need their own lasting ids, the relay needs to record a send and its receipt in one step, and acknowledgments must be bounded by what the toy has durably stored. Numbers above 2^53 must travel as text | `RELAY_API.md` 2.1, 2.2 |
+| M4 | First-claim enrollment proves nothing about who holds the toy, and the key is 64 random bits stored as text. New, separately stored 32-byte credentials by a verified enrollment, beside the old ones, with a rollback path | `RELAY_API.md` 1.3, 2.7 |
+| M4 | v1 as it stands: `ok` also covers sends the relay dropped (rate limit, unknown friend), and the toy clears its pending sends by count | `RELAY_API.md` 1.9 |
+| M6 | Grants need a revocation the relay has acknowledged, checked on every request; `bond.list` should not expose app labels; a lost phone needs an adult's way to revoke without the toy | `BLE_PROTOCOL.md` 5, 12; `RELAY_API.md` 2.4 |
+| M6 | Backups: an explicit list of what is copied, how long it is kept, how it is deleted; restore needs proof tied to the old toy; the diary holds birthday events and friends' ids, so leaving out the birthday setting is not enough | `DATA_MODEL.md` 2.5, `RELAY_API.md` 2.5 |
+| Before any family release | Other units' AI prompts include every group member's first name whether or not that member's own talk switch is on. Parent notice, consent, access and deletion; retention limits; the App Store's rules for children | `RELAY_API.md` 1.6; owner |

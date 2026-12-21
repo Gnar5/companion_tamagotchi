@@ -5,6 +5,7 @@ both sides' framing and signing against the same bytes.
 
 | File | What | Source |
 |---|---|---|
+| `fixtures/ble_m2.json` | **The M2 profile:** 27 messages, 13 ordered byte-exact transcripts, 21 framing vectors, 19 message vectors, one made-up toy throughout | **Generated and self-checked** by `tools/make_m2_fixtures.py`, which also holds the reference receiver. See `M2_PROFILE.md` |
 | `fixtures/relay_sync_v1.json` | 22 real requests to the relay, with the real answers | **Captured** by running `relay/src/index.js` locally (`relay/test/capture_fixtures.mjs`) |
 | `fixtures/ble_v1.json` | The proposed Bluetooth protocol: the Info value, 49 messages, framing examples, sealed relay envelopes with their signatures, a grant, and 9 scenarios | **Generated** by `tools/make_fixtures.py`, which checks itself |
 
@@ -235,6 +236,10 @@ traffic is more convincing than one that does not, and because they show the lin
 version keeps.
 
 ## 8. Scenarios
+
+**For M2, use `fixtures/ble_m2.json` and `M2_PROFILE.md`, not the list below.** The examples and scenarios
+in `ble_v1.json` are independent samples of the wider 1.0 proposal: ids skip, states do not follow from one
+another, and several carry open issues from review (`DEVELOPMENT_HANDOFF.md` section 10).
 
 Nine step-by-step sequences are in `fixtures/ble_v1.json` under `scenarios`:
 

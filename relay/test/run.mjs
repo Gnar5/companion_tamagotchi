@@ -52,7 +52,7 @@ const NAMES_EDGE_AT = BATCHES.length; BATCHES.push(NAMES_EDGE);
 // The relay runs inside Miniflare, the same local runtime wrangler dev uses, with a real local D1 database.
 const mf = new Miniflare(convertV4MiniflareOptions({
   cf: false, scriptPath: "src/index.js", modules: true, compatibilityDate: "2026-12-01",
-  d1Databases: ["DB"], bindings: { GROUP: "AAAAAA,BBBBBB,CCCCCC,EEEEEE", TALK_UNITS: "AAAAAA,BBBBBB,EEEEEE", FAKE_MODEL: "1", KEEP_LINES: "50",
+  d1Databases: ["DB"], bindings: { GROUP: "AAAAAA,BBBBBB,CCCCCC,EEEEEE,FFFF01,FFFF02", TALK_UNITS: "AAAAAA,BBBBBB,EEEEEE", FAKE_MODEL: "1", KEEP_LINES: "50",
                                    FAKE_LINES: JSON.stringify(BATCHES) },
 }));
 const BASE = "http://relay.test";
@@ -151,6 +151,30 @@ try {
   check(kindsOf(r.text).join("") === "12", "and C's last two");
   r = await sync(C);
   check(wavesOf(r.text).length === 0, "C's queue is empty again");
+  // Exactly six, twenty and twenty-one waiting (the sizes on either side of the two old limits), then two calls at once.
+  // Two units of their own, so the hourly limits above are not in the way; neither is on the talk list.
+  const F = { unit: "FFFF01", key: "aaaa0000bbbb1111", name: "", pet: "0", pal: "0" }, G = { unit: "FFFF02", key: "cccc2222dddd3333", name: "", pet: "1", pal: "0" };
+  const drain = async (who) => { const sizes = [], kinds = []; for (let i = 0; i < 6; i++) { const x = await sync(who); sizes.push(wavesOf(x.text).length); kinds.push(...kindsOf(x.text)); } return { sizes: sizes.join(","), kinds }; };
+  const sendMany = async (from, to, n) => { const sent = []; for (let i = 0; i < n; i += 5) { const ks = [0, 1, 2, 3, 4].slice(0, Math.min(5, n - i)).map((k) => (i + k) % 6); sent.push(...ks); await sync({ ...from, out: ks.map((k) => to + ":" + k).join(",") }); } return sent; };
+  await sync(F); await sync(G);
+  let sentNow = await sendMany(F, "FFFF02", 6);
+  let d = await drain(G);
+  check(d.sizes === "6,0,0,0,0,0" && JSON.stringify(d.kinds) === JSON.stringify(sentNow), "exactly six waiting: one answer, then nothing: " + d.sizes);
+  sentNow = await sendMany(F, "FFFF02", 20);
+  d = await drain(G);
+  check(d.sizes === "6,6,6,2,0,0" && JSON.stringify(d.kinds) === JSON.stringify(sentNow), "twenty waiting: 6, 6, 6, 2, in order: " + d.sizes);
+  sentNow = await sendMany(G, "FFFF01", 21);
+  d = await drain(F);
+  check(d.sizes === "6,6,6,3,0,0" && JSON.stringify(d.kinds) === JSON.stringify(sentNow), "twenty-one waiting: 6, 6, 6, 3, in order: " + d.sizes);
+  // Two calls from the same unit at the same moment (a retry while the first is still being answered): nothing is lost.
+  // Both may be handed the same messages: this version of the API cannot prevent a repeat, only a loss.
+  const need = await sendMany(G, "FFFF01", 8);
+  const both = await Promise.all([sync(F), sync(F)]);
+  const later = await drain(F);
+  const all = [...kindsOf(both[0].text), ...kindsOf(both[1].text), ...later.kinds];
+  const count = (list, k) => list.filter((x) => x === k).length;
+  check([0, 1, 2, 3, 4, 5].every((k) => count(all, k) >= count(need, k)), "two calls at once: every one of the eight is delivered at least once: " + all.join(""));
+  console.log(`(two calls at once: ${kindsOf(both[0].text).length} + ${kindsOf(both[1].text).length} in the two answers, ${later.kinds.length} after, ${all.length - need.length} repeated)`);
 
   r = await sync({ ...A, name: "Sammy", pet: "0" });
   r = await sync(B);

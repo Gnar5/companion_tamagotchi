@@ -287,7 +287,7 @@ static void exportScreens() {
 }
 
 // ---------- the numbers and names that go with the pictures ----------
-static void js(FILE* f, Col c) { fprintf(f, "[%d, %d, %d]", c.r, c.g, c.b); }
+static void js(FILE* f, Col c) { fprintf(f, "[%d, %d, %d]", (int)lroundf(c.r), (int)lroundf(c.g), (int)lroundf(c.b)); }   // (a Col holds decimals)
 static void exportFacts() {
   FILE* f = fopen((A_DIR + "/facts.json").c_str(), "w");
   static const char* const ROLE[4][4] = { { "body", "dark", "belly", "spikes" }, { "fur", "dark_fur", "face", "" },

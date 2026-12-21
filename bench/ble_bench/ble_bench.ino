@@ -17,6 +17,8 @@
 // What it does NOT do: it speaks none of the proposed message protocol (no frames, no "hello"). The service
 // and characteristic numbers are the proposed ones so the app's first experiments have something to find,
 // but whatever is written to RX simply comes back on TX. The contract is still under review.
+// bench 2 (Dec 21): adds the Gate value and pairing mode from integration/M2_PROFILE.md, and refuses to keep a
+// bond that was not made with the passkey.
 //
 // What it leaves alone: the creature's saved progress and diary (settings namespace "world"), the storage
 // area, and the saved WiFi network. It writes nothing of its own to the settings store; the Bluetooth stack
@@ -36,8 +38,9 @@
 #include <esp_timer.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
+#include <esp_random.h>
 
-#define BENCH_VERSION "bench 1"
+#define BENCH_VERSION "bench 2"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
@@ -45,6 +48,8 @@ static const BLEUUID SVC_UUID("876B0001-2353-428A-87E6-5A76983E7BBB");
 static const BLEUUID INFO_UUID("876B0002-2353-428A-87E6-5A76983E7BBB");
 static const BLEUUID RX_UUID("876B0003-2353-428A-87E6-5A76983E7BBB");
 static const BLEUUID TX_UUID("876B0004-2353-428A-87E6-5A76983E7BBB");
+static const BLEUUID GATE_UUID("876B0005-2353-428A-87E6-5A76983E7BBB");   // (bench 2, M2 profile) a small value only a passkey-paired
+                                                                          // phone may read: reading it is what asks iOS for the code
 
 // The certificates the core carries, used exactly as the firmware uses them
 extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");
@@ -57,7 +62,10 @@ RTC_NOINIT_ATTR static Keep keep;
 #define KEEP_MAGIC 0xB1E0BE7CUL
 
 static BLEServer server;
-static BLECharacteristic chInfo, chRx, chTx;
+static BLECharacteristic chInfo, chRx, chTx, chGate;
+static volatile bool pairingOpen = true;   // "pairing mode": while closed, the bench refuses every new pairing (key p)
+static volatile uint16_t dropConn = 0xFFFF; static volatile bool dropBond = false; static BTAddress dropAddr;   // work for loop(), asked for by the stack's callbacks
+static uint16_t runId = 0;                 // a random label for this start, to match these lines with the phone's log
 static bool bleUp = false, advOn = false, advSlow = false;
 static bool gateOn = true;           // send on TX only to phones that paired with the passkey
 static bool beatOn = false;          // a counter on TX every two seconds
@@ -103,10 +111,11 @@ static bool trusted(const BLEConnInfo& c) { return c.isEncrypted() && c.isAuthen
 // ---------- Bluetooth ----------
 static void advStart() {
   BLEAdvertising adv = BLE.getAdvertising();
-  if (advSlow) adv.setInterval(1022, 1022); else adv.setInterval(318, 318);   // two of the intervals Apple asks accessories to use
+  if (advSlow) adv.setInterval(1023, 1023); else adv.setInterval(153, 153);   // near two of the intervals Apple asks accessories to use
+                                                                              // (1022.5 and 152.5 ms; this call takes whole milliseconds)
   BTStatus st = adv.start();
   advOn = (bool)st;
-  say("ADVERTISING %s, every %s  (%s)", advOn ? "on" : "FAILED", advSlow ? "1022 ms" : "318 ms", st.toString());
+  say("ADVERTISING %s, every %s  (%s)", advOn ? "on" : "FAILED", advSlow ? "about 1022 ms" : "about 152 ms", st.toString());
 }
 static void bleStart() {
   if (bleUp) { say("Bluetooth is already started."); return; }
@@ -126,10 +135,20 @@ static void bleStart() {
   sec.setRandomPassKey();
   sec.regenPassKeyOnConnect(true);                                  // a new passkey for every pairing
   sec.onPassKeyDisplay([](const BLEConnInfo& c, uint32_t key) {
+    if (!pairingOpen) {                                             // nobody opened pairing on the toy: the code is not shown and the link is dropped
+      say("PAIRING REFUSED: pairing mode is closed (p opens it). Dropping handle %u.", (unsigned)c.getHandle());
+      dropConn = c.getHandle();
+      return;
+    }
     say("PASSKEY  >>>  %06lu  <<<   type this on the phone (for %s)", (unsigned long)key, c.getAddress().toString().c_str());
   });
   sec.onAuthenticationComplete([](const BLEConnInfo& c, bool ok) {
-    sayConn(ok ? "PAIRING OK" : "PAIRING FAILED", c);
+    sayConn(ok ? "SECURED" : "PAIRING FAILED", c);
+    if (ok && !c.isAuthenticated()) {                               // encrypted, but not by a passkey ("Just Works"): such a bond is not kept
+      say("NOT A PASSKEY BOND: deleting it and dropping handle %u.", (unsigned)c.getHandle());
+      dropAddr = c.getIdAddress(); dropBond = true; dropConn = c.getHandle();
+      return;
+    }
     if (ok) nvsAfterPair = true;
   });
   sec.onBondStoreOverflow([](const BTAddress& oldest) {
@@ -170,6 +189,14 @@ static void bleStart() {
         (int)c.isEncrypted(), (int)c.isAuthenticated(), (int)c.isBonded(), (v && !trusted(c)) ? "   <-- a phone that has NOT paired was allowed to subscribe" : "");
   });
   say("TX declared %s", keep.txPlain ? "plain (notify only, no permission)" : "as proposed (notify + read that demands a passkey pairing)");
+  // Gate (M2 profile): two bytes, readable only over a passkey-paired link. A phone that has not paired gets
+  // "insufficient authentication", which is what makes iOS ask for the code.
+  static const uint8_t gate[2] = { 1, 0 };
+  chGate = svc.createCharacteristic(GATE_UUID, BLEProperty::Read, BLEPermission::ReadAuthenticated);
+  chGate.setValue(gate, sizeof(gate));
+  chGate.onRead([](BLECharacteristic&, const BLEConnInfo& c) {
+    say("GATE read  handle %u  encrypted %d  passkey-paired %d  bonded %d", (unsigned)c.getHandle(), (int)c.isEncrypted(), (int)c.isAuthenticated(), (int)c.isBonded());
+  });
 
   st = server.start();
   if (!st) { say("THE SERVICE DID NOT START: %s", st.toString()); return; }
@@ -207,11 +234,11 @@ static void burst() {                              // 4,096 bytes (the proposed 
 }
 static void linkTiming(bool slow) {
   BLEConnParams p; memset(&p, 0, sizeof(p));
-  if (slow) { p.minInterval = 400; p.maxInterval = 800; p.latency = 0; p.timeout = 600; }      // 500 to 1000 ms, 6 s timeout
-  else { p.minInterval = 12; p.maxInterval = 24; p.latency = 0; p.timeout = 400; }             // 15 to 30 ms, 4 s timeout
+  if (slow) { p.minInterval = 384; p.maxInterval = 408; p.latency = 1; p.timeout = 600; }      // idle: 480 to 510 ms, may skip one, 6 s timeout
+  else { p.minInterval = 24; p.maxInterval = 36; p.latency = 0; p.timeout = 600; }             // active: 30 to 45 ms, 6 s timeout
   for (const BLEConnInfo& c : server.getConnections()) {
     BTStatus st = server.updateConnParams(c.getHandle(), p);
-    say("ASKED handle %u for a %s link (%s). The phone decides; watch for LINK TIMING.", (unsigned)c.getHandle(), slow ? "slow, 0.5 to 1 s" : "fast, 15 to 30 ms", st.toString());
+    say("ASKED handle %u for a %s link (%s). The phone decides; watch for LINK TIMING.", (unsigned)c.getHandle(), slow ? "slow, 480 to 510 ms" : "fast, 30 to 45 ms", st.toString());
   }
 }
 static void bonds() {
@@ -304,7 +331,8 @@ static void help() {
   Serial.println("Companion Bluetooth bench (" BENCH_VERSION "). DEVELOPMENT BOARDS ONLY. Keys:");
   Serial.println("  ?  this list                     i  everything about the state now");
   Serial.println("  b  start Bluetooth               e  stop Bluetooth (then R to start again)");
-  Serial.println("  a  advertising on/off            v  advertising interval 318 ms / 1022 ms");
+  Serial.println("  a  advertising on/off            v  advertising interval about 152 ms / 1022 ms");
+  Serial.println("  p  pairing mode open/closed (closed: every new pairing is refused)");
   Serial.println("  l  list bonds                    x  delete all bonds");
   Serial.println("  k  drop every linked phone       c  ask for a slow link    C  ask for a fast link");
   Serial.println("  h  counter on TX every 2 s       n  send 4,096 bytes on TX (speed)");
@@ -316,7 +344,8 @@ static void help() {
   Serial.println();
 }
 static void state() {
-  say("STATE  %s  Bluetooth %s  advertising %d (%s)  address %s  TX %s  gate %s  counter %s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advSlow ? "1022 ms" : "318 ms",
+  say("STATE  %s  run %04X  pairing mode %s", BENCH_VERSION, (unsigned)runId, pairingOpen ? "open" : "closed");
+  say("STATE  %s  Bluetooth %s  advertising %d (%s)  address %s  TX %s  gate %s  counter %s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advSlow ? "about 1022 ms" : "about 152 ms",
       keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", gateOn ? "on" : "OFF", beatOn ? "on" : "off");
   if (bleUp) {
     say("       stack %s  address now %s  linked phones %u  TX subscribers %u", BLE.getStackName(), BLE.getAddress().toString().c_str(), (unsigned)server.getConnectedCount(),
@@ -342,7 +371,7 @@ static void key(char k) {
       break;
     case 'v':
       advSlow = !advSlow;
-      if (bleUp && advOn) { BLE.getAdvertising().stop(); advStart(); } else say("Advertising interval will be %s.", advSlow ? "1022 ms" : "318 ms");
+      if (bleUp && advOn) { BLE.getAdvertising().stop(); advStart(); } else say("Advertising interval will be %s.", advSlow ? "about 1022 ms" : "about 152 ms");
       break;
     case 'l': if (bleUp) bonds(); else say("Start Bluetooth first (b)."); break;
     case 'x':
@@ -352,6 +381,7 @@ static void key(char k) {
     case 'k': if (bleUp) for (const BLEConnInfo& c : server.getConnections()) { BTStatus st = server.disconnect(c.getHandle()); say("DROPPING handle %u (%s)", (unsigned)c.getHandle(), st.toString()); } break;
     case 'c': if (bleUp) linkTiming(true); break;
     case 'C': if (bleUp) linkTiming(false); break;
+    case 'p': pairingOpen = !pairingOpen; say("PAIRING MODE %s", pairingOpen ? "open: a phone may pair with the code" : "closed: every new pairing is refused"); break;
     case 'h': beatOn = !beatOn; say("Counter on TX every 2 s: %s", beatOn ? "on" : "off"); break;
     case 'n': if (bleUp) burst(); break;
     case 'g': gateOn = !gateOn; say("GATE %s", gateOn ? "on: TX goes only to phones that paired with the passkey" : "OFF: TX goes to any subscriber. Only the stack's own rules protect it now."); break;
@@ -375,7 +405,8 @@ void setup() {
   delay(1500);
   if (keep.magic != KEEP_MAGIC) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
   help();
-  say("Started. Reset reason %d. Built with ESP32 core %s.", (int)esp_reset_reason(), ESP_ARDUINO_VERSION_STR);
+  runId = (uint16_t)esp_random();
+  say("Started. Run %04X. Reset reason %d. Built with ESP32 core %s.", (unsigned)runId, (int)esp_reset_reason(), ESP_ARDUINO_VERSION_STR);
   mem("at start, Bluetooth off");
   store("at start");
   if (keep.autoStart) bleStart(); else say("Bluetooth is OFF. Press b to start it.");
@@ -389,6 +420,11 @@ void loop() {
     if (c && (!gateOn || trusted(c))) ok = (bool)chTx.notify(echoConn, echoBuf, n);
     say("ECHO %u bytes to handle %u: %s", (unsigned)n, (unsigned)echoConn, ok ? "sent" : "not sent (not subscribed, or not paired)");
     echoLen = 0;
+  }
+  if (dropConn != 0xFFFF) {                         // a link the callbacks asked to be dropped, and a bond that is not to be kept
+    uint16_t h = dropConn; dropConn = 0xFFFF;
+    if (bleUp) { BTStatus st = server.disconnect(h); say("DROPPED handle %u (%s)", (unsigned)h, st.toString()); }
+    if (dropBond) { dropBond = false; BTStatus st = BLE.getSecurity().deleteBond(dropAddr); say("BOND for %s deleted (%s)", dropAddr.toString().c_str(), st.toString()); }
   }
   if (nvsAfterPair) { nvsAfterPair = false; nvsAfterAt = millis() + 1500; }
   if (nvsAfterAt && millis() > nvsAfterAt) {

@@ -5,6 +5,12 @@ firmware. Numbers and byte layouts are fixed in this draft so both sides can bui
 (`fixtures/ble_v1.json`, `TEST_FIXTURES.md`); any of them can still change before the first hardware test,
 by the process in `DEVELOPMENT_HANDOFF.md`.
 
+**Revised Dec 21, 2026 after the app engineer's review.** The first thing to be built is a narrow subset,
+the **M2 profile** (`M2_PROFILE.md`, fixtures `fixtures/ble_m2.json`). Where that page and this one differ,
+the M2 profile is the contract for M2. This page remains the wider proposal; its parts beyond M2 carry open
+issues from the review (`DEVELOPMENT_HANDOFF.md` section 10) and will be revised before each later milestone.
+The examples in `fixtures/ble_v1.json` are independent samples, not one coherent session.
+
 Each section says what is **confirmed** (read from the code, measured, or stated by Espressif or Apple) and
 what is **assumed**. Assumptions are numbered `A1`... and collected in section 15 with how each gets settled.
 
@@ -27,10 +33,13 @@ what is **assumed**. Assumptions are numbered `A1`... and collected in section 1
 | WiFi and Bluetooth share one 2.4 GHz radio and take turns | Confirmed (Espressif: RF coexistence is time-division on the S3) |
 | Firmware with the Arduino core's BLE compiled in fits: 62% of the update slot, against 53% | Confirmed by a build on Dec 19. It was a probe; it never ran on a board |
 | ESP32 Arduino core 4.0 has one BLE library over two host stacks, NimBLE and Bluedroid | Confirmed (Espressif's notes on the 4.0 Bluetooth rework) |
-| Which host stack the S3 build of core 4.0.0 uses, and whether a sketch can choose | **A1** (NimBLE has been the S3 default since core 3.3.0; not checked on 4.0.0) |
-| LE Secure Connections pairing with a passkey shown on the toy | **A2** (both stacks support it in ESP-IDF; not tried through the Arduino library) |
+| The S3 build of core 4.0.0 uses NimBLE. Its BLE library is a new interface (`BLE.h`); the older `BLEDevice` style does not apply | Confirmed Dec 21 (library source at tag 4.0.0, and the core's build settings in the GitHub build log) |
+| That build allows at most 3 bonds and 3 links, prefers MTU 256, and keeps the stack's memory in internal RAM | Confirmed Dec 21 (build settings) |
+| LE Secure Connections pairing with a passkey shown on the toy | The library offers it directly (display-only, random passkey, authenticated-only permissions). **A2:** not yet tried against an iPhone |
+| A notify-only value has no permission of its own in this library; the subscribe switch is the stack's | Confirmed Dec 21 (library source and notes). See section 3 |
+| The library has no way to refuse a pairing request, and deletes an existing bond when its phone asks to pair again | Confirmed Dec 21 (library source). The firmware has to enforce pairing mode itself |
 | Resolvable private addresses after bonding | **A3** |
-| A connection survives the toy's naps | **A4: assume it does not.** See section 8 |
+| A connection survives the toy's naps | **No, with the stock core:** its build has no Bluetooth sleep, no power management, and the internal RC clock (confirmed Dec 21 from the build settings). A4 remains only as a bench confirmation. See section 8 |
 | Memory while running with BLE on (and with WiFi and TLS on as well) | **A5**: not measured. Only the 2 KB of static memory at start is known |
 | Effect on frame time (the world has 1 ms to spare at 30 pictures a second) | **A6**: not measured |
 | An iPhone negotiates an ATT MTU of 185 or more | **A7**: usual in practice, not guaranteed by Apple. The protocol works at 23 |
@@ -45,11 +54,12 @@ manufacturer data is used.
 |---|---|---|---|
 | Companion Link service | `876B0001-2353-428A-87E6-5A76983E7BBB` | | |
 | Info | `876B0002-2353-428A-87E6-5A76983E7BBB` | Read | none |
-| RX (app to toy) | `876B0003-2353-428A-87E6-5A76983E7BBB` | Write, Write Without Response | encrypted, authenticated pairing |
-| TX (toy to app) | `876B0004-2353-428A-87E6-5A76983E7BBB` | Notify | encrypted, authenticated pairing |
+| RX (app to toy) | `876B0003-2353-428A-87E6-5A76983E7BBB` | Write (Write Without Response only in a later minor, for bulk) | encrypted, authenticated pairing |
+| TX (toy to app) | `876B0004-2353-428A-87E6-5A76983E7BBB` | Notify | **enforced by the toy:** it sends only to a link encrypted by a passkey bond. By the stack as well, if the stack can |
+| Gate | `876B0005-2353-428A-87E6-5A76983E7BBB` | Read | encrypted, authenticated pairing. Two bytes. Reading it is what asks iOS for the passkey (`M2_PROFILE.md` section 2) |
 
 "Authenticated pairing" means a bond made with the passkey (MITM protection). A bond made without one must
-not be able to read or write RX and TX.
+not be able to read or write RX or Gate, is never sent anything on TX, and is deleted by the toy.
 
 ### Info (16 bytes, little-endian)
 
@@ -61,11 +71,11 @@ Readable before pairing, so an app can refuse politely instead of failing halfwa
 | 1 | u8 | Highest protocol major the toy speaks |
 | 2 | u8 | Lowest protocol major the toy speaks |
 | 3 | u8 | Protocol minor (of the highest major) |
-| 4 | u8[3] | Unit ID, as printed (`0A 1B 2C`). **Zeros unless pairing mode is open** (after pairing, `hello` gives it) |
+| 4 | u8[3] | Unit ID, as printed (`0A 1B 2C`). **Zeros unless pairing mode is open, on every link, encrypted or not** (after pairing, `hello` gives it) |
 | 7 | u8[3] | Firmware version: major, minor, patch |
 | 10 | u8 | Flags: 1 set up, 2 pairing mode open, 4 has a bonded phone, 8 a WiFi network is saved, 16 busy installing an update |
 | 11 | u8 | Message encodings: bit 0 JSON. Other bits reserved |
-| 12 | u16 | Largest message it accepts, in bytes. 4096 |
+| 12 | u16 | Largest message it accepts, in bytes. 256 in the M2 profile; 4096 proposed for 1.0 |
 | 14 | u16 | Reserved, 0 |
 
 A reader must accept a longer value and ignore the extra bytes.
@@ -110,9 +120,10 @@ Rules:
 - No "Just Works" pairing, ever. No fixed passkey: six fresh random digits each attempt.
 - Three wrong passkeys close pairing mode for five minutes.
 - Outside pairing mode, a connection that has not encrypted with an existing bond within 5 seconds is dropped.
-- At most **two bonded phones** (A8: limited by the settings store; the number is a guess until bonds are
-  measured). The first is `owner`. A second can be added only while pairing mode is open, and only if an
-  owner's phone has allowed it or nobody is bonded.
+- **One bonded phone, the owner, in the first release** (owner's decision, Dec 21). Pairing mode cannot be
+  opened while a phone is bonded; the toy's Phone menu offers Remove phone instead. Several phones, a guest
+  role and parental controls are on the roadmap, not designed here: the review found the draft guest role
+  too permissive, and the stock stack holds 3 bonds at most.
 - The toy lists and removes bonds on its own screen, so a lost phone can be removed without the phone.
 
 **Why passkey and not a tap-to-confirm:** it proves the person pairing can read this toy's screen, with
@@ -192,11 +203,10 @@ repositories and a build step in an Arduino sketch.
 
 - No answer in time: the sender may ask again **with a new id**. It must not assume the first was not carried
   out.
-- **Every request in 1.0 is safe to repeat.** They read, or they set a value to what the request names.
-  Nothing increments. The two things that must not happen twice (a relay exchange, a grant) are protected
-  inside their own signed contents, not by the link.
-- Within one connection the toy remembers its last four answers by `id`; a repeated `id` gets the same answer
-  again without being carried out twice.
+- **Not every request is safe to repeat** (corrected after review: a second `identify` is a second hop, and a
+  repeated removal could remove the wrong thing). An action is never repeated automatically with a new id.
+  The same id with the same contents, on the same connection, gets the remembered answer without being
+  carried out twice; the same id with different contents is refused. Rules: `M2_PROFILE.md` section 6.
 - `busy` and `offline` errors carry `retry_ms`. Ask no sooner.
 
 ### Error codes
@@ -327,8 +337,9 @@ advertise. It is listed in `CONNECTIVITY_ARCHITECTURE.md` with the measurement t
 Events: `state` (toy: part of `status.get` changed), `sleep` (toy: about to drop the link, `why` is `nap`,
 `bedtime`, `off` or `update`), `net` (app: the phone is or is not online).
 
-Roles: `owner` may do everything. `guest` (a second phone the owner allowed) may do everything except
-`owner.grant`, `bond.forget`, and `setup.set`.
+Roles: `owner` may do everything. There is no second role in the first release. (The draft's `guest`, a
+second phone allowed by the owner, is withdrawn until it is redesigned: it could forget networks, set the
+clock and read the city.)
 
 Not in 1.0, on purpose: reading the diary or scrapbook, backups, anything about friends' messages, firmware
 transfer over Bluetooth, any audio. Each will be a new capability in a later minor.
@@ -368,7 +379,7 @@ Things the app must do for this to hold:
 | Message | 4,096 bytes |
 | Frames in a message | 255 |
 | Reassembly timeout | 5 s |
-| Bonded phones | 2 (A8) |
+| Bonded phones | 1 in the first release (the stack's own limit is 3) |
 | Connected centrals | 1 |
 | SSID | 32 bytes. Password 8 to 63 characters, or empty for an open network |
 | Saved WiFi networks | 3 (planned; the toy saves one today) |
@@ -382,10 +393,10 @@ design stands.
 
 | # | Assumption | Settled by |
 |---|---|---|
-| A1 | The core's BLE library on the S3 can do everything below with the stack it ships | Read the 4.0.0 library; a 50-line test sketch |
-| A2 | LE Secure Connections with a passkey on the toy's screen, and attributes that refuse an unauthenticated bond | Pair an iPhone with the test sketch; try to read TX from a second, unpaired phone |
+| A1 | The core's BLE library on the S3 can do everything below with the stack it ships | Library read Dec 21 (see section 2); `bench/ble_bench` compiles against it. Running it is still to do |
+| A2 | LE Secure Connections with a passkey on the toy's screen, and attributes that refuse an unauthenticated bond | `bench/ble_bench`: pair an iPhone by reading Gate; from a second, unpaired phone try Gate, RX and a TX subscription, and confirm nothing arrives |
 | A3 | Resolvable private addresses | A sniffer or a second phone's scanner across two power cycles |
-| A4 | The link does not survive naps with the stock core | Connect, let it nap, watch. Then read the core's build settings in the GitHub build log |
+| A4 | The link does not survive naps with the stock core | Build settings read Dec 21: no Bluetooth sleep support compiled in. Bench test 12 confirms what actually happens |
 | A5 | Memory: BLE idle; BLE with a WiFi visit and a certificate-checked HTTPS request | Free and lowest-ever internal memory printed in each state |
 | A6 | Frame time stays at 30 pictures a second with a phone connected and idle | Serial key `P`, before and after |
 | A7 | MTU on real iPhones | Print it on connect for each test phone |
