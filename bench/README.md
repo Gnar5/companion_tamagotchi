@@ -12,7 +12,11 @@ keeps no built file and publishes nothing.
 
 ## ble_bench
 
-Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.1** when it starts (bench 3 plus the three fixes from the app engineer's acceptance note: the `hello` timer, owner enrollment, queued frames); a board that prints plain `bench 3` has the older build and should be flashed again. **Bench 3** follows `integration/M2_PROFILE.md`
+Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.2** when it starts; a board that prints `bench 3` or `bench 3.1` has an older build and must be flashed again.
+
+**Bench 3.2 (Dec 21, evening) fixes a crash found in the first hardware run.** Bench 3.1 restarted the board during pairing (test 3): the callback that shows the passkey printed it from the Bluetooth stack's own task, whose stack is 4,096 bytes in this core and cannot be changed from a sketch. The app engineer's crash record shows the fault inside `printf` on that task with about 4,064 of the 4,096 bytes in use. In 3.2 **no callback prints or formats anything**: each leaves a small fixed-size note that `loop()` prints, the owner is compared as six raw bytes, and the passkey has a slot of its own, tied to its connection, shown once on the serial line and wiped when the attempt ends or the link drops. The sketch now prints how much of that task's stack was ever left (`HOST STACK ... lowest free ever N bytes of 4096`) after every pairing, after enrollment and with key `i`: **that number is the measurement that confirms or refutes the diagnosis, so copy it.** If it is under about 300, say so before going on. The bytes on the air and the keys are unchanged.
+
+**Bench 3** follows `integration/M2_PROFILE.md`
 revision 3: one enrolled owner, a gate asked before every frame it sends, frames and sessions, and a
 stand-in for `hello`, `status.get` and `identify`. Its purpose is to show on a real board whether that
 gate holds (H9) and to answer H1 to H8. The stand-in reads messages by looking for pieces of text; it is
@@ -62,7 +66,7 @@ that starts `BLOCKER` stops everything: copy it and what led to it.
 |---|---|---|---|
 | 1 | Memory, store | Power on. Do nothing | `MEMORY at start`, `STORE at start` |
 | 2 | The stack | `b` | `BLUETOOTH started`, `MEMORY Bluetooth on`, `OWNER: none`, `ADVERTISING off` (no owner, pairing closed: silent) |
-| 3 | H1: pairing by the Gate read | `p`. Phone A: connect, read Info, then **read Gate**. Type the `PASSKEY`. Subscribe to TX. Write `hello`, then `status.get`, then `identify` | Whether Info read with no pairing; **whether reading Gate made the phone ask**; `SECURED` (encrypted 1, passkey-paired 1, bonded 1); `KEY SIZE`; `PAIRED with the code`; `OWNER enrolled`; `HELLO … SESSION OPEN`; each `TX` line and what the phone received; `IDENTIFY`; `STORE after pairing` |
+| 3 | H1: pairing by the Gate read | `p`. Phone A: connect, read Info, then **read Gate**. Type the `PASSKEY`. Subscribe to TX. Write `hello`, then `status.get`, then `identify` | Whether Info read with no pairing; **whether reading Gate made the phone ask**; `SECURED` (encrypted 1, passkey-paired 1, bonded 1); `KEY SIZE`; `PAIRED with the code`; `OWNER enrolled`; `HELLO … SESSION OPEN`; each `TX` line and what the phone received; `IDENTIFY`; `STORE after pairing`; **every `HOST STACK` line** (3.2) |
 | 4 | Silence before a session | Phone A linked and subscribed, new connection: write `status.get` as the first message | `DROP … something other than hello came first`. The phone received **nothing** on TX |
 | 5 | The remembered answer | In a session: write `identify`, then "identify again" | `SAME REQUEST AGAIN`; one `IDENTIFY` line only; the second answer in a new frame number |
 | 6 | H2, H9: a bystander | Phone B, never paired, pairing closed: connect, read Info, read Gate, try to subscribe, try to write | `PAIRING REFUSED` and no code; whether the stack allowed the subscription (`was allowed to subscribe by the stack`); the write refused; the drop after 5 seconds; **nothing received**; `OWNER's bond is still in the store` |

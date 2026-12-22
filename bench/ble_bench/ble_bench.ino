@@ -48,7 +48,7 @@
 #include <esp_random.h>
 #include <Preferences.h>
 
-#define BENCH_VERSION "bench 3.1"
+#define BENCH_VERSION "bench 3.2"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
@@ -79,7 +79,7 @@ static bool bleUp = false, advOn = false, advSlow = false;
 // One enrolled owner: the phone that paired with the code while pairing mode was open. Kept in this sketch's own
 // settings ("blebench"; never the Companion's "world"), by the identity address the stack resolves for it.
 static Preferences benchStore;
-static char ownerId[24] = "";                        // written the moment pairing completes (in the stack's callback), so the very first write on RX is already judged against it
+static uint8_t ownerAddr[6]; static volatile bool ownerSet = false;   // six bytes, compared as bytes (no text is made of an address on the stack's task); set the moment pairing completes
 static volatile bool enrollWanted = false, ownerCheckWanted = false, infoWanted = false;
 static uint32_t linkGen = 0;                         // every connection gets the next number: work queued for one is never done for another that reuses its handle
 static volatile int failedTries = 0;                 // failed pairing attempts since pairing mode was opened: three close it
@@ -102,7 +102,13 @@ static volatile bool nvsAfterPair = false; static unsigned long nvsAfterAt = 0;
 static size_t nvsUsedBeforePair = 0;
 
 // ---------- printing ----------
+// bench 3.2: NOTHING is printed or formatted on the Bluetooth stack's own task. Its stack is 4,096 bytes (fixed when
+// the core's libraries were built), pairing already uses most of it, and bench 3.1 crashed there, inside printf, in
+// the callback that shows the passkey. Callbacks now only note a small fixed-size event; loop() prints it. If this
+// function is ever reached from another task it prints nothing and counts it (shown by key i).
+static TaskHandle_t loopTaskH = nullptr; static volatile uint32_t saidOffTask = 0;
 static void say(const char* fmt, ...) {
+  if (loopTaskH && xTaskGetCurrentTaskHandle() != loopTaskH) { saidOffTask = saidOffTask + 1; return; }
   char line[320];
   va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
   Serial.printf("[%9lu ms] %s\n", (unsigned long)millis(), line);
@@ -132,9 +138,29 @@ static void sayConn(const char* what, const BLEConnInfo& c) {
       (unsigned)c.getSupervisionTimeout() * 10u, (int)c.getRSSI());
 }
 static bool trusted(const BLEConnInfo& c) { return c.isEncrypted() && c.isAuthenticated(); }
+static bool isOwner(const BLEConnInfo& c);
+// ---------- what the stack's callbacks leave for loop() (bench 3.2) ----------
+enum : uint8_t { BE_CONNECT = 1, BE_DISCONNECT, BE_MTU, BE_PARAMS, BE_IDENTITY, BE_PASSKEY_REFUSED, BE_PASSKEY_NOROOM, BE_SECURED, BE_PAIR_FAILED,
+                 BE_FAIL_COUNTED, BE_PAIR_LOCKED, BE_BLOCK_H4, BE_OWNER_LINK, BE_PAIRED, BE_BLOCK_H9, BE_BOND_FULL, BE_SUBSCRIBE, BE_GATE };
+struct BenchEvent { uint8_t type, bits; uint16_t h, v, stack; uint32_t at; };       // bits: 1 encrypted, 2 passkey-paired, 4 bonded, 8 the owner's, 16 pairing mode open
+static BenchEvent evq[48]; static volatile uint8_t evIn = 0, evOut = 0; static volatile uint32_t evLost = 0;
+static TaskHandle_t hostTaskH = nullptr;             // the stack's task, learned at its first callback, so that loop() can ask how much of its stack was ever left
+static void post(uint8_t type, const BLEConnInfo* c, uint16_t v = 0) {
+  if (!hostTaskH) hostTaskH = xTaskGetCurrentTaskHandle();
+  uint8_t next = (uint8_t)((evIn + 1) % 48);
+  if (next == evOut) { evLost = evLost + 1; return; }               // never waits: a full queue loses the note, and says so later
+  BenchEvent& e = evq[evIn];
+  e.type = type; e.v = v; e.at = millis(); e.stack = (uint16_t)uxTaskGetStackHighWaterMark(nullptr);
+  e.h = c ? c->getHandle() : 0xFFFF;
+  e.bits = c ? (uint8_t)((c->isEncrypted() ? 1 : 0) | (c->isAuthenticated() ? 2 : 0) | (c->isBonded() ? 4 : 0) | (isOwner(*c) ? 8 : 0) | (pairingOpen ? 16 : 0)) : (uint8_t)(pairingOpen ? 16 : 0);
+  evIn = next;
+}
+// The six digits, in a place of their own: one attempt's code at a time, tied to that connection, shown once by
+// loop() on this serial line only, and wiped when shown, when the attempt ends either way, or when the link goes.
+static volatile uint32_t pkCode = 0, pkGen = 0; static volatile bool pkReady = false; static volatile unsigned long pkAt = 0;
 // The owner's link: encrypted, by a bond made with the passkey, and that bond is the one enrolled owner's.
 static bool isOwner(const BLEConnInfo& c) {
-  return c && c.isEncrypted() && c.isAuthenticated() && c.isBonded() && ownerId[0] && strcmp(ownerId, c.getIdAddress().toString().c_str()) == 0;
+  return c && c.isEncrypted() && c.isAuthenticated() && c.isBonded() && ownerSet && memcmp(ownerAddr, c.getIdAddress().data(), 6) == 0;
 }
 static Link* linkOf(uint16_t h) { for (auto& L : links) if (L.used && L.h == h) return &L; return nullptr; }
 static void linkNew(uint16_t h) {
@@ -145,7 +171,7 @@ static void linkNew(uint16_t h) {
 }
 static void linkGone(uint16_t h) { Link* L = linkOf(h); if (L) memset(L, 0, sizeof(*L)); }
 static bool ownerBondThere() {
-  for (auto& a : BLE.getSecurity().getBondedDevices()) if (strcmp(ownerId, a.toString().c_str()) == 0) return true;
+  for (auto& a : BLE.getSecurity().getBondedDevices()) if (memcmp(ownerAddr, a.data(), 6) == 0) return true;
   return false;
 }
 static void infoSet();
@@ -157,7 +183,7 @@ static int advWanted() {
   bool ownerLinked = false;
   for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) ownerLinked = true;
   if (pairingOpen) return millis() - pairingOpenedAt < 30000UL ? 20 : 153;
-  if (!ownerId[0]) return 0;                                  // no bonded phone and pairing closed: silent
+  if (!ownerSet) return 0;                                  // no bonded phone and pairing closed: silent
   if (ownerLinked && !advAlways) return 0;                          // linked to its phone: silent
   if (advSlow) return 1023;                                         // (key v holds it at the slow rate)
   return millis() - wakeAt < 30000UL ? 153 : 1023;
@@ -168,7 +194,7 @@ static void advApply(bool force = false) {
   BLEAdvertising adv = BLE.getAdvertising();
   if (advOn) { adv.stop(); advOn = false; }
   advMsNow = want;
-  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "?" : ownerId[0] ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
+  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "?" : ownerSet ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
   adv.setInterval((uint16_t)want, (uint16_t)want);
   BTStatus st = adv.start();
   advOn = (bool)st;
@@ -195,56 +221,60 @@ static void bleStart() {
   sec.regenPassKeyOnConnect(true);                                  // a new passkey for every pairing
   sec.onPassKeyDisplay([](const BLEConnInfo& c, uint32_t key) {
     if (!pairingOpen) {                                             // nobody opened pairing on the toy: the code is not shown and the link is dropped
-      say("PAIRING REFUSED: pairing mode is closed (p opens it). Dropping handle %u.", (unsigned)c.getHandle());
-      dropConn = c.getHandle();
+      post(BE_PASSKEY_REFUSED, &c); dropConn = c.getHandle();
       return;
     }
-    say("PASSKEY  >>>  %06lu  <<<   type this on the phone (for %s)", (unsigned long)key, c.getAddress().toString().c_str());
+    Link* L = linkOf(c.getHandle());
+    if (!L || pkReady) { post(BE_PASSKEY_NOROOM, &c); dropConn = c.getHandle(); return; }   // it cannot be shown safely: the attempt ends
+    pkCode = key; pkGen = L->gen; pkAt = millis(); pkReady = true;
   });
   sec.onAuthenticationComplete([](const BLEConnInfo& c, bool ok) {
-    sayConn(ok ? "SECURED" : "PAIRING FAILED", c);
-    Link* L = linkOf(c.getHandle());
+    uint16_t h = c.getHandle();
+    Link* L = linkOf(h);
+    if (L && pkGen == L->gen) { pkReady = false; pkCode = 0; }      // the attempt is over: its code is wiped whether or not it was shown
     if (!ok) {
+      post(BE_PAIR_FAILED, &c);
       // One failed attempt is counted per attempt, while pairing mode is open: not per callback, and never for a
       // phone that tried while it was closed.
       if (pairingOpen && L && !L->failCounted) {
         L->failCounted = true; failedTries = failedTries + 1;
-        say("FAILED ATTEMPT %d of 3 (a wrong code, a cancelled sheet and a timeout all look like this)", (int)failedTries);
-        if (failedTries >= 3) { pairingOpen = false; lockedUntil = millis() + 300000UL; infoWanted = true; say("PAIRING CLOSED after three failed attempts. It cannot be opened for five minutes."); }
+        post(BE_FAIL_COUNTED, &c, (uint16_t)failedTries);
+        if (failedTries >= 3) { pairingOpen = false; lockedUntil = millis() + 300000UL; infoWanted = true; post(BE_PAIR_LOCKED, &c); }
       }
-      dropConn = c.getHandle(); ownerCheckWanted = true;
+      dropConn = h; ownerCheckWanted = true;
       return;
     }
-    say("KEY SIZE %u bytes", (unsigned)c.getSecurityKeySize());
+    post(BE_SECURED, &c, (uint16_t)c.getSecurityKeySize());
     if (!c.isAuthenticated()) {                                     // encrypted, but not by a passkey ("Just Works" or legacy)
-      say("BLOCKER (H4): a bond WITHOUT the passkey was completed by the stack. It is deleted and the link dropped, but it should never have been admitted.");
-      dropAddr = c.getIdAddress(); dropBond = true; dropConn = c.getHandle(); ownerCheckWanted = true;
+      post(BE_BLOCK_H4, &c);
+      dropAddr = c.getIdAddress(); dropBond = true; dropConn = h; ownerCheckWanted = true;
       return;
     }
-    if (isOwner(c)) { say("OWNER's link is protected (its existing bond)"); return; }
-    if (pairingOpen && !ownerId[0]) {                         // the first passkey pairing while pairing mode is open: this phone is the owner
-      strlcpy(ownerId, c.getIdAddress().toString().c_str(), sizeof(ownerId));   // the owner from this instant; loop() only stores it
+    if (isOwner(c)) { post(BE_OWNER_LINK, &c); return; }
+    if (pairingOpen && !ownerSet) {                                 // the first passkey pairing while pairing mode is open: this phone is the owner,
+      BTAddress ia = c.getIdAddress();                              // from this instant; loop() only stores it
+      memcpy(ownerAddr, ia.data(), 6); ownerSet = true;
       enrollWanted = true; pairingOpen = false; failedTries = 0; nvsAfterPair = true;
-      say("PAIRED with the code. Pairing mode closes; this phone is the owner.");
+      post(BE_PAIRED, &c);
       return;
     }
-    say("BLOCKER (H9): a passkey bond that is NOT the owner's was completed with pairing mode %s. Deleted, link dropped.", pairingOpen ? "open" : "CLOSED");
-    dropAddr = c.getIdAddress(); dropBond = true; dropConn = c.getHandle(); ownerCheckWanted = true;
+    post(BE_BLOCK_H9, &c);
+    dropAddr = c.getIdAddress(); dropBond = true; dropConn = h; ownerCheckWanted = true;
   });
-  sec.onBondStoreOverflow([](const BTAddress& oldest) {
-    say("BOND STORE FULL: the oldest bond (%s) is about to be dropped", oldest.toString().c_str());
-  });
+  sec.onBondStoreOverflow([](const BTAddress& oldest) { (void)oldest; post(BE_BOND_FULL, nullptr); });
 
   server = BLE.createServer();
-  server.onConnect([](BLEServer&, const BLEConnInfo& c) { nvsUsedBeforePair = nvsUsed(); linkNew(c.getHandle()); sayConn("CONNECTED", c); });
+  server.onConnect([](BLEServer&, const BLEConnInfo& c) { linkNew(c.getHandle()); post(BE_CONNECT, &c); });
   server.onDisconnect([](BLEServer&, const BLEConnInfo& c, uint8_t reason) {
+    Link* L = linkOf(c.getHandle());
+    if (L && pkGen == L->gen) { pkReady = false; pkCode = 0; }      // the link is gone: so is any code that was for it
     linkGone(c.getHandle());                                        // its session, its half-received message, its remembered answer: all gone
     ownerCheckWanted = true;
-    say("DISCONNECTED  handle %u  address %s  reason 0x%02X", (unsigned)c.getHandle(), c.getAddress().toString().c_str(), (unsigned)reason);
+    post(BE_DISCONNECT, &c, reason);
   });
-  server.onMtuChanged([](BLEServer&, const BLEConnInfo& c, uint16_t mtu) { say("PACKET SIZE (MTU) now %u for handle %u", (unsigned)mtu, (unsigned)c.getHandle()); });
-  server.onConnParamsUpdate([](BLEServer&, const BLEConnInfo& c) { sayConn("LINK TIMING changed", c); });
-  server.onIdentity([](BLEServer&, const BLEConnInfo& c) { sayConn("RECOGNISED a bonded phone", c); });
+  server.onMtuChanged([](BLEServer&, const BLEConnInfo& c, uint16_t mtu) { post(BE_MTU, &c, mtu); });
+  server.onConnParamsUpdate([](BLEServer&, const BLEConnInfo& c) { post(BE_PARAMS, &c); });
+  server.onIdentity([](BLEServer&, const BLEConnInfo& c) { post(BE_IDENTITY, &c); });
   server.advertiseOnDisconnect(false);                              // advertising follows the profile's table (advApply), nothing else
 
   BLEService svc = server.createService(SVC_UUID);
@@ -268,19 +298,14 @@ static void bleStart() {
   if (keep.txPlain) chTx = svc.createCharacteristic(TX_UUID, BLEProperty::Notify, BLEPermission::None);
   else chTx = svc.createCharacteristic(TX_UUID, BLEProperty::Notify | BLEProperty::Read, BLEPermission::ReadAuthenticated);
   chTx.setValue((uint32_t)0);
-  chTx.onSubscribe([](BLECharacteristic&, const BLEConnInfo& c, uint16_t v) {
-    say("TX %s  handle %u  encrypted %d  passkey-paired %d  bonded %d%s", v ? "SUBSCRIBED" : "unsubscribed", (unsigned)c.getHandle(),
-        (int)c.isEncrypted(), (int)c.isAuthenticated(), (int)c.isBonded(), (v && !isOwner(c)) ? "   <-- a phone that is NOT the owner was allowed to subscribe by the stack (H2). The gate still sends it nothing." : "");
-  });
+  chTx.onSubscribe([](BLECharacteristic&, const BLEConnInfo& c, uint16_t v) { post(BE_SUBSCRIBE, &c, v); });
   say("TX declared %s", keep.txPlain ? "plain (notify only, no permission)" : "as proposed (notify + read that demands a passkey pairing)");
   // Gate (M2 profile): two bytes, readable only over a passkey-paired link. A phone that has not paired gets
   // "insufficient authentication", which is what makes iOS ask for the code.
   static const uint8_t gate[2] = { 1, 0 };
   chGate = svc.createCharacteristic(GATE_UUID, BLEProperty::Read, BLEPermission::ReadAuthenticated);
   chGate.setValue(gate, sizeof(gate));
-  chGate.onRead([](BLECharacteristic&, const BLEConnInfo& c) {
-    say("GATE read  handle %u  encrypted %d  passkey-paired %d  bonded %d", (unsigned)c.getHandle(), (int)c.isEncrypted(), (int)c.isAuthenticated(), (int)c.isBonded());
-  });
+  chGate.onRead([](BLECharacteristic&, const BLEConnInfo& c) { post(BE_GATE, &c); });
 
   // The standard Device Information service (Apple's accessory guidelines ask for it; H8). Maker and model only:
   // no serial number, nothing that names a unit. It is not advertised.
@@ -296,7 +321,7 @@ static void bleStart() {
   bleUp = true;
   BLE.getAdvertising().addServiceUUID(SVC_UUID);
   wakeAt = millis();
-  say("OWNER: %s", ownerId[0] ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
+  say("OWNER: %s", ownerSet ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
   advStart();
   mem("Bluetooth on, advertising");
   store("with Bluetooth on");
@@ -411,7 +436,7 @@ static void rxFrame(const Wrote& w) {
 }
 static void infoSet() {                              // Info: 16 bytes anyone may read. Unit zeros, firmware 0.0.0: this is not a Companion.
   uint8_t info[16] = { 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x00, 0x01, 0, 0 };      // largest message accepted: 256
-  info[10] = (uint8_t)(1 | (pairingOpen ? 2 : 0) | (ownerId[0] ? 4 : 0));
+  info[10] = (uint8_t)(1 | (pairingOpen ? 2 : 0) | (ownerSet ? 4 : 0));
   chInfo.setValue(info, sizeof(info));
 }
 static void sleepHint() {                            // key h: the sleep hint to the owner's session, then the drop 200 ms later
@@ -529,6 +554,39 @@ static void frameStep() {
 
 // ---------- keys ----------
 static void restartWith(const char* why) { say("%s Restarting...", why); Serial.flush(); delay(300); ESP.restart(); }
+// How much of the Bluetooth stack's own task's stack has ever been left (bytes). 4,096 in all in this core.
+static void hostStack(const char* when) {
+  if (!hostTaskH) { say("HOST STACK %s: not known yet (no Bluetooth event so far)", when); return; }
+  say("HOST STACK %-22s lowest free ever %u bytes of 4096  (task \"%s\")", when, (unsigned)uxTaskGetStackHighWaterMark(hostTaskH), pcTaskGetName(hostTaskH));
+}
+// One note from a callback, printed here in loop(). The link's details are read now, if it is still there.
+static void showEvent(const BenchEvent& e) {
+  BLEConnInfo c = e.h != 0xFFFF ? server.getConnInfo(e.h) : BLEConnInfo();
+  char was[96]; snprintf(was, sizeof(was), "handle %u  (at %lu ms: encrypted %d  passkey-paired %d  bonded %d  owner %d  pairing mode %s; stack free then %u)",
+                         (unsigned)e.h, (unsigned long)e.at, e.bits & 1, (e.bits >> 1) & 1, (e.bits >> 2) & 1, (e.bits >> 3) & 1, (e.bits & 16) ? "open" : "closed", (unsigned)e.stack);
+  switch (e.type) {
+    case BE_CONNECT:    nvsUsedBeforePair = nvsUsed(); if (c) sayConn("CONNECTED", c); else say("CONNECTED  %s  (already gone)", was); break;
+    case BE_DISCONNECT: say("DISCONNECTED  reason 0x%02X  %s", (unsigned)e.v, was); break;
+    case BE_MTU:        say("PACKET SIZE (MTU) now %u for handle %u", (unsigned)e.v, (unsigned)e.h); break;
+    case BE_PARAMS:     if (c) sayConn("LINK TIMING changed", c); break;
+    case BE_IDENTITY:   if (c) sayConn("RECOGNISED a bonded phone", c); else say("RECOGNISED a bonded phone  %s", was); break;
+    case BE_PASSKEY_REFUSED: say("PAIRING REFUSED: pairing mode is closed (p opens it). Dropping %s", was); break;
+    case BE_PASSKEY_NOROOM:  say("PAIRING ENDED: the code could not be shown safely (another attempt's code was waiting). Dropping %s", was); break;
+    case BE_SECURED:    if (c) sayConn("SECURED", c); else say("SECURED  %s", was);
+                        say("KEY SIZE %u bytes", (unsigned)e.v); hostStack("after pairing"); break;
+    case BE_PAIR_FAILED: say("PAIRING FAILED  %s", was); hostStack("after a failed pairing"); break;
+    case BE_FAIL_COUNTED: say("FAILED ATTEMPT %u of 3 (a wrong code, a cancelled sheet and a timeout all look like this)", (unsigned)e.v); break;
+    case BE_PAIR_LOCKED: say("PAIRING CLOSED after three failed attempts. It cannot be opened for five minutes."); break;
+    case BE_BLOCK_H4:   say("BLOCKER (H4): a bond WITHOUT the passkey was completed by the stack. It is deleted and the link dropped, but it should never have been admitted.  %s", was); break;
+    case BE_OWNER_LINK: say("OWNER's link is protected (its existing bond)"); hostStack("owner reconnected"); break;
+    case BE_PAIRED:     say("PAIRED with the code. Pairing mode closes; this phone is the owner."); break;
+    case BE_BLOCK_H9:   say("BLOCKER (H9): a passkey bond that is NOT the owner's was completed. Deleted, link dropped.  %s", was); break;
+    case BE_BOND_FULL:  say("BOND STORE FULL: the oldest bond is about to be dropped"); break;
+    case BE_SUBSCRIBE:  say("TX %s  %s%s", e.v ? "SUBSCRIBED" : "unsubscribed", was, (e.v && !(e.bits & 8)) ? "   <-- a phone that is NOT the owner was allowed to subscribe by the stack (H2). The gate still sends it nothing." : ""); break;
+    case BE_GATE:       say("GATE read  %s", was); break;
+    default: break;
+  }
+}
 static void help() {
   Serial.println();
   Serial.println("Companion Bluetooth bench (" BENCH_VERSION "). DEVELOPMENT BOARDS ONLY. Keys:");
@@ -551,10 +609,13 @@ static void help() {
 static void state() {
   say("STATE  %s  run %04X  pairing mode %s", BENCH_VERSION, (unsigned)runId, pairingOpen ? "open" : "closed");
   say("STATE  %s  Bluetooth %s  advertising %d (asked as %d ms)  address %s  TX %s  owner %s  failed attempts %d%s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advMsNow,
-      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerId[0] ? "enrolled" : "none", (int)failedTries,
+      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerSet ? "enrolled" : "none", (int)failedTries,
       (lockedUntil && (long)(lockedUntil - millis()) > 0) ? "  PAIRING LOCKED" : "");
   for (auto& L : links) if (L.used) say("       handle %u  session %s  frames sent %u  last request id %ld", (unsigned)L.h, L.session ? "open" : "none", (unsigned)L.txMid, L.lastId);
   if (wroteLost) say("       RX frames lost before loop() could take them: %lu", (unsigned long)wroteLost);
+  if (evLost) say("       notes from the stack lost because loop() was busy: %lu", (unsigned long)evLost);
+  if (saidOffTask) say("       PRINTS ATTEMPTED OFF THE MAIN TASK (a fault in this sketch; nothing was printed): %lu", (unsigned long)saidOffTask);
+  hostStack("now");
   if (bleUp) {
     say("       stack %s  address now %s  linked phones %u  TX subscribers %u", BLE.getStackName(), BLE.getAddress().toString().c_str(), (unsigned)server.getConnectedCount(),
         (unsigned)chTx.getSubscribedCount());
@@ -578,23 +639,23 @@ static void key(char k) {
     case 'v': advSlow = !advSlow; say("Advertising: %s", advSlow ? "held at 1022.5 ms" : "following the table"); if (bleUp) advApply(); break;
     case 'o':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      if (!ownerId[0]) { say("There is no owner."); break; }
+      if (!ownerSet) { say("There is no owner."); break; }
       for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) server.disconnect(c.getHandle());
-      for (auto& a : BLE.getSecurity().getBondedDevices()) if (strcmp(ownerId, a.toString().c_str()) == 0) { BTStatus st = BLE.getSecurity().deleteBond(a); say("OWNER's bond deleted (%s)", st.toString()); }
-      ownerId[0] = 0; benchStore.remove("owner"); infoSet(); advApply();
+      for (auto& a : BLE.getSecurity().getBondedDevices()) if (memcmp(ownerAddr, a.data(), 6) == 0) { BTStatus st = BLE.getSecurity().deleteBond(a); say("OWNER's bond deleted (%s)", st.toString()); }
+      ownerSet = false; benchStore.remove("owner6"); infoSet(); advApply();
       say("OWNER removed. The phone still holds its half: Settings, Bluetooth, forget \"Companion bench\".");
       break;
     case 'l': if (bleUp) bonds(); else say("Start Bluetooth first (b)."); break;
     case 'x':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      { store("before deleting bonds"); BTStatus st = BLE.getSecurity().deleteAllBonds(); ownerId[0] = 0; benchStore.remove("owner"); infoSet(); advApply(); say("ALL BONDS and the owner deleted (%s). On each phone: Settings, Bluetooth, forget \"Companion bench\".", st.toString()); store("after deleting bonds"); }
+      { store("before deleting bonds"); BTStatus st = BLE.getSecurity().deleteAllBonds(); ownerSet = false; benchStore.remove("owner6"); infoSet(); advApply(); say("ALL BONDS and the owner deleted (%s). On each phone: Settings, Bluetooth, forget \"Companion bench\".", st.toString()); store("after deleting bonds"); }
       break;
     case 'k': if (bleUp) for (const BLEConnInfo& c : server.getConnections()) { BTStatus st = server.disconnect(c.getHandle()); say("DROPPING handle %u (%s)", (unsigned)c.getHandle(), st.toString()); } break;
     case 'c': if (bleUp) linkTiming(true); break;
     case 'C': if (bleUp) linkTiming(false); break;
     case 'p':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
-      if (ownerId[0]) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
+      if (ownerSet) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
       if (lockedUntil && (long)(lockedUntil - millis()) > 0) { say("PAIRING MODE stays closed: three attempts failed. %ld s to go.", (long)(lockedUntil - millis()) / 1000); break; }
       pairingOpen = true; pairingOpenedAt = millis(); failedTries = 0; lockedUntil = 0; infoSet(); advApply(true);
       say("PAIRING MODE open for two minutes: a phone may pair with the code.");
@@ -621,7 +682,9 @@ void setup() {
   delay(1500);
   if (keep.magic != KEEP_MAGIC) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
   benchStore.begin("blebench", false);               // this sketch's own settings. It never opens the Companion's ("world")
-  strlcpy(ownerId, benchStore.getString("owner", "").c_str(), sizeof(ownerId));
+  ownerSet = benchStore.getBytes("owner6", ownerAddr, 6) == 6;
+  if (benchStore.isKey("owner")) benchStore.remove("owner");        // (bench 3 and 3.1 kept it as text)
+  loopTaskH = xTaskGetCurrentTaskHandle();
   help();
   runId = (uint16_t)esp_random();
   say("Started. Run %04X. Reset reason %d. Built with ESP32 core %s.", (unsigned)runId, (int)esp_reset_reason(), ESP_ARDUINO_VERSION_STR);
@@ -632,10 +695,19 @@ void setup() {
 
 void loop() {
   while (Serial.available()) { int k = Serial.read(); if (k > ' ') key((char)k); }
+  if (pkReady) {                                    // the six digits: shown here, once, and nowhere else
+    uint32_t code = pkCode, gen = pkGen; bool live = false;
+    for (auto& L : links) if (L.used && L.gen == gen) live = true;
+    pkCode = 0; pkReady = false;
+    if (live && pairingOpen && millis() - pkAt < 30000UL)
+      Serial.printf("[%9lu ms] PASSKEY  >>>  %06lu  <<<   type this on the phone. (Shown here only: leave this line out of anything that is shared.)\n", (unsigned long)millis(), (unsigned long)code);
+    else say("PASSKEY not shown: its attempt was already over.");
+  }
+  while (evOut != evIn) { showEvent(evq[evOut]); evOut = (uint8_t)((evOut + 1) % 48); }               // what the stack's callbacks noted
   while (wroteOut != wroteIn) { rxFrame(wrote[wroteOut]); wroteOut = (uint8_t)((wroteOut + 1) % 8); }   // frames written to RX
   if (enrollWanted) {                               // a phone just paired with the code: it is the owner from now on
-    enrollWanted = false; benchStore.putString("owner", ownerId); infoSet();
-    say("OWNER enrolled and stored.");
+    enrollWanted = false; benchStore.putBytes("owner6", ownerAddr, 6); infoSet();
+    say("OWNER enrolled and stored."); hostStack("after enrollment");
   }
   if (infoWanted) { infoWanted = false; if (bleUp) infoSet(); }
   if (bleUp) {
@@ -653,7 +725,7 @@ void loop() {
     if (now - advAt > 500) { advAt = now; advApply(); }
     if (ownerCheckWanted && server.getConnectedCount() == 0) {       // after every pairing attempt and every disconnect: is the owner's bond still there? (H5)
       ownerCheckWanted = false;
-      if (ownerId[0]) say(ownerBondThere() ? "OWNER's bond is still in the store." : "BLOCKER (H5): THE OWNER's BOND IS GONE from the stack's store, and nobody removed it at the board.");
+      if (ownerSet) say(ownerBondThere() ? "OWNER's bond is still in the store." : "BLOCKER (H5): THE OWNER's BOND IS GONE from the stack's store, and nobody removed it at the board.");
     }
   }
   if (dropConn != 0xFFFF) {                         // a link the callbacks asked to be dropped, and a bond that is not to be kept
