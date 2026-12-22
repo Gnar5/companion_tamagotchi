@@ -12,7 +12,7 @@ keeps no built file and publishes nothing.
 
 ## ble_bench
 
-Serial only: the screen stays dark. No creature, no updates. **Bench 3** follows `integration/M2_PROFILE.md`
+Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.1** when it starts (bench 3 plus the three fixes from the app engineer's acceptance note: the `hello` timer, owner enrollment, queued frames); a board that prints plain `bench 3` has the older build and should be flashed again. **Bench 3** follows `integration/M2_PROFILE.md`
 revision 3: one enrolled owner, a gate asked before every frame it sends, frames and sessions, and a
 stand-in for `hello`, `status.get` and `identify`. Its purpose is to show on a real board whether that
 gate holds (H9) and to answer H1 to H8. The stand-in reads messages by looking for pieces of text; it is

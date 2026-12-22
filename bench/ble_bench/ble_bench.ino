@@ -48,7 +48,7 @@
 #include <esp_random.h>
 #include <Preferences.h>
 
-#define BENCH_VERSION "bench 3"
+#define BENCH_VERSION "bench 3.1"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
