@@ -5,6 +5,8 @@
 `3ba3318583e5f4584182e70a2cbb742a902453f63e6c9af1c025703e1afb3e1f`. **Production Bluetooth stays closed until
 the hardware evidence of section 14 (H1 to H9) is in and the owner has reviewed it.** Not implemented in the
 firmware. Three wording fixes asked for in the acceptance were made after it; they change no bytes.
+A fourth (Dec 21, asked for in the bench 3.4 review, `companion_ios` `b5b6d2c`) makes sections 2 and 5 say the same
+thing about the ATT error on a refused read or write; it changes no bytes and waits for the app engineer's word.
 No production Bluetooth code is written on either side until both sides have agreed this page and its
 fixtures. The full protocol (`BLE_PROTOCOL.md`, Link 1.0) stays proposed; where the two differ, **this page
 is the contract for M2**.
@@ -46,9 +48,17 @@ and its own session.
 |---|---|---|---|
 | Service | `876B0001-2353-428A-87E6-5A76983E7BBB` | | |
 | Info | `876B0002-…` | Read | Anyone who connects |
-| RX (app to toy) | `876B0003-…` | Write (with response). **No Write Without Response in M2** | A link encrypted by a passkey bond. Otherwise ATT error 0x05 |
+| RX (app to toy) | `876B0003-…` | Write (with response). **No Write Without Response in M2** | A link encrypted by a passkey bond. Otherwise refused with an ATT security error (see the note below) |
 | TX (toy to app) | `876B0004-…` | Notify | See "TX" below |
-| **Gate** (new) | `876B0005-…` | Read | A link encrypted by a passkey bond. Otherwise ATT error 0x05 |
+| **Gate** (new) | `876B0005-…` | Read | A link encrypted by a passkey bond. Otherwise refused with an ATT security error (see the note below) |
+
+**The refusal is strict; its number is not part of the contract.** Without a link encrypted by a passkey bond,
+RX takes no write and Gate gives no value. Which ATT error an app is shown for that may differ. Read in the
+stack's source, the toy answers `0x05` (insufficient authentication) to a phone it holds no bond for, and
+`0x0F` (insufficient encryption) to a bonded phone whose link is not yet encrypted. On the bench, Core Bluetooth
+on a Mac reported 15 where that source gives 5; the value on the air was not captured, and an operating system
+may report its own error after its own pairing attempt fails. An app treats every ATT security error on RX or
+Gate alike and depends on neither number.
 
 **Gate** is two bytes, `01 00` (format 1, one reserved byte). It carries no information. It exists so the
 app has one protected thing to read: on a phone that has not paired, that read is what makes iOS show its
@@ -127,7 +137,7 @@ opened once it is removed. So a second phone is never added in M2.
    reading Gate**. No code is ever asked for.
 4. Read **Gate**. iOS shows its passkey sheet; the toy shows six digits (leading zeros kept). The app is not
    required to see a failed read and then a successful one as two events: iOS may hold the one read until
-   pairing ends. ATT error 0x05 and the sheet are things to observe on the bench, not things to depend on.
+   pairing ends. The ATT error (section 2) and the sheet are things to observe on the bench, not things to depend on.
 5. When that read succeeds, subscribe to **TX** and wait for confirmation.
 6. Write `hello` (id 1), having made ready for its answer first. Check `unit`, `role`, the shared major and
    `caps`.
