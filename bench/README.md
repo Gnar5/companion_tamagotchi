@@ -12,9 +12,21 @@ keeps no built file and publishes nothing.
 
 ## ble_bench
 
-Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.2** when it starts; a board that prints `bench 3` or `bench 3.1` has an older build and must be flashed again.
+Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.3** when it starts; a board that prints an earlier number has an older build and must be flashed again.
 
 **Bench 3.2 (Dec 21, evening) fixes a crash found in the first hardware run.** Bench 3.1 restarted the board during pairing (test 3): the callback that shows the passkey printed it from the Bluetooth stack's own task, whose stack is 4,096 bytes in this core and cannot be changed from a sketch. The app engineer's crash record shows the fault inside `printf` on that task with about 4,064 of the 4,096 bytes in use. In 3.2 **no callback prints or formats anything**: each leaves a small fixed-size note that `loop()` prints, the owner is compared as six raw bytes, and the passkey has a slot of its own, tied to its connection, shown once on the serial line and wiped when the attempt ends or the link drops. The sketch now prints how much of that task's stack was ever left (`HOST STACK ... lowest free ever N bytes of 4096`) after every pairing, after enrollment and with key `i`: **that number is the measurement that confirms or refutes the diagnosis, so copy it.** If it is under about 300, say so before going on. The bytes on the air and the keys are unchanged.
+
+**Bench 3.3 (Dec 21, night) reworks the nap test after the board restarted in test 16.** Bench 3.2 napped (light sleep, 250 ms pieces) with Bluetooth left running and a phone linked; the board restarted with reset reason 7, a watchdog. Espressif's documentation says Bluetooth must be stopped before light sleep unless the core is built with modem sleep and power management, and this core has neither. Light sleep also arms a watchdog of its own, about one second, in case the chip does not come back; reason 7 fits that one but does not single it out. That test was this sketch's mistake, not a fault of the toy: the toy has no Bluetooth and naps this way all day. Changes:
+
+- **`s` with Bluetooth off is the control:** the naps and nothing else.
+- **`s` with Bluetooth on is the orderly nap, the product's path:** sleep hint, drop the phone, **stop Bluetooth** (host and controller), check that the radio is off, nap, start Bluetooth again in the same run, advertise as after a wake. If the radio does not stop, it does not sleep.
+- **`S` twice is the old live-radio nap,** a stress case kept apart. Do not run it unless the firmware engineer asks.
+- **A trail that outlives a restart.** Each start prints `START of run ...` (the reset reason, the chip's own two reset codes, whether the kept memory came through) and either `No unfinished test on record.` or `UNFINISHED TEST on record, from run ...` with the test, the stage reached, and the naps tried and completed. Key `i` prints both again. Nothing is written to flash while napping; one small note is written when a test begins and removed when it ends. The record stays until the next test begins.
+- `e` now leaves Bluetooth able to start again with `b` (no restart needed), and the stack-margin line no longer asks a task that has gone.
+
+The chip's own reset codes, for reading the `START` line: 1 power-on; 3 and 12 software; 9, 13 and 16 the RTC watchdog (16 is the kind light sleep arms); 18 the super watchdog; 7, 8, 11 and 17 the timer-group watchdogs; 15 brown-out; 21 and 22 USB.
+
+**If the board restarts in any test: stop, press nothing but `i`, and copy the `Started`, `START` and `UNFINISHED TEST` lines.**
 
 **Bench 3** follows `integration/M2_PROFILE.md`
 revision 3: one enrolled owner, a gate asked before every frame it sends, frames and sessions, and a
@@ -79,14 +91,14 @@ that starts `BLOCKER` stops everything: copy it and what led to it.
 | 13 | H7: finding it after a wake | Owner paired, not linked: `W`, and time until the phone reconnects. 20 times, phone in the foreground; 20 times locked | Misses; median and worst time from `WAKE` to the `TX` line of the status answer |
 | 14 | Speed, packet size | In a session: `n` | `BURST`, `PACKET SIZE (MTU)` for each phone model |
 | 15 | Link timing | `c`, wait for `LINK TIMING changed`, then `C` | What the iPhone grants for each |
-| 16 | H6: naps | Owner linked: `s`. Then not linked, advertising: `s` | `NAP TEST over` both times; when the phone noticed |
-| 17 | H6: memory with WiFi and HTTPS | Owner linked: `w`. Then `e`, `w` | Every `MEMORY` line |
+| 16 | H6: naps | **a, control:** `e` (Bluetooth off), then `s`. **b, orderly:** `b`, let the owner link and open a session, then `s`; afterwards let the phone come back and ask for status. **c, live radio:** not run unless asked (`S` twice) | a: `NAP TEST over (control)` with the naps taken, and no restart. b: every line from `NAP TEST, orderly` to `NAP TEST over (orderly)`, the `MEMORY` lines, the two `BLUETOOTH` times, then the reconnection: no code asked for, `OWNER's link is protected`, a fresh status. When the phone noticed the drop and how long it took to be back |
+| 17 | H6: memory with WiFi and HTTPS | Owner linked: `w`. Then `e`, `w` (`b` starts Bluetooth again afterwards) | Every `MEMORY` line |
 | 18 | The sleep hint | In a session: `h` | The hint on the phone, then the drop about 200 ms later |
 | 19 | H8 | Read the Device Information service (`180A`) | Maker `Companion`, model `bench`, no serial number; it is not in the advertising |
 
 Tests 3, 4, 6, 7, 8 and 10 decide whether the design stands. If time is short, do those and 16.
 
-**The report that goes back to the app engineer** (redacted): board, core version and `bench 3`; each
+**The report that goes back to the app engineer** (redacted): board, core version and the bench number; each
 phone's model and iOS version and the role it played (sole owner, bystander); H1 to H9, each as passed,
 failed or not measured, with the lines that show it. **No passkeys, no addresses, no names.** Addresses
 appear in the serial output: remove them before sharing.
@@ -105,7 +117,7 @@ Two things the library does that the tests should show (read from its source, no
 - **The real picture rate.** Test 14 is a stand-in with no screen. The firmware's own stopwatch (serial
   key `P`) in a Bluetooth build is the real measurement.
 - **iOS background behaviour.** Reconnecting from an app in the background needs the app.
-- **This sketch has only been compiled.** It has not run on a board. Expect a wrinkle or two on first
-  contact; the serial output will say where.
+- **What has and has not run.** Bench 3.2 ran tests 1 to 5, 14 and 15 on a board. What is new in 3.3
+  (stopping and starting Bluetooth in one run, the orderly nap, the trail) has only been compiled.
 - **Real Secure Connections.** The sketch demands it and prints the key size, but the library's record of a
   link does not say which pairing method the stack used. A sniffer, or the phone's own log, settles that.

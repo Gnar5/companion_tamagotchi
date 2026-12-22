@@ -46,9 +46,11 @@
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_random.h>
+#include <esp_bt.h>
+#include <esp_rom_sys.h>
 #include <Preferences.h>
 
-#define BENCH_VERSION "bench 3.2"
+#define BENCH_VERSION "bench 3.3"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
@@ -68,6 +70,18 @@ extern const uint8_t rootca_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
 struct Keep { uint32_t magic; uint8_t privateAddr, txPlain, autoStart; };
 RTC_NOINIT_ATTR static Keep keep;
 #define KEEP_MAGIC 0xB1E0BE7CUL
+
+// (bench 3.3) A trail that outlives a restart, so that a test which ends in one can still say how far it got.
+// Bench 3.2 restarted in the nap test (test 16) and could not say after which nap. The trail is in memory the chip
+// keeps through a restart that is not a power cycle, so nothing is written to flash while napping. One flash note
+// says only THAT a test began (written once per test, removed when it ends), in case that memory is not kept.
+// An unfinished test stays on record, and is printed at every start and by key i, until the next test begins.
+enum : uint8_t { TT_NONE = 0, TT_NAP_OFF, TT_NAP_ORDERLY, TT_NAP_LIVE };
+enum : uint8_t { TS_NONE = 0, TS_BEGIN, TS_HINT, TS_DROPPING, TS_STOPPING, TS_STOPPED, TS_NAPPING, TS_WOKE, TS_STARTING, TS_DONE };
+struct Trail { uint32_t magic; uint16_t run; uint8_t test, stage, radioOn, linked; uint16_t tried, done; int32_t lastErr; uint32_t atMs; uint32_t sum; };
+RTC_NOINIT_ATTR static Trail trail;
+#define TRAIL_MAGIC 0x7A11B00CUL
+static bool keptIntact = false;            // whether that memory came through the restart that began this run
 
 static BLEServer server;
 static BLECharacteristic chInfo, chRx, chTx, chGate;
@@ -105,6 +119,28 @@ static bool frameOn = false;         // the stand-in for drawing a picture every
 static volatile bool nvsAfterPair = false; static unsigned long nvsAfterAt = 0;
 static size_t nvsUsedBeforePair = 0;
 
+static uint32_t trailSum(const Trail& t) {
+  return t.magic ^ ((uint32_t)t.run << 16) ^ ((uint32_t)t.test << 8) ^ t.stage ^ ((uint32_t)t.radioOn << 24) ^ ((uint32_t)t.linked << 12)
+       ^ ((uint32_t)t.tried * 2654435761UL) ^ ((uint32_t)t.done * 40503UL) ^ (uint32_t)t.lastErr ^ (t.atMs << 1) ^ 0x5EEDUL;
+}
+static bool trailOk() { return trail.magic == TRAIL_MAGIC && trail.sum == trailSum(trail); }
+static void trailStage(uint8_t stage) { trail.stage = stage; trail.atMs = millis(); trail.sum = trailSum(trail); }
+static void trailBegin(uint8_t test, bool radioOn, size_t linked) {
+  memset(&trail, 0, sizeof(trail)); trail.magic = TRAIL_MAGIC; trail.run = runId; trail.test = test; trail.radioOn = radioOn ? 1 : 0; trail.linked = (uint8_t)linked;
+  trailStage(TS_BEGIN);
+  benchStore.putUChar("t_test", test); benchStore.putUShort("t_run", runId);        // the one flash note of a test
+}
+static void trailEnd() { trailStage(TS_DONE); benchStore.remove("t_test"); benchStore.remove("t_run"); }
+static const char* testName(uint8_t t) {
+  switch (t) { case TT_NAP_OFF: return "nap with Bluetooth not started (control)"; case TT_NAP_ORDERLY: return "orderly nap (Bluetooth stopped first)";
+               case TT_NAP_LIVE: return "LIVE-RADIO nap (Bluetooth left running)"; default: return "unknown"; }
+}
+static const char* stageName(uint8_t g) {
+  switch (g) { case TS_BEGIN: return "begun"; case TS_HINT: return "sending the sleep hint"; case TS_DROPPING: return "dropping the phone"; case TS_STOPPING: return "stopping Bluetooth";
+               case TS_STOPPED: return "Bluetooth stopped, not yet napping"; case TS_NAPPING: return "napping"; case TS_WOKE: return "naps over, awake";
+               case TS_STARTING: return "starting Bluetooth again"; case TS_DONE: return "finished"; default: return "nothing"; }
+}
+
 // ---------- printing ----------
 // bench 3.2: NOTHING is printed or formatted on the Bluetooth stack's own task. Its stack is 4,096 bytes (fixed when
 // the core's libraries were built), pairing already uses most of it, and bench 3.1 crashed there, inside printf, in
@@ -132,6 +168,20 @@ static void store(const char* when) {              // the settings store: read o
   if (nvs_get_stats(NULL, &st) != ESP_OK) { say("STORE %s: could not be read", when); return; }
   say("STORE %-22s entries used %u, free %u, usable %u, total %u, namespaces %u", when,
       (unsigned)st.used_entries, (unsigned)st.free_entries, (unsigned)st.available_entries, (unsigned)st.total_entries, (unsigned)st.namespace_count);
+}
+static void sayTrail() {                             // an earlier test that never reached its end, if there is one on record
+  uint8_t ft = benchStore.getUChar("t_test", 0); uint16_t fr = benchStore.getUShort("t_run", 0);
+  if (trailOk() && trail.stage != TS_NONE && trail.stage != TS_DONE)
+    say("UNFINISHED TEST on record, from run %04X: %s. It had reached: %s, %lu ms into that run. Naps tried %u, completed %u, last sleep result %ld. Linked phones when it began: %u.%s",
+        (unsigned)trail.run, testName(trail.test), stageName(trail.stage), (unsigned long)trail.atMs, (unsigned)trail.tried, (unsigned)trail.done, (long)trail.lastErr, (unsigned)trail.linked,
+        ft ? "" : "  (Its flash note is missing.)");
+  else if (ft)
+    say("UNFINISHED TEST on record, from run %04X: %s. Only its flash note is left: how far it got was not kept through the restart.", (unsigned)fr, testName(ft));
+  else say("No unfinished test on record.");
+}
+static void sayStart() {                             // why this run began; the chip's own code tells the watchdogs apart (bench/README.md has the table)
+  say("START of run %04X: reset reason %d; the chip's own codes %d and %d; kept memory %s.", (unsigned)runId, (int)esp_reset_reason(),
+      (int)esp_rom_get_reset_reason(0), (int)esp_rom_get_reset_reason(1), keptIntact ? "came through intact" : "did NOT come through (a power-on, or a restart that clears it)");
 }
 static void sayConn(const char* what, const BLEConnInfo& c) {
   unsigned iv = (unsigned)c.getInterval() * 125u;                   // the interval comes in 1.25 ms steps (whole numbers only here: this
@@ -476,25 +526,96 @@ static void bonds() {
   for (auto& a : b) say("   %s", a.toString().c_str());
 }
 
-// ---------- the nap test ----------
-// Twenty seconds of the firmware's kind of nap: light sleep, a timer wake every 250 ms, and nothing else.
-static void napTest() {
-  size_t before = bleUp ? server.getConnectedCount() : 0;
-  say("NAP TEST: 20 s of light sleep in 250 ms pieces. Linked phones now: %u. The serial monitor may drop and come back.", (unsigned)before);
-  Serial.flush(); delay(200);
-  int64_t t0 = esp_timer_get_time(); int naps = 0, refused = 0, firstErr = 0;
+// ---------- the nap tests ----------
+static void drainEvents(); static bool bleStop(); static void bleStart();
+// The firmware's kind of nap: light sleep, a timer wake every 250 ms, and nothing else, for twenty seconds.
+// Bench 3.2 had one test and ran it with Bluetooth left running; with a phone linked, the board restarted (reset
+// reason 7, a watchdog). Espressif's documentation says Bluetooth must be stopped before light sleep unless the
+// core is built with modem sleep and power management, which this one is not. So bench 3.3 has three, kept apart:
+//   s, Bluetooth not started: the control. Nothing but the naps.
+//   s, Bluetooth started:     the orderly nap, as a toy would have to do it: sleep hint, drop the phone, STOP
+//                             Bluetooth, nap, start Bluetooth again. This is the one that matters for the product.
+//   S twice:                  the old live-radio nap, a stress case only. Not to be run unless asked for.
+// Each leaves a trail that outlives a restart (see Trail).
+static void napRun(int& naps, int& refused, int& firstErr) {
+  trailStage(TS_NAPPING);
+  int64_t t0 = esp_timer_get_time();
   while (esp_timer_get_time() - t0 < 20000000LL) {
+    trail.tried++; trail.sum = trailSum(trail);                     // (memory only: no flash is written here)
     esp_sleep_enable_timer_wakeup((uint64_t)NAP_POLL_MS * 1000ULL);
     int r = esp_light_sleep_start();
-    if (r != 0) { refused++; if (!firstErr) firstErr = r; delay(NAP_POLL_MS); } else naps++;
+    trail.lastErr = r;
+    if (r != 0) { refused++; if (!firstErr) firstErr = r; trail.sum = trailSum(trail); delay(NAP_POLL_MS); }
+    else { naps++; trail.done++; trail.sum = trailSum(trail); }
   }
   esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+  trailStage(TS_WOKE);
   delay(1500);                                      // give the USB port time to come back before printing
+}
+static void napTest() {                             // key s
+  int naps = 0, refused = 0, firstErr = 0;
+  if (!bleUp) {
+    say("NAP TEST, control (Bluetooth is not started): 20 s of light sleep in 250 ms pieces. The serial monitor may drop and come back.");
+    trailBegin(TT_NAP_OFF, false, 0);
+    Serial.flush(); delay(200);
+    napRun(naps, refused, firstErr);
+    say("NAP TEST over (control): %d naps taken, %d refused (first error %d).", naps, refused, firstErr);
+    mem("after the nap test");
+    trailEnd();
+    return;
+  }
+  size_t before = server.getConnectedCount();
+  say("NAP TEST, orderly: sleep hint, drop the phone, STOP Bluetooth, 20 s of light sleep in 250 ms pieces, start Bluetooth again. Linked phones now: %u.", (unsigned)before);
+  mem("before the orderly nap");
+  trailBegin(TT_NAP_ORDERLY, true, before);
+  trailStage(TS_HINT);
+  bool hinted = false;
+  for (auto& L : links) {
+    if (!L.used || !L.session) continue;
+    char r[96]; snprintf(r, sizeof(r), "{\"t\":\"evt\",\"seq\":%lu,\"ev\":\"sleep\",\"d\":{\"why\":\"nap\"}}", (unsigned long)++L.evtSeq);
+    sendMsg(L.h, r); hinted = true;
+  }
+  say(hinted ? "SLEEP HINT sent to the owner's session." : "No session is open: there is nobody to send the sleep hint to.");
+  delay(200);
+  trailStage(TS_DROPPING);
+  unsigned long t0 = millis();
+  for (const BLEConnInfo& c : server.getConnections()) server.disconnect(c.getHandle());
+  while (server.getConnectedCount() && millis() - t0 < 3000UL) delay(20);
+  say("PHONES dropped: %u still linked after %lu ms.", (unsigned)server.getConnectedCount(), millis() - t0);
+  drainEvents();
+  trailStage(TS_STOPPING);
+  if (!bleStop()) {
+    say("NAP NOT TAKEN: Bluetooth did not stop, and this test does not sleep with the radio running. Press R to restart the board.");
+    trailEnd();
+    return;
+  }
+  trailStage(TS_STOPPED);
+  mem("Bluetooth stopped");
+  Serial.flush(); delay(200);
+  napRun(naps, refused, firstErr);
+  say("NAP over: %d naps taken, %d refused (first error %d).", naps, refused, firstErr);
+  mem("after the naps");
+  trailStage(TS_STARTING);
+  t0 = millis();
+  bleStart();
+  say("BLUETOOTH %s, %lu ms after it was asked for.", bleUp ? "is back and advertising as after a wake" : "DID NOT COME BACK", millis() - t0);
+  mem("Bluetooth started again");
+  trailEnd();
+  say("NAP TEST over (orderly). Now let the owner's phone come back: it should link with NO code asked for, and a fresh status should be answered. Then press i.");
+}
+static void napLive() {                             // key S, twice: the bench 3.2 test, unchanged, with the trail
+  int naps = 0, refused = 0, firstErr = 0;
+  size_t before = server.getConnectedCount();
+  say("LIVE-RADIO NAP (stress case): 20 s of light sleep in 250 ms pieces with Bluetooth left running. Linked phones now: %u. A restart is possible.", (unsigned)before);
+  trailBegin(TT_NAP_LIVE, true, before);
+  Serial.flush(); delay(200);
+  napRun(naps, refused, firstErr);
   size_t after = bleUp ? server.getConnectedCount() : 0;
-  say("NAP TEST over: %d naps taken, %d refused (first error %d). Linked phones before %u, after %u. Advertising %s.", naps, refused, firstErr,
+  say("LIVE-RADIO NAP over: %d naps taken, %d refused (first error %d). Linked phones before %u, after %u. Advertising %s.", naps, refused, firstErr,
       (unsigned)before, (unsigned)after, (bleUp && BLE.getAdvertising().isAdvertising()) ? "on" : "off");
   if (bleUp) for (const BLEConnInfo& c : server.getConnections()) sayConn("STILL LINKED", c);
-  mem("after the nap test");
+  mem("after the live-radio nap");
+  trailEnd();
 }
 
 // ---------- the WiFi visit test ----------
@@ -557,12 +678,12 @@ static void frameStep() {
 static void restartWith(const char* why) { say("%s Restarting...", why); Serial.flush(); delay(300); ESP.restart(); }
 // How much of the Bluetooth stack's own task's stack has ever been left (bytes). 4,096 in all in this core.
 static void hostStack(const char* when) {
-  if (!hostTaskH) { say("HOST STACK %s: not known yet (no Bluetooth event so far)", when); return; }
+  if (!hostTaskH) { say("HOST STACK %s: not known (Bluetooth is stopped, or no Bluetooth event since it started)", when); return; }
   say("HOST STACK %-22s lowest free ever %u bytes of 4096  (task \"%s\")", when, (unsigned)uxTaskGetStackHighWaterMark(hostTaskH), pcTaskGetName(hostTaskH));
 }
 // One note from a callback, printed here in loop(). The link's details are read now, if it is still there.
 static void showEvent(const BenchEvent& e) {
-  BLEConnInfo c = e.h != 0xFFFF ? server.getConnInfo(e.h) : BLEConnInfo();
+  BLEConnInfo c = (bleUp && e.h != 0xFFFF) ? server.getConnInfo(e.h) : BLEConnInfo();
   char was[96]; snprintf(was, sizeof(was), "handle %u  (at %lu ms: encrypted %d  passkey-paired %d  bonded %d  owner %d  pairing mode %s; stack free then %u)",
                          (unsigned)e.h, (unsigned long)e.at, e.bits & 1, (e.bits >> 1) & 1, (e.bits >> 2) & 1, (e.bits >> 3) & 1, (e.bits & 16) ? "open" : "closed", (unsigned)e.stack);
   switch (e.type) {
@@ -588,11 +709,30 @@ static void showEvent(const BenchEvent& e) {
     default: break;
   }
 }
+static void drainEvents() { while (evOut != evIn) { showEvent(evq[evOut]); evOut = (uint8_t)((evOut + 1) % 48); } }
+// Stop Bluetooth altogether: host and controller. The library allows it to be started again in the same run
+// (the services are built again by bleStart). True when the radio is really off.
+static bool bleStop() {
+  hostStack("before stopping");                     // while that task still exists
+  unsigned long t0 = millis();
+  BLE.end(false);
+  unsigned long took = millis() - t0;
+  bleUp = false; advOn = false;
+  hostTaskH = nullptr;                              // that task is gone; a new one is made when Bluetooth starts again
+  drainEvents();                                    // what the callbacks noted on the way down
+  memset(links, 0, sizeof(links));
+  pkReady = false; pkCode = 0; wroteOut = wroteIn; dropConn = 0xFFFF; dropBond = false; ownerCheckWanted = false;
+  if (pairingOpen) { pairingOpen = false; say("PAIRING MODE closed: Bluetooth is stopping."); }
+  int cs = (int)esp_bt_controller_get_status();
+  bool off = !BLE.isInitialized() && cs != (int)ESP_BT_CONTROLLER_STATUS_ENABLED;
+  say("BLUETOOTH stopped in %lu ms. Library: %s. Controller state %d (0 idle, 1 set up, 2 running)%s", took, BLE.isInitialized() ? "STILL STARTED" : "stopped", cs, off ? "." : ": THE RADIO IS NOT OFF.");
+  return off;
+}
 static void help() {
   Serial.println();
   Serial.println("Companion Bluetooth bench (" BENCH_VERSION "). DEVELOPMENT BOARDS ONLY. Keys:");
   Serial.println("  ?  this list                     i  everything about the state now");
-  Serial.println("  b  start Bluetooth               e  stop Bluetooth (then R to start again)");
+  Serial.println("  b  start Bluetooth               e  stop Bluetooth (b starts it again)");
   Serial.println("  p  open pairing mode (2 minutes; only with no owner; three failed attempts close it for 5 minutes)");
   Serial.println("  o  remove the owner (as 'Remove phone' on a toy): deletes its bond, drops it, goes silent");
   Serial.println("  l  list bonds                    x  delete ALL bonds and the owner");
@@ -600,7 +740,9 @@ static void help() {
   Serial.println("  v  hold advertising at 1022.5 ms / follow the table      A  advertise while the owner is linked (two-phone test)");
   Serial.println("  k  drop every linked phone       c  ask for a slow link    C  ask for a fast link");
   Serial.println("  h  sleep hint, then drop         n  1,024 bytes of message on TX (speed)");
-  Serial.println("  s  nap test (20 s)               w  WiFi visit with a checked HTTPS request");
+  Serial.println("  s  nap test (20 s): the control when Bluetooth is off; when it is on, the ORDERLY nap (hint, drop, stop Bluetooth, nap, start again)");
+  Serial.println("  S  live-radio nap, twice to confirm (stress case; restarted the board in bench 3.2; only when asked)");
+  Serial.println("  w  WiFi visit with a checked HTTPS request");
   Serial.println("  f  stand-in pictures on/off      m  memory now");
   Serial.println("  r  address private/public (restarts)    t  TX as proposed/plain (restarts)");
   Serial.println("  R  restart");
@@ -617,6 +759,8 @@ static void state() {
   if (evLost) say("       notes from the stack lost because loop() was busy: %lu", (unsigned long)evLost);
   if (saidOffTask) say("       PRINTS ATTEMPTED OFF THE MAIN TASK (a fault in this sketch; nothing was printed): %lu", (unsigned long)saidOffTask);
   hostStack("now");
+  sayStart();
+  sayTrail();
   if (bleUp) {
     say("       stack %s  address now %s  linked phones %u  TX subscribers %u", BLE.getStackName(), BLE.getAddress().toString().c_str(), (unsigned)server.getConnectedCount(),
         (unsigned)chTx.getSubscribedCount());
@@ -633,8 +777,8 @@ static void key(char k) {
     case 'b': keep.autoStart = 1; bleStart(); break;
     case 'e':
       if (!bleUp) { say("Bluetooth is not started."); break; }
-      mem("before stopping Bluetooth"); BLE.end(false); bleUp = false; advOn = false; keep.autoStart = 0; delay(300);
-      mem("Bluetooth stopped"); say("To start it again: R, then b."); break;
+      mem("before stopping Bluetooth"); bleStop(); keep.autoStart = 0; delay(300);
+      mem("Bluetooth stopped"); say("To start it again: b."); break;
     case 'A': advAlways = !advAlways; say("Advertising while the owner is linked: %s", advAlways ? "ON (for the two-phone test; a toy does not do this)" : "off, as the profile has it"); if (bleUp) advApply(); break;
     case 'W': wakeAt = millis(); say("WAKE (pretended)"); if (bleUp) advApply(true); break;
     case 'v': advSlow = !advSlow; say("Advertising: %s", advSlow ? "held at 1022.5 ms" : "following the table"); if (bleUp) advApply(); break;
@@ -664,6 +808,16 @@ static void key(char k) {
     case 'h': if (bleUp) sleepHint(); break;
     case 'n': if (bleUp) burst(); break;
     case 's': napTest(); break;
+    case 'S': {
+      static unsigned long armedAt = 0;
+      if (!bleUp) { say("The live-radio nap needs Bluetooth started. For a nap with it off, press s."); break; }
+      if (!armedAt || millis() - armedAt > 10000UL) {
+        armedAt = millis() ? millis() : 1;
+        say("LIVE-RADIO NAP is a stress case, NOT what a toy does: light sleep with Bluetooth left running. In bench 3.2 it restarted the board (test 16), and Espressif's documentation says Bluetooth must be stopped first. Run it only when asked to: press S again within 10 s. The orderly nap is key s.");
+        break;
+      }
+      armedAt = 0; napLive(); break;
+    }
     case 'w': wifiTest(); break;
     case 'f':
       frameOn = !frameOn;
@@ -681,7 +835,8 @@ static void key(char k) {
 void setup() {
   Serial.begin(115200);
   delay(1500);
-  if (keep.magic != KEEP_MAGIC) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
+  keptIntact = keep.magic == KEEP_MAGIC;
+  if (!keptIntact) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
   benchStore.begin("blebench", false);               // this sketch's own settings. It never opens the Companion's ("world")
   ownerSet = benchStore.getBytes("owner6", ownerAddr, 6) == 6;
   if (benchStore.isKey("owner")) benchStore.remove("owner");        // (bench 3 and 3.1 kept it as text)
@@ -689,6 +844,8 @@ void setup() {
   help();
   runId = (uint16_t)esp_random();
   say("Started. Run %04X. Reset reason %d. Built with ESP32 core %s.", (unsigned)runId, (int)esp_reset_reason(), ESP_ARDUINO_VERSION_STR);
+  sayStart();
+  sayTrail();
   mem("at start, Bluetooth off");
   store("at start");
   if (keep.autoStart) bleStart(); else say("Bluetooth is OFF. Press b to start it.");
@@ -704,7 +861,7 @@ void loop() {
       Serial.printf("[%9lu ms] PASSKEY  >>>  %06lu  <<<   type this on the phone. (Shown here only: leave this line out of anything that is shared.)\n", (unsigned long)millis(), (unsigned long)code);
     else say("PASSKEY not shown: its attempt was already over.");
   }
-  while (evOut != evIn) { showEvent(evq[evOut]); evOut = (uint8_t)((evOut + 1) % 48); }               // what the stack's callbacks noted
+  drainEvents();                                    // what the stack's callbacks noted
   while (wroteOut != wroteIn) { rxFrame(wrote[wroteOut]); wroteOut = (uint8_t)((wroteOut + 1) % 8); }   // frames written to RX
   if (enrollWanted) {                               // a phone just paired with the code: it is the owner from now on
     enrollWanted = false; benchStore.putBytes("owner6", ownerAddr, 6); infoSet();
