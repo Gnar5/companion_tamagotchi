@@ -1008,7 +1008,7 @@ void band(CurveFn fn, Col c) {
   uint16_t k = c565(c);
   if (!bandRows) {                                       // the old way, kept for the bench
     for (int x = 0; x < WORLD; x++) {
-      int y = (int)fn(x);
+      int y = (int)fn(x) + slideY;                       // (slideY: 0 but in a scrapbook photo, where the whole world is moved up)
       if (y < 0) y = 0;
       if (y < WORLD) canvas.drawFastVLine(x, y, WORLD - y, k);
     }
@@ -1017,7 +1017,7 @@ void band(CurveFn fn, Col c) {
   int16_t top[WORLD];                                    // the first row painted in each column (WORLD: none)
   int lo = WORLD, hi = 0;                                // the highest and the lowest of those
   for (int x = 0; x < WORLD; x++) {
-    int y = (int)fn(x);
+    int y = (int)fn(x) + slideY;
     if (y < 0) y = 0;
     if (y > WORLD) y = WORLD;
     top[x] = (int16_t)y;
@@ -4576,6 +4576,85 @@ void bookCaption(const BookPage& p, char* out, size_t n) {
     default: break;
   }
   strlcpy(out, t, n);
+}
+
+// ---------- (v0.11.90, toward v0.12) A scrapbook page, drawn. Not yet reachable from any screen. ----------
+// The photo is the world itself, drawn again as it was at that moment: its scene, that hour's light, that weather's
+// sky, the hat it wore and its colors, the creature standing still in the middle. No new art and nothing stored.
+// The world's own variables are borrowed for the length of one picture and put back exactly (the rig checks that
+// nothing is different afterwards, the next random number included). A first cut: the photo has no clouds, birds,
+// rain or snow in the air yet, and the creature always faces the same way.
+struct PhotoLook { int scene; float hour; int wx; int hat; int pal; int kind; };
+#define PAGE_PHOTO_X 120
+#define PAGE_PHOTO_Y 92
+#define PAGE_PHOTO_R 58
+PhotoLook photoLookFor(const BookPage& p) {
+  PhotoLook k;
+  if (p.hasLook) {                                       // as it was kept with the moment
+    k.scene = (p.look.a >> 4) & 3; k.wx = p.look.a & 15; k.hat = p.look.b >> 3; k.pal = p.look.b & 7;
+    k.hour = (float)(p.look.c >> 3) + 0.5f; k.kind = (p.look.c >> 1) & 3;
+    return k;
+  }
+  // From before looks were kept (the owner's choice, Dec 21): the right time of day, its scene, the calendar's hat,
+  // and its looks today. Weather only where the moment is the weather. Nothing else is guessed.
+  time_t local = (time_t)p.when + utcOffset; struct tm tmv; gmtime_r(&local, &tmv);
+  k.scene = scene; k.pal = petPal; k.kind = petKind;
+  k.hour = p.when ? (float)tmv.tm_hour + tmv.tm_min / 60.0f : 12.0f;
+  k.wx = p.type == PG_WEATHER ? (int)p.a : (int)W_CLEAR;
+  k.hat = (p.type == PG_DAY && p.kind == EV_HOLIDAY) ? (int)p.a : ((p.type == PG_DAY) ? (int)HAT_PARTY : (int)HAT_NONE);
+  return k;
+}
+void drawPhoto(const PhotoLook& k) {
+  int kScene = scene, kKind = petKind, kSlide = slideY; float kHour = dayHour, kDay = dayAmt, kSnow = snowAmt, kWet = wetAmt;
+  Weather kWx = weather; uint8_t kPal = petPal; bool kIn = petInside;
+  Col kTop = skyTop, kBot = skyBot, kTint = tintCol, kSnowCol = snowCol; float kTintAmt = tintAmt, kCloud = cloudAmt;
+  scene = k.scene % SC_COUNT; petKind = k.kind % PK_COUNT; petPal = (uint8_t)k.pal; petInside = false;
+  dayHour = k.hour; weather = (Weather)(k.wx < W_COUNT ? k.wx : W_CLEAR);
+  for (int i = 0; i < 160; i++) updateSky(0);              // that hour's sky under that weather, settled (the live sky eases toward it over seconds)
+  snowAmt = weather == W_SNOW ? 1.0f : 0; wetAmt = (weather == W_RAIN || weather == W_STORM) ? 1.0f : 0;
+  float gy = groundY(PAGE_PHOTO_X);
+  slideY = 0; slideY = PAGE_PHOTO_Y + 20 - ri(gy);         // the whole world moves up, by whole dots, so that it stands in the window
+  unsigned long now = millis();
+  drawSky(now); sceneBack(); drawGround(); sceneProps();
+  Pose P;
+  P.cx = PAGE_PHOTO_X; P.gy = gy; P.d = 1; P.sy = 1; P.t = 0; P.ph = 0; P.bob = 0; P.f1 = 0; P.f2 = 0;
+  P.walking = false; P.sleep = false; P.dance = false; P.blink = false;
+  scaleOn(P.cx, P.gy, 1.25f);
+  Anchor A = drawCreature(P);
+  drawHat(A, 1, k.hat);
+  scaleOff();
+  sceneFront();
+  scene = kScene; petKind = kKind; petPal = kPal; petInside = kIn; dayHour = kHour; dayAmt = kDay; weather = kWx; snowAmt = kSnow; wetAmt = kWet; slideY = kSlide;
+  skyTop = kTop; skyBot = kBot; tintCol = kTint; snowCol = kSnowCol; tintAmt = kTintAmt; cloudAmt = kCloud;
+}
+// The page: paper all round a round window on the photo, the caption in bold under it, the date under that.
+void drawBookPage(const BookPage& p) {
+  if (p.type == PG_NUMBERS) { canvas.fillScreen(c565(C_CREAM)); }
+  else {
+    drawPhoto(photoLookFor(p));
+    uint16_t paper = c565(C_CREAM);
+    for (int y = 0; y < WORLD; y++) {                    // paper over everything but the window
+      int dy = y - PAGE_PHOTO_Y, half = (dy * dy < PAGE_PHOTO_R * PAGE_PHOTO_R) ? (int)sqrtf((float)(PAGE_PHOTO_R * PAGE_PHOTO_R - dy * dy)) : -1;
+      if (half < 0) canvas.drawFastHLine(0, y, WORLD, paper);
+      else { canvas.drawFastHLine(0, y, PAGE_PHOTO_X - half, paper); canvas.drawFastHLine(PAGE_PHOTO_X + half, y, WORLD - (PAGE_PHOTO_X + half), paper); }
+    }
+    canvas.drawCircle(PAGE_PHOTO_X, PAGE_PHOTO_Y, PAGE_PHOTO_R, c565({ 214, 200, 170 }));      // the window's edge
+    canvas.drawCircle(PAGE_PHOTO_X, PAGE_PHOTO_Y, PAGE_PHOTO_R + 1, c565({ 214, 200, 170 }));
+  }
+  char t[40], when[28];
+  bookCaption(p, t, sizeof(t));
+  canvas.setTextDatum(middle_center);
+  canvas.setTextColor(c565(C_INK));
+  canvas.setFont(&fonts::FreeSansBold9pt7b);
+  canvas.drawString(t, 120, 168);
+  if (p.when) {                                          // the date, and "around" when the clock was a guess
+    static const char* const MON[12] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+    time_t local = (time_t)p.when + utcOffset; struct tm tmv; gmtime_r(&local, &tmv);
+    snprintf(when, sizeof(when), "%s%s %d, %d", p.guess ? "around " : "", MON[tmv.tm_mon], tmv.tm_mday, tmv.tm_year + 1900);
+    canvas.setTextColor(c565(C_SLATE));
+    canvas.setFont(&fonts::Font2);
+    canvas.drawString(when, 120, 188);
+  }
 }
 
 // ---------- Lines of its own (v0.11.1) ----------

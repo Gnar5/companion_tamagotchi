@@ -7274,7 +7274,68 @@ static void t_pictures_finds() {
   for (int i = 0; i < 12; i++) printf("      %d %s\n", i + 1, FIND_NAME[i]);
 }
 
+
+// ---------- v0.11.90 (toward v0.12): a scrapbook page, drawn ----------
+static void t_v1190_page() {
+  onBattery(); setDate(6, 10); bootLive(15); run(3000); quiet(); parkPet(120);
+  setScene(1); weather = W_RAIN; hatSel = HAT_CROWN; noHat = false; petPal = 2;
+  diaryNote(EV_NAMED, 0, 0, simNow(), false);
+  int n = pagesOf(CH_FIRSTS); int pg = pageOfKind(n, PG_FIRST, EV_MET);
+  BookPage rainy; memset(&rainy, 0, sizeof(rainy)); rainy.type = PG_WEATHER; rainy.kind = EV_WX; rainy.a = W_RAIN; rainy.when = simNow(); rainy.hasLook = true; rainy.look = lookNow();
+  // the live world: a sunny desert, no hat, other colors
+  setScene(0); weather = W_CLEAR; hatSel = HAT_NONE; petPal = 0; run(500);
+  PhotoLook k = photoLookFor(rainy);
+  CHECK(k.scene == 1 && k.wx == W_RAIN && k.hat == HAT_CROWN && k.pal == 2 && k.kind == petKind && (int)k.hour == 15, "a page's photo is staged from the look kept with its moment, not from today");
+  BookPage old; memset(&old, 0, sizeof(old)); old.type = PG_FIRST; old.kind = EV_PET; old.when = simNow() - 5 * 3600;
+  PhotoLook o = photoLookFor(old);
+  CHECK(o.scene == scene && o.pal == petPal && o.wx == W_CLEAR && o.hat == HAT_NONE && (int)o.hour == 10, "a moment from before looks were kept: the right hour, today's scene and colors, clear sky, no hat made up");
+  old.type = PG_DAY; old.kind = EV_HOLIDAY; old.a = HAT_SANTA; CHECK(photoLookFor(old).hat == HAT_SANTA, "a holiday's page wears that holiday's hat");
+  // drawing a page borrows the world and gives it all back
+  struct World { int scene, kind, slide; float hour, day, snow, wet; int wx; int pal; bool in; float px; int mode; unsigned long nextAt; bool off; Col top, bot, tint, snowc; float tintAmt, cloud; };
+  auto world = [&]() { World w; memset(&w, 0, sizeof(w)); w.scene = scene; w.kind = petKind; w.slide = slideY; w.hour = dayHour; w.day = dayAmt; w.snow = snowAmt; w.wet = wetAmt; w.wx = (int)weather; w.pal = (int)petPal;
+                       w.in = petInside; w.px = pet.x; w.mode = (int)pet.mode; w.nextAt = pet.nextAt; w.off = drawOff; w.top = skyTop; w.bot = skyBot; w.tint = tintCol; w.snowc = snowCol; w.tintAmt = tintAmt; w.cloud = cloudAmt; return w; };
+  World w0 = world(); DiaryLog l0 = dLog; DiaryCore c0 = dCore;
+  srand(4242); int want = rand(); srand(4242);
+  drawBookPage(rainy); drawBookPage(old); if (pg >= 0) drawBookPage(g_pg[pg]);
+  int got = rand(); World w1 = world();
+  CHECK(memcmp(&w0, &w1, sizeof(w0)) == 0, "after drawing pages the world's scene, hour, light, sky, weather, colors, kind and the creature are exactly as before");
+  CHECK(got == want, "and not one random number was drawn");
+  CHECK(memcmp(&l0, &dLog, sizeof(l0)) == 0 && memcmp(&c0, &dCore, sizeof(c0)) == 0, "nor is the diary touched");
+  // the picture itself: paper outside the window, the rainy forest inside, words inside the round screen's text area
+  targetN = 0; sim::texts.clear(); drawBookPage(rainy);
+  uint16_t paper = cbuf[5 * 240 + 120]; int paperDots = 0, windowPaper = 0, outside = 0;      // (the paper's color as the sketch's own c565 makes it)
+  { uint16_t cream = c565(C_CREAM), swapped = (uint16_t)((cream << 8) | (cream >> 8));
+    CHECK(paper == cream || paper == swapped, "(the page is cream paper)"); }
+  for (int y = 0; y < 240; y++) for (int x = 0; x < 240; x++) {
+    int dx = x - PAGE_PHOTO_X, dy = y - PAGE_PHOTO_Y; bool in = dx * dx + dy * dy < (PAGE_PHOTO_R - 2) * (PAGE_PHOTO_R - 2), out = dx * dx + dy * dy > (PAGE_PHOTO_R + 3) * (PAGE_PHOTO_R + 3);
+    if (out && y < 150) { outside++; if (cbuf[y * 240 + x] == paper) paperDots++; }
+    if (in && cbuf[y * 240 + x] == paper) windowPaper++;
+  }
+  CHECK(outside > 10000 && paperDots == outside, "outside the window, above the words, every dot is paper");
+  CHECK(windowPaper < 200, "and the window is full of the photo");
+  RoundFaults f = roundFaults(true);
+  CHECK(f.textOut == 0 && sim::texts.size() == 2 && sim::texts[0].t == "Our first rainy day", "the caption and the date sit inside the round screen's text area");
+  Shot a = shot(); drawBookPage(rainy); Shot b = shot();
+  CHECK(a == b, "the same page drawn twice is the same picture, dot for dot: a photo stays still");
+  run(1000);
+  CHECK(!halted && ui == UI_WORLD, "and the world carries on");
+}
+static void t_pictures_pages() {                             // pictures for the owner (not checks)
+  onBattery(); setDate(6, 10); bootLive(15); run(3000); quiet(); parkPet(120); setPet(3);
+  BookPage p; char name[32];
+  struct { int sc, wx, hat, pal, hour; int type, kind, a; const char* file; } S[6] = {
+    { 0, W_CLEAR, HAT_NONE, 0, 9, PG_FIRST, EV_MET, 0, "page_met" }, { 1, W_RAIN, HAT_NONE, 0, 15, PG_WEATHER, EV_WX, W_RAIN, "page_rain" },
+    { 2, W_CLEAR, HAT_PARTY, 1, 19, PG_LEVEL, EV_LEVEL, 3, "page_level" }, { 3, W_SNOW, HAT_SANTA, 0, 8, PG_DAY, EV_HOLIDAY, HAT_SANTA, "page_christmas" },
+    { 0, W_CLEAR, HAT_CROWN, 2, 21, PG_FIRST, EV_BED, 0, "page_night" }, { 1, W_FOG, HAT_NONE, 3, 7, PG_FRIEND, EV_FRIEND, 0, "page_friend" } };
+  for (auto& q : S) {
+    memset(&p, 0, sizeof(p)); p.type = (uint8_t)q.type; p.kind = (uint8_t)q.kind; p.a = (uint8_t)q.a; p.when = simNow() - 86400u * 3; p.hasLook = true;
+    p.look.a = (uint8_t)(0x80 | (q.sc << 4) | q.wx); p.look.b = (uint8_t)((q.hat << 3) | q.pal); p.look.c = (uint8_t)((q.hour << 3) | (petKind << 1));
+    drawBookPage(p); snprintf(name, sizeof(name), "%s", q.file); dumpFrame(name);
+  }
+}
+
 static std::vector<Test> tests = {
+  { "pictures: scrapbook pages (first cut)", { t_pictures_pages } },
   { "pictures: finds (art gate)", { t_pictures_finds } },
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
@@ -7409,6 +7470,7 @@ static std::vector<Test> tests = {
   { "v0.11.10: the Character screen, swatches and wardrobe", { t_v1110_look } },
   { "v0.11.10: the Character screen once its kind is settled", { t_v1110_look_settled } },
   { "v0.11.90: the ground and far ranges are painted by rows, and the picture is the same", { t_v1190_band_rows, t_v1190_band_rows_restart } },
+  { "v0.11.90: a scrapbook page, drawn", { t_v1190_page } },
   { "v0.11.90: the scrapbook's pages", { t_v1190_book, t_v1190_book_again, t_v1190_book_captions } },
   { "v0.11.90: how it looked is kept beside each dated moment", { t_v1190_looks, t_v1190_looks_again, t_v1190_looks_older, t_v1190_looks_newer } },
   { "friends: more than six messages waiting at the relay", { t_more_than_six_waiting } },
