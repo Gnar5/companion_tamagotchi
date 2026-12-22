@@ -96,6 +96,10 @@ struct Link {
 static Link links[3];
 // Frames written to RX wait here for loop(): the stack's own task has a small stack, so nothing is worked out there.
 struct Wrote { uint16_t h; uint32_t gen; bool owner; uint16_t n; uint8_t d[253]; };
+// (bench 3.2) What a callback leaves for loop() to print. Declared up here, before any function, as the Arduino build wants.
+enum : uint8_t { BE_CONNECT = 1, BE_DISCONNECT, BE_MTU, BE_PARAMS, BE_IDENTITY, BE_PASSKEY_REFUSED, BE_PASSKEY_NOROOM, BE_SECURED, BE_PAIR_FAILED,
+                 BE_FAIL_COUNTED, BE_PAIR_LOCKED, BE_BLOCK_H4, BE_OWNER_LINK, BE_PAIRED, BE_BLOCK_H9, BE_BOND_FULL, BE_SUBSCRIBE, BE_GATE };
+struct BenchEvent { uint8_t type, bits; uint16_t h, v, stack; uint32_t at; };       // bits: 1 encrypted, 2 passkey-paired, 4 bonded, 8 the owner's, 16 pairing mode open
 static Wrote wrote[8]; static volatile uint8_t wroteIn = 0, wroteOut = 0; static volatile uint32_t wroteLost = 0;
 static bool frameOn = false;         // the stand-in for drawing a picture every 33 ms
 static volatile bool nvsAfterPair = false; static unsigned long nvsAfterAt = 0;
@@ -140,9 +144,6 @@ static void sayConn(const char* what, const BLEConnInfo& c) {
 static bool trusted(const BLEConnInfo& c) { return c.isEncrypted() && c.isAuthenticated(); }
 static bool isOwner(const BLEConnInfo& c);
 // ---------- what the stack's callbacks leave for loop() (bench 3.2) ----------
-enum : uint8_t { BE_CONNECT = 1, BE_DISCONNECT, BE_MTU, BE_PARAMS, BE_IDENTITY, BE_PASSKEY_REFUSED, BE_PASSKEY_NOROOM, BE_SECURED, BE_PAIR_FAILED,
-                 BE_FAIL_COUNTED, BE_PAIR_LOCKED, BE_BLOCK_H4, BE_OWNER_LINK, BE_PAIRED, BE_BLOCK_H9, BE_BOND_FULL, BE_SUBSCRIBE, BE_GATE };
-struct BenchEvent { uint8_t type, bits; uint16_t h, v, stack; uint32_t at; };       // bits: 1 encrypted, 2 passkey-paired, 4 bonded, 8 the owner's, 16 pairing mode open
 static BenchEvent evq[48]; static volatile uint8_t evIn = 0, evOut = 0; static volatile uint32_t evLost = 0;
 static TaskHandle_t hostTaskH = nullptr;             // the stack's task, learned at its first callback, so that loop() can ask how much of its stack was ever left
 static void post(uint8_t type, const BLEConnInfo* c, uint16_t v = 0) {
