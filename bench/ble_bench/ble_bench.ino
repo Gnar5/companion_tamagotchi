@@ -88,7 +88,7 @@ static BLECharacteristic chInfo, chRx, chTx, chGate;
 static volatile bool pairingOpen = false;  // "pairing mode": closed until key p opens it for two minutes; while closed every new pairing is refused
 static volatile uint16_t dropConn = 0xFFFF; static volatile bool dropBond = false; static BTAddress dropAddr;   // work for loop(), asked for by the stack's callbacks
 static uint16_t runId = 0;                 // a random label for this start, to match these lines with the phone's log
-static bool bleUp = false, advOn = false, advSlow = false;
+static bool bleUp = false, advOn = false, advSlow = false, bleEverUp = false;   // (bleEverUp: started at any time in this run)
 // ---------- bench 3: the owner and session gate of the M2 profile (revision 3, sections 2, 5 and 6) ----------
 // One enrolled owner: the phone that paired with the code while pairing mode was open. Kept in this sketch's own
 // settings ("blebench"; never the Companion's "world"), by the identity address the stack resolves for it.
@@ -369,7 +369,7 @@ static void bleStart() {
   }
   st = server.start();
   if (!st) { say("THE SERVICE DID NOT START: %s", st.toString()); return; }
-  bleUp = true;
+  bleUp = true; bleEverUp = true;
   BLE.getAdvertising().addServiceUUID(SVC_UUID);
   wakeAt = millis();
   say("OWNER: %s", ownerSet ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
@@ -555,7 +555,8 @@ static void napRun(int& naps, int& refused, int& firstErr) {
 static void napTest() {                             // key s
   int naps = 0, refused = 0, firstErr = 0;
   if (!bleUp) {
-    say("NAP TEST, control (Bluetooth is not started): 20 s of light sleep in 250 ms pieces. The serial monitor may drop and come back.");
+    say("NAP TEST, control (Bluetooth is not started; in this run it %s): 20 s of light sleep in 250 ms pieces. The serial monitor may drop and come back.",
+        bleEverUp ? "WAS started earlier and then stopped" : "has never been started");
     trailBegin(TT_NAP_OFF, false, 0);
     Serial.flush(); delay(200);
     napRun(naps, refused, firstErr);
