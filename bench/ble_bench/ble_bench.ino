@@ -48,9 +48,10 @@
 #include <esp_random.h>
 #include <esp_bt.h>
 #include <esp_rom_sys.h>
+#include <host/ble_hs.h>     // (bench 3.4) the stack's own settings: its pairing security level is not offered by the Arduino library
 #include <Preferences.h>
 
-#define BENCH_VERSION "bench 3.3"
+#define BENCH_VERSION "bench 3.4"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
@@ -67,9 +68,9 @@ extern const uint8_t rootca_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");
 
 // Choices that take a restart to change. They survive a restart from the keyboard (key R and the keys that
 // restart by themselves), not a power cycle: after power-on the defaults below apply.
-struct Keep { uint32_t magic; uint8_t privateAddr, txPlain, autoStart; };
+struct Keep { uint32_t magic; uint8_t privateAddr, txPlain, autoStart, stackPolicy; };
 RTC_NOINIT_ATTR static Keep keep;
-#define KEEP_MAGIC 0xB1E0BE7CUL
+#define KEEP_MAGIC 0xB1E0BE7DUL             // (changed in bench 3.4: one more choice)
 
 // (bench 3.3) A trail that outlives a restart, so that a test which ends in one can still say how far it got.
 // Bench 3.2 restarted in the nap test (test 16) and could not say after which nap. The trail is in memory the chip
@@ -82,6 +83,8 @@ struct Trail { uint32_t magic; uint16_t run; uint8_t test, stage, radioOn, linke
 RTC_NOINIT_ATTR static Trail trail;
 #define TRAIL_MAGIC 0x7A11B00CUL
 static bool keptIntact = false;            // whether that memory came through the restart that began this run
+static unsigned long lastStopMs = 0;       // how long the last stop of Bluetooth took
+static char lastSummary[200] = "";         // (bench 3.4) the last finished test's result line, for key i: the serial port often misses it after a nap
 
 static BLEServer server;
 static BLECharacteristic chInfo, chRx, chTx, chGate;
@@ -233,26 +236,76 @@ static void infoSet();
 static int advWanted() {
   bool ownerLinked = false;
   for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) ownerLinked = true;
-  if (pairingOpen) return millis() - pairingOpenedAt < 30000UL ? 20 : 153;
+  if (pairingOpen) {                                                // pairing mode: one phone at a time. While one is linked and trying,
+    if (server.getConnectedCount() > 0) return 0;                   // nothing is advertised (as it was, in effect, in bench 3.2 and 3.3)
+    return millis() - pairingOpenedAt < 30000UL ? 20 : 153;
+  }
   if (!ownerSet) return 0;                                  // no bonded phone and pairing closed: silent
   if (ownerLinked && !advAlways) return 0;                          // linked to its phone: silent
   if (advSlow) return 1023;                                         // (key v holds it at the slow rate)
   return millis() - wakeAt < 30000UL ? 153 : 1023;
 }
+// (bench 3.4) The stack stops advertising by itself when any phone connects. Bench 3.3 only looked at whether the
+// wanted rate had changed, so after a stranger's visit it believed it was still advertising and was not (found in
+// test 6). Now the wanted state is compared with what the library says is really happening, twice a second.
+static unsigned long advRetryAt = 0; static uint32_t advRestarts = 0;
 static void advApply(bool force = false) {
   int want = advWanted();
-  if (want == advMsNow && !force) return;
   BLEAdvertising adv = BLE.getAdvertising();
-  if (advOn) { adv.stop(); advOn = false; }
-  advMsNow = want;
-  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "?" : ownerSet ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
+  bool really = adv.isAdvertising();
+  bool differs = (want != 0) != really;
+  if (want == advMsNow && !force && !differs) return;
+  if (want == advMsNow && !force && advRetryAt && (long)(millis() - advRetryAt) < 0) return;     // it failed to start a moment ago: not again at once
+  if (want && want == advMsNow && !really && !force) { advRestarts++; say("ADVERTISING had stopped by itself (a phone connected, or the stack paused it). Starting it again."); }
+  if (really) adv.stop();
+  advOn = false; advMsNow = want; advRetryAt = 0;
+  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "pairing mode: a phone is linked and trying" : ownerSet ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
   adv.setInterval((uint16_t)want, (uint16_t)want);
   BTStatus st = adv.start();
   advOn = (bool)st;
-  say("ADVERTISING %s, every %d units of 0.625 ms (asked as %d ms)  %s  (%s)", advOn ? "on" : "FAILED", want * 1000 / 625, want,
+  if (!advOn) advRetryAt = millis() + 5000UL;
+  say("ADVERTISING %s, every %d units of 0.625 ms (asked as %d ms)  %s  (%s)", advOn ? "on" : "FAILED (it will be tried again in 5 s)", want * 1000 / 625, want,
       pairingOpen ? "pairing mode" : "bonded and awake", st.toString());
 }
 static void advStart() { advApply(true); }
+
+// ---------- what the stack itself is told about pairing (bench 3.4) ----------
+// Bench 3.3, test 8: a computer that claimed "no keyboard" completed a pairing WITHOUT the code while pairing mode
+// was open (H4). The sketch saw it only afterwards, deleted the bond and dropped the link. The Arduino library has
+// no switch for this, but the stack underneath has a security level that a sketch can set:
+//   pairing mode closed: level 1. The stack answers every pairing request with "pairing not supported", before
+//                        any key is exchanged. A bonded owner does not pair again, it only re-encrypts, so it is
+//                        not affected (to be shown on the board).
+//   pairing mode open:   level 4 and "Secure Connections only". The stack refuses the old (legacy) pairing and any
+//                        request that does not ask for protection against a man in the middle.
+// WHAT THIS DOES NOT DO: while pairing mode is open, a device that ASKS for that protection but claims it cannot
+// show or type a code still gets a pairing without the code from this stack (read from its source: it checks the
+// request's flag, not the method that results). Only a changed stack can refuse that. Test 8 shows which case is which.
+// Key y switches all of this off and on (and restarts), to compare.
+static int8_t policyNow = -1;                        // -1 not yet told, 0 closed, 1 open
+static void pairPolicy() {
+  if (!bleUp) return;
+  int8_t want = pairingOpen ? 1 : 0;
+  if (want == policyNow) return;
+  policyNow = want;
+  if (!keep.stackPolicy) {
+    ble_hs_cfg.sm_sec_lvl = 0; ble_hs_cfg.sm_sc_only = 0;
+    say("STACK POLICY off (key y): the stack is left as bench 3.3 had it; only the sketch refuses.");
+    return;
+  }
+  ble_hs_cfg.sm_sc_only = 1;
+  ble_hs_cfg.sm_sec_lvl = want ? 4 : 1;
+  say(want ? "STACK POLICY, pairing mode open: Secure Connections only, protection flag required (level 4). Legacy pairing and unprotected requests are refused by the stack."
+           : "STACK POLICY, pairing mode closed: the stack refuses EVERY pairing request (level 1). A bonded owner only re-encrypts.");
+}
+// A pairing attempt that did not prove the code, while pairing mode is open: counted once per link, three close
+// pairing mode for five minutes. Called on the stack's task: nothing is printed here.
+static void countFail(const BLEConnInfo& c, Link* L) {
+  if (!pairingOpen || !L || L->failCounted) return;
+  L->failCounted = true; failedTries = failedTries + 1;
+  post(BE_FAIL_COUNTED, &c, (uint16_t)failedTries);
+  if (failedTries >= 3) { pairingOpen = false; lockedUntil = millis() + 300000UL; infoWanted = true; post(BE_PAIR_LOCKED, &c); }
+}
 static void bleStart() {
   if (bleUp) { say("Bluetooth is already started."); return; }
   mem("before Bluetooth");
@@ -270,6 +323,7 @@ static void bleStart() {
   sec.setAuthenticationMode(true, true, true);                      // bond, passkey protection, LE Secure Connections
   sec.setRandomPassKey();
   sec.regenPassKeyOnConnect(true);                                  // a new passkey for every pairing
+  policyNow = -1;                                                   // (told to the stack once bleUp is set, at the end of this function)
   sec.onPassKeyDisplay([](const BLEConnInfo& c, uint32_t key) {
     if (!pairingOpen) {                                             // nobody opened pairing on the toy: the code is not shown and the link is dropped
       post(BE_PASSKEY_REFUSED, &c); dropConn = c.getHandle();
@@ -287,17 +341,14 @@ static void bleStart() {
       post(BE_PAIR_FAILED, &c);
       // One failed attempt is counted per attempt, while pairing mode is open: not per callback, and never for a
       // phone that tried while it was closed.
-      if (pairingOpen && L && !L->failCounted) {
-        L->failCounted = true; failedTries = failedTries + 1;
-        post(BE_FAIL_COUNTED, &c, (uint16_t)failedTries);
-        if (failedTries >= 3) { pairingOpen = false; lockedUntil = millis() + 300000UL; infoWanted = true; post(BE_PAIR_LOCKED, &c); }
-      }
+      countFail(c, L);
       dropConn = h; ownerCheckWanted = true;
       return;
     }
     post(BE_SECURED, &c, (uint16_t)c.getSecurityKeySize());
     if (!c.isAuthenticated()) {                                     // encrypted, but not by a passkey ("Just Works" or legacy)
       post(BE_BLOCK_H4, &c);
+      countFail(c, L);                                              // (bench 3.4) it did not prove the code: it counts as a failed attempt (in 3.3 it did not)
       dropAddr = c.getIdAddress(); dropBond = true; dropConn = h; ownerCheckWanted = true;
       return;
     }
@@ -370,6 +421,7 @@ static void bleStart() {
   st = server.start();
   if (!st) { say("THE SERVICE DID NOT START: %s", st.toString()); return; }
   bleUp = true; bleEverUp = true;
+  pairPolicy();
   BLE.getAdvertising().addServiceUUID(SVC_UUID);
   wakeAt = millis();
   say("OWNER: %s", ownerSet ? (ownerBondThere() ? "enrolled, and its bond is in the stack's store" : "enrolled, BUT ITS BOND IS NOT IN THE STACK'S STORE") : "none. Press p to open pairing mode.");
@@ -561,6 +613,7 @@ static void napTest() {                             // key s
     Serial.flush(); delay(200);
     napRun(naps, refused, firstErr);
     say("NAP TEST over (control): %d naps taken, %d refused (first error %d).", naps, refused, firstErr);
+    snprintf(lastSummary, sizeof(lastSummary), "nap control, over at %lu ms: %d naps taken, %d refused (first error %d)", (unsigned long)millis(), naps, refused, firstErr);
     mem("after the nap test");
     trailEnd();
     return;
@@ -599,7 +652,10 @@ static void napTest() {                             // key s
   trailStage(TS_STARTING);
   t0 = millis();
   bleStart();
-  say("BLUETOOTH %s, %lu ms after it was asked for.", bleUp ? "is back and advertising as after a wake" : "DID NOT COME BACK", millis() - t0);
+  unsigned long backMs = millis() - t0;
+  say("BLUETOOTH %s, %lu ms after it was asked for.", bleUp ? "is back and advertising as after a wake" : "DID NOT COME BACK", backMs);
+  snprintf(lastSummary, sizeof(lastSummary), "orderly nap, over at %lu ms: %d naps taken, %d refused (first error %d); Bluetooth stopped in %lu ms, %s in %lu ms",
+           (unsigned long)millis(), naps, refused, firstErr, lastStopMs, bleUp ? "back" : "NOT back", backMs);
   mem("Bluetooth started again");
   trailEnd();
   say("NAP TEST over (orderly). Now let the owner's phone come back: it should link with NO code asked for, and a fresh status should be answered. Then press i.");
@@ -615,6 +671,8 @@ static void napLive() {                             // key S, twice: the bench 3
   say("LIVE-RADIO NAP over: %d naps taken, %d refused (first error %d). Linked phones before %u, after %u. Advertising %s.", naps, refused, firstErr,
       (unsigned)before, (unsigned)after, (bleUp && BLE.getAdvertising().isAdvertising()) ? "on" : "off");
   if (bleUp) for (const BLEConnInfo& c : server.getConnections()) sayConn("STILL LINKED", c);
+  snprintf(lastSummary, sizeof(lastSummary), "live-radio nap, over at %lu ms: %d naps taken, %d refused (first error %d); linked before %u, after %u",
+           (unsigned long)millis(), naps, refused, firstErr, (unsigned)before, (unsigned)after);
   mem("after the live-radio nap");
   trailEnd();
 }
@@ -698,9 +756,9 @@ static void showEvent(const BenchEvent& e) {
     case BE_SECURED:    if (c) sayConn("SECURED", c); else say("SECURED  %s", was);
                         say("KEY SIZE %u bytes", (unsigned)e.v); hostStack("after pairing"); break;
     case BE_PAIR_FAILED: say("PAIRING FAILED  %s", was); hostStack("after a failed pairing"); break;
-    case BE_FAIL_COUNTED: say("FAILED ATTEMPT %u of 3 (a wrong code, a cancelled sheet and a timeout all look like this)", (unsigned)e.v); break;
+    case BE_FAIL_COUNTED: say("FAILED ATTEMPT %u of 3 (a wrong code, a cancelled sheet, a timeout, a pairing the stack refused, and a pairing that finished without the code all count)", (unsigned)e.v); break;
     case BE_PAIR_LOCKED: say("PAIRING CLOSED after three failed attempts. It cannot be opened for five minutes."); break;
-    case BE_BLOCK_H4:   say("BLOCKER (H4): a bond WITHOUT the passkey was completed by the stack. It is deleted and the link dropped, but it should never have been admitted.  %s", was); break;
+    case BE_BLOCK_H4:   say("BLOCKER (H4): a bond WITHOUT the passkey was completed by the stack. It is deleted and the link dropped, but it should never have been admitted.  Stack policy %s.  %s", keep.stackPolicy ? "ON" : "off", was); break;
     case BE_OWNER_LINK: say("OWNER's link is protected (its existing bond)"); hostStack("owner reconnected"); break;
     case BE_PAIRED:     say("PAIRED with the code. Pairing mode closes; this phone is the owner."); break;
     case BE_BLOCK_H9:   say("BLOCKER (H9): a passkey bond that is NOT the owner's was completed. Deleted, link dropped.  %s", was); break;
@@ -723,6 +781,7 @@ static bool bleStop() {
   drainEvents();                                    // what the callbacks noted on the way down
   memset(links, 0, sizeof(links));
   pkReady = false; pkCode = 0; wroteOut = wroteIn; dropConn = 0xFFFF; dropBond = false; ownerCheckWanted = false;
+  policyNow = -1; advMsNow = -1; advRetryAt = 0; lastStopMs = took;
   if (pairingOpen) { pairingOpen = false; say("PAIRING MODE closed: Bluetooth is stopping."); }
   int cs = (int)esp_bt_controller_get_status();
   bool off = !BLE.isInitialized() && cs != (int)ESP_BT_CONTROLLER_STATUS_ENABLED;
@@ -746,6 +805,7 @@ static void help() {
   Serial.println("  w  WiFi visit with a checked HTTPS request");
   Serial.println("  f  stand-in pictures on/off      m  memory now");
   Serial.println("  r  address private/public (restarts)    t  TX as proposed/plain (restarts)");
+  Serial.println("  y  stack policy on/off (restarts): on, the stack itself refuses pairing while pairing mode is closed, and legacy or unprotected pairing while it is open");
   Serial.println("  R  restart");
   Serial.println("  There is no key that sends on TX around the gate, and RX takes writes with response only.");
   Serial.println();
@@ -755,6 +815,9 @@ static void state() {
   say("STATE  %s  Bluetooth %s  advertising %d (asked as %d ms)  address %s  TX %s  owner %s  failed attempts %d%s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advMsNow,
       keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerSet ? "enrolled" : "none", (int)failedTries,
       (lockedUntil && (long)(lockedUntil - millis()) > 0) ? "  PAIRING LOCKED" : "");
+  if (bleUp) say("       really advertising now (asked of the library): %s; restarted after stopping by itself: %lu time(s)", BLE.getAdvertising().isAdvertising() ? "yes" : "no", (unsigned long)advRestarts);
+  say("       stack policy %s%s", keep.stackPolicy ? "ON" : "off (key y)", !bleUp ? "" : !keep.stackPolicy ? "" : policyNow == 1 ? ": open (level 4, Secure Connections only)" : ": closed (level 1, every pairing request refused)");
+  if (lastSummary[0]) say("       LAST TEST in this run: %s", lastSummary);
   for (auto& L : links) if (L.used) say("       handle %u  session %s  frames sent %u  last request id %ld", (unsigned)L.h, L.session ? "open" : "none", (unsigned)L.txMid, L.lastId);
   if (wroteLost) say("       RX frames lost before loop() could take them: %lu", (unsigned long)wroteLost);
   if (evLost) say("       notes from the stack lost because loop() was busy: %lu", (unsigned long)evLost);
@@ -803,7 +866,7 @@ static void key(char k) {
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
       if (ownerSet) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
       if (lockedUntil && (long)(lockedUntil - millis()) > 0) { say("PAIRING MODE stays closed: three attempts failed. %ld s to go.", (long)(lockedUntil - millis()) / 1000); break; }
-      pairingOpen = true; pairingOpenedAt = millis(); failedTries = 0; lockedUntil = 0; infoSet(); advApply(true);
+      pairingOpen = true; pairingOpenedAt = millis(); failedTries = 0; lockedUntil = 0; pairPolicy(); infoSet(); advApply(true);
       say("PAIRING MODE open for two minutes: a phone may pair with the code.");
       break;
     case 'h': if (bleUp) sleepHint(); break;
@@ -828,6 +891,7 @@ static void key(char k) {
       say("Stand-in pictures %s", frameOn ? "on: a line every 10 s" : "off"); break;
     case 'r': keep.privateAddr = !keep.privateAddr; restartWith(keep.privateAddr ? "Address: private." : "Address: public."); break;
     case 't': keep.txPlain = !keep.txPlain; restartWith(keep.txPlain ? "TX: plain." : "TX: as proposed."); break;
+    case 'y': keep.stackPolicy = !keep.stackPolicy; restartWith(keep.stackPolicy ? "Stack policy: ON." : "Stack policy: off (as bench 3.3)."); break;
     case 'R': restartWith("As asked."); break;
     default: break;
   }
@@ -837,7 +901,7 @@ void setup() {
   Serial.begin(115200);
   delay(1500);
   keptIntact = keep.magic == KEEP_MAGIC;
-  if (!keptIntact) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; }
+  if (!keptIntact) { keep.magic = KEEP_MAGIC; keep.privateAddr = 1; keep.txPlain = 0; keep.autoStart = 0; keep.stackPolicy = 1; }
   benchStore.begin("blebench", false);               // this sketch's own settings. It never opens the Companion's ("world")
   ownerSet = benchStore.getBytes("owner6", ownerAddr, 6) == 6;
   if (benchStore.isKey("owner")) benchStore.remove("owner");        // (bench 3 and 3.1 kept it as text)
@@ -869,6 +933,7 @@ void loop() {
     say("OWNER enrolled and stored."); hostStack("after enrollment");
   }
   if (infoWanted) { infoWanted = false; if (bleUp) infoSet(); }
+  pairPolicy();                                     // the stack is told whenever pairing mode opens or closes
   if (bleUp) {
     unsigned long now = millis();
     if (pairingOpen && now - pairingOpenedAt > 120000UL) { pairingOpen = false; infoSet(); say("PAIRING MODE closed: two minutes are up."); }
