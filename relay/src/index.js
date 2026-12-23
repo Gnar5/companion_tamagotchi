@@ -1,13 +1,17 @@
 // Companion relay: passes friend messages between companions in different homes, keeps an eye on how each unit
 // is doing, and (where switched on) gives each creature a voice: short lines and little tunes written by Claude.
 //
-// One endpoint, POST /sync, form-encoded. A companion calls it every minute or so while it is awake:
+// The main endpoint is POST /sync, form-encoded. A companion calls it every minute or so while it is awake:
 //   unit=774924&key=<16 hex>&name=Sam&pet=1&pal=0&out=123456:0,654321:6
 //   (from firmware v0.11) &pn=Biscuit   its creature's own name
 //                         &v=0.11.0&bt=80&ch=0&lv=5&up=42&rs=power%20on&sk=0.11.1   how the unit itself is doing:
 //                             version, battery percent (-1 = none), charging, level, minutes since it started, why
 //                             it last restarted, and an update it had to give up on
 //                         &tk=0         its owner has switched talking off: write nothing for it
+//   (from firmware v0.11.20) &sc=0&ht=5&bs=120   its house card, so a friend's creature can come to visit: the
+//                             scene its world is in (0 to 15), the hat it has on (0 to 63) and its best hop score
+//                             (0 to 9999). A unit that sends sc has a card. One that is missing or out of range is
+//                             treated as not sent, and the rest of the call goes ahead as before.
 //   (optional) &wi=3&wp=2&wh=1&ctx=pet:kitten;pep:Steady;fav:rain;mood:happy;wx:clear;hour:14;scene:desert;lv:5
 //              ctx may also carry ev:<thing>~<thing>~... (what just happened to it, newest first) and day:<days it has been around>
 // The relay checks the unit, saves its name and creature, stores what it sends, and answers in plain lines
@@ -15,12 +19,27 @@
 //   ok
 //   f <unit> <pet> <pal> <name>              one line per friend in the group (never the caller itself)
 //   n <unit> <creature's name>               after that friend's f line, if its creature has been named
+//   c <unit> <scene> <level> <hat> <best>    after those, that friend's house card, if it has one. Only a caller
+//                                             that sent sc itself is told (so answers to older firmware do not grow)
+//   p <count>                                 how many other units of the group are in the meeting place right now
+//                                             (heard from there in the last 60 seconds). Only for a caller that sent
+//                                             sc, and only when it is more than none
 //   w <from> <kind> <age> [title|hz:ms,...]   one line per message waiting for the caller (then gone); a song
 //                                             can carry its tune
 //   t i <text> / t p <text>                   lines to say now and then (i) or when tapped (p), if asked for
 //   h <title>|hz:ms,...                       a tune to hum, if asked for
 //   r <from> <kind> <text>                    what it says about a message that just arrived
 // Errors answer one line: "err <why>" with status 400 or 403.
+//
+// POST /meet (firmware v0.11.20 on) is the meeting place: one shared place where the creatures of everyone in the
+// group who has it open right now are together. A companion calls it every 4 seconds or so while the place is open:
+//   unit=774924&key=<16 hex>&x=120&e=1&n=7      where its creature stands (0 to 239), the last thing it did (a
+//                                               message kind, 0 to 6) and a counter that goes up with each new thing
+//   ...&bye=1                                    it has left
+// and is told who else is there: "ok", then up to six lines, the most recently heard from first:
+//   m <unit> <pet> <pal> <hat> <x> <e> <n> <age>   age: seconds since that unit was heard from
+// See meet() below.
+//
 // Firmware ignores any line it does not know, so new kinds of line can be added here without breaking older units;
 // and every field after pal is optional, so older firmware keeps working unchanged.
 //
@@ -43,6 +62,10 @@
 //
 // Message kinds are numbers: 0 wave, 1 heart, 2 fart, 3 flowers, 4 ball, 5 snack, 6 song. Kinds up to MAX_KIND
 // are accepted, so new kinds can arrive later with a firmware update alone.
+// From firmware v0.11.20 a visit to a friend's house is a message too: 7 came by and left nothing, and 8 to 14 came
+// by and left a wave, a heart, a fart, flowers, a ball, a snack or a song (8 plus that thing's own number). They are
+// passed on like any other, under the same limits. The voice has no names for them: it says nothing about a visit,
+// and a visit that leaves a song carries no written tune (the toy plays its own).
 
 const MAX_KIND = 31;
 const MAX_OUT = 5;          // messages accepted per sync
@@ -58,6 +81,11 @@ const RECENT_LINES = 12;    // of those, how many the model sees each time
 const LOOK_BACK = 30;       // and how many are searched for words it keeps coming back to
 const SPARE = 2;            // extra lines asked of the model, since some will not pass the checks
 const KIND_SONG = 6;
+const MEET_SHOWN = 20;      // the meeting place: a unit heard from this many seconds ago or less is shown to the others,
+const MEET_COUNTED = 60;    // one heard from this many seconds ago or less counts as there ("p"), and after that what
+                            // the relay holds about its time in the place is forgotten,
+const MEET_MOST = 6;        // an answer lists at most this many others (the firmware shows six),
+const MEET_WRITE_EVERY = 2; // and a unit's place in it is written to the database at most once in this many seconds
 const PETS = ["dinosaur", "sasquatch", "axolotl", "kitten"];
 const KINDS = ["wave", "heart", "fart", "flowers", "ball", "snack", "song"];
 const aKind = (kind) => (/^[aeiou]/.test(kind) ? "an " : "a ") + kind;   // "a kitten", "an axolotl"
@@ -83,10 +111,28 @@ const UNIT_COLUMNS = [
   ["up", "INTEGER NOT NULL DEFAULT 0"],       // minutes since it last started
   ["rs", "TEXT NOT NULL DEFAULT ''"],         // why it last restarted
   ["skip", "TEXT NOT NULL DEFAULT ''"],       // an update it gave up on after it would not start
+  // Added Dec 23, 2026, for firmware v0.11.20. A unit's house card:
+  ["sc", "INTEGER NOT NULL DEFAULT -1"],      // the scene its world is in (-1 = it has no card: older firmware)
+  ["ht", "INTEGER NOT NULL DEFAULT 0"],       // the hat it has on
+  ["bs", "INTEGER NOT NULL DEFAULT 0"],       // its best hop score
+  // and its place in the meeting place. These five are all the relay keeps about that, and there is no history:
+  ["meet_at", "INTEGER NOT NULL DEFAULT 0"],  // when it was last heard from there (0 = it is not there)
+  ["meet_x", "INTEGER NOT NULL DEFAULT 0"],   // where its creature stands, across the 240-wide canvas
+  ["meet_e", "INTEGER NOT NULL DEFAULT 0"],   // the last thing it did there, as a message kind
+  ["meet_n", "INTEGER NOT NULL DEFAULT 0"],   // a counter that goes up with each new thing it does
+  ["meet_w", "INTEGER NOT NULL DEFAULT 0"],   // when the relay last wrote the four above (to keep to one write in 2 seconds)
 ];
 
 function reply(text, status = 200) {
   return new Response(text, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+}
+
+// A whole number from lo to hi, written in digits and nothing else; anything else (missing, a minus sign, letters,
+// too big) is -1, "not sent". For the fields added with firmware v0.11.20.
+function whole(s, lo, hi) {
+  if (typeof s !== "string" || !/^\d{1,6}$/.test(s)) return -1;
+  const v = parseInt(s, 10);
+  return v >= lo && v <= hi ? v : -1;
 }
 
 // Names come from the owner's setup page. Keep them short and on one line.
@@ -420,12 +466,73 @@ function where(request, env) {
   return reply(`ok\np ${tenth(la)} ${tenth(lo)} ${region}\n`);
 }
 
+// ---------- The meeting place ----------
+// What the relay holds about a unit's time in the meeting place is forgotten once that unit has not been heard from
+// there for MEET_COUNTED seconds. The relay only runs when a unit calls, so this happens at the first call from any
+// unit, to /sync or /meet, after that. (rows: unit rows just read, with meet_w. Nothing is written unless one of
+// them is due.)
+async function forgetLeft(db, rows, now) {
+  if (!rows.some((r) => r && r.meet_w && now - r.meet_w > MEET_COUNTED)) return;
+  await db.prepare("UPDATE units SET meet_at = 0, meet_x = 0, meet_e = 0, meet_n = 0, meet_w = 0 WHERE meet_w != 0 AND meet_w < ?")
+    .bind(now - MEET_COUNTED).run();
+}
+
+// POST /meet. The unit and its key are checked as /sync checks them, in the same order and with the same answers,
+// with one difference: /meet never enrols a unit and never sets a key. A unit the relay has not seen is refused like
+// a wrong key (it must call /sync first).
+// It asks nothing of the AI service and writes nothing to the lines log. All it stores is the caller's place (the
+// five meet_ columns of its row), and that at most once in MEET_WRITE_EVERY seconds: a call that comes sooner is
+// still answered, from what is stored. The one exception is bye=1, which takes the unit out of the place at once.
+// x, e and n: a whole number in range is taken; anything else is treated as not sent, and what the relay holds for
+// that unit stays as it is (0 for a unit that is not there yet).
+async function meet(request, env) {
+  if (request.method !== "POST") return reply("err use POST\n", 405);
+  const body = await request.text();
+  if (body.length > 2000) return reply("err too long\n", 400);
+  const f = new URLSearchParams(body);
+  const unit = (f.get("unit") || "").toUpperCase();
+  const key = (f.get("key") || "").toLowerCase();
+  if (!/^[0-9A-F]{6}$/.test(unit)) return reply("err bad unit\n", 400);
+  if (!/^[0-9a-f]{16,64}$/.test(key)) return reply("err bad key\n", 400);
+
+  const db = env.DB;
+  await ensureSchema(db);
+  const cfg = await loadSettings(db, env);
+  if (!cfg.group.includes(unit)) return reply("err not in the group\n", 403);
+  const all = await db.prepare("SELECT id, key, pet, pal, ht, meet_at, meet_x, meet_e, meet_n, meet_w FROM units").all();
+  const units = all.results || [];
+  const me = units.find((r) => r.id === unit);
+  if (!me || me.key !== key) return reply("err wrong key\n", 403);
+
+  const now = Math.floor(Date.now() / 1000);
+  const since = (at) => now - at;
+  if (f.get("bye") === "1") {
+    if (me.meet_at) await db.prepare("UPDATE units SET meet_at = 0, meet_x = 0, meet_e = 0, meet_n = 0, meet_w = ? WHERE id = ? AND meet_at != 0").bind(now, unit).run();
+  } else if (since(me.meet_w) >= MEET_WRITE_EVERY || since(me.meet_w) < 0) {   // (or a time from the future: a clock was wrong once)
+    const there = me.meet_at > 0 && since(me.meet_at) <= MEET_COUNTED;        // what is held for it still stands
+    const x = whole(f.get("x"), 0, 239), e = whole(f.get("e"), 0, KINDS.length - 1), n = whole(f.get("n"), 0, 255);
+    const keep = (v, held) => (v >= 0 ? v : there ? held : 0);
+    // (the condition is checked again by the database, so two calls at the same moment cannot both write)
+    await db.prepare("UPDATE units SET meet_at = ?, meet_x = ?, meet_e = ?, meet_n = ?, meet_w = ? WHERE id = ? AND (meet_w <= ? OR meet_w > ?)")
+      .bind(now, keep(x, me.meet_x), keep(e, me.meet_e), keep(n, me.meet_n), now, unit, now - MEET_WRITE_EVERY, now).run();
+  }
+  await forgetLeft(db, units.filter((r) => r.id !== unit), now);
+
+  // Who else is there: the other units of the group heard from in the last MEET_SHOWN seconds, the latest first
+  const others = units.filter((r) => r.id !== unit && cfg.group.includes(r.id) && r.meet_at > 0 && since(r.meet_at) <= MEET_SHOWN)
+    .sort((a, b) => b.meet_at - a.meet_at || (a.id < b.id ? -1 : 1)).slice(0, MEET_MOST);
+  let text = "ok\n";
+  for (const r of others) text += `m ${r.id} ${r.pet} ${r.pal} ${r.ht} ${r.meet_x} ${r.meet_e} ${r.meet_n} ${Math.max(0, since(r.meet_at))}\n`;
+  return reply(text);
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (url.pathname === "/" && request.method === "GET") return reply("companion relay ok\n");
     if (url.pathname === "/where") return request.method === "GET" ? where(request, env) : reply("err use GET\n", 405);
     if (env.FAKE_MODEL && url.pathname === "/__last_model_request") return reply(JSON.stringify(lastModelRequest) + "\n");   // (the local tests only)
+    if (url.pathname === "/meet") return meet(request, env);
     if (url.pathname !== "/sync") return reply("err not found\n", 404);
     if (request.method !== "POST") return reply("err use POST\n", 405);
 
@@ -454,18 +561,23 @@ export default {
     const bat = num("bt", -1, 100, -1), chg = num("ch", 0, 1, 0), lv = num("lv", 0, 99, 0), up = num("up", 0, 100000000, 0);
     const rs = cleanName(f.get("rs"), 48), skip = /^[\d.]{1,12}$/.test(f.get("sk") || "") ? f.get("sk") : "";
     const wantsTalk = f.get("tk") === "0" ? 0 : 1;        // its owner's own switch
+    // Its house card (firmware v0.11.20 on; older firmware sends none of this). A unit has a card when its latest
+    // call carried a scene: like its name and its report above, the card is whatever it last said, so a unit that
+    // goes back to older firmware stops having one.
+    const sc = whole(f.get("sc"), 0, 15), ht = Math.max(0, whole(f.get("ht"), 0, 63)), bs = Math.max(0, whole(f.get("bs"), 0, 9999));
+    const card = sc >= 0;                                  // this caller knows the lines added with v0.11.20
 
     // Trust on first use: the first key seen for a unit ID is the only one accepted from then on.
     // The insert is a no-op if the unit already has a row, so two first calls at once cannot both win.
     await db.prepare("INSERT OR IGNORE INTO units (id, key, name, pet, pal, seen) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(unit, key, name, pet, pal, now).run();
-    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at, talk FROM units WHERE id = ?").bind(unit).first();
+    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at, talk, meet_w FROM units WHERE id = ?").bind(unit).first();
     if (!me || me.key !== key) return reply("err wrong key\n", 403);
     // Its owner has just switched talking off: the lines written for it and kept here (to avoid repeats, and the
     // ones turned down) are deleted. Nothing on the toy is touched: what it already holds is its own.
     if (!wantsTalk && me.talk !== 0) await db.prepare("DELETE FROM lines WHERE unit = ?").bind(unit).run();
-    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ? WHERE id = ?")
-      .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, unit).run();
+    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ?, sc = ?, ht = ?, bs = ? WHERE id = ?")
+      .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, sc, ht, bs, unit).run();
 
     // What goes out (checked now, stored below once any song has its tune)
     const outgoing = [];
@@ -489,8 +601,13 @@ export default {
     await db.prepare("DELETE FROM waves WHERE at < ?").bind(now - KEEP_DAYS * 86400).run();
     const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n ASC LIMIT ?").bind(unit, MAX_DELIVER).all();
     const rows = inbox.results || [];
-    const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk FROM units WHERE id != ? ORDER BY id").bind(unit).all();
+    const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk, lv, sc, ht, bs, meet_at, meet_w FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
+    await forgetLeft(db, [me, ...(friends.results || [])], now);
+    // What its creature may say something about: the last four arrivals. A caller on firmware v0.11.20 (it sent sc)
+    // can be handed visits, kinds the voice has no name for, and nothing is said about those. For older firmware
+    // nothing changes: it shows a kind it does not know as a wave, and is still given a line about a wave.
+    const reacted = (card ? rows.filter((r) => r.kind >= 0 && r.kind < KINDS.length) : rows).slice(-4);
     // How a friend is described to the model (Dec 21, 2026): by its creature, "Biscuit the kitten" or "a kitten", and
     // NEVER by its owner's name: a person's name is not sent to the AI service on somebody else's account. A friend
     // whose owner has switched talking off ("Let it talk" unticked: its unit sends tk=0) is not described at all: it
@@ -537,7 +654,7 @@ export default {
         tap: asked.tap ? asked.tap + SPARE : 0,
         hum: f.get("wh") === "1" ? 1 : 0,
         songs: outgoing.filter((o) => o.kind === KIND_SONG).length,
-        reactions: rows.slice(-4).map((r) => ({ from: who(r.src), kind: KINDS[r.kind] || "wave" })),
+        reactions: reacted.map((r) => ({ from: who(r.src), kind: KINDS[r.kind] || "wave" })),
       };
       if (want.idle || want.tap || want.hum || want.songs || want.reactions.length) {
         const ctx = parseCtx(f.get("ctx"), names);
@@ -586,7 +703,11 @@ export default {
     for (const r of roster) {
       text += `f ${r.id} ${r.pet} ${r.pal} ${r.name}\n`;
       if (r.pname) text += `n ${r.id} ${r.pname}\n`;
+      if (card && r.sc >= 0) text += `c ${r.id} ${r.sc} ${r.lv} ${r.ht} ${r.bs}\n`;
     }
+    // Who is in the meeting place (never the caller itself)
+    const inPlace = roster.filter((r) => r.meet_at > 0 && now - r.meet_at <= MEET_COUNTED).length;
+    if (card && inPlace) text += `p ${inPlace}\n`;
     // (a unit without the voice, whether its owner switched talking off or it is switched off here, gets nothing the
     // model wrote: its songs arrive without the written title and tune, and the toy plays one of its own)
     const heard = !!wantsTalk && talkOn(env, cfg, unit);
@@ -608,7 +729,6 @@ export default {
       for (const c of tap) if (ok.has(c)) { text += `t p ${c}\n`; kept.push(["p", c]); }
       const hum = cleanTune(talk.hum, names);
       if (hum) { text += `h ${hum}\n`; kept.push(["h", hum.split("|")[0]]); }
-      const reacted = rows.slice(-4);
       (Array.isArray(talk.reactions) ? talk.reactions : []).slice(0, reacted.length).forEach((l, i) => {
         const [c, why] = speakable(l, null, null, names);
         if (c) { text += `r ${reacted[i].src} ${reacted[i].kind} ${c}\n`; kept.push(["r", c]); }
