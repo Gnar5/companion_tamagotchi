@@ -363,7 +363,7 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT };   // UI_VISIT (v0.11.20): at a friend's house
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT, UI_MEET };   // (v0.11.20) UI_VISIT: at a friend's house; UI_MEET: the meeting place
 struct Btn { int x, y, w, h; };
 struct Target { int16_t x, y, w, h; uint8_t id; };   // something on the screen that answers a tap: its box and which one it is
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
@@ -3808,6 +3808,23 @@ void leaveVisit(unsigned long now);
 void updateVisit(float dt, unsigned long now);
 void drawVisit(unsigned long now);
 void visitTap(float x, float y, unsigned long now);
+// The meeting place, part C (v0.11.20): one shared place where the creatures of everyone who is there right now are together.
+// While it is open the toy asks the relay every few seconds who is here (POST /meet) and says where it is and what it just did.
+#define VISITS_ON 1                                    // 0 takes the house button off the friend's page
+#define MEET_ON   1                                    // 0 takes away every way into the meeting place
+#define MEET_MAX  6                                    // other creatures shown at once
+#define MEET_POLL_MS 4000UL
+struct MeetGuest { char id[8]; uint8_t pet, pal, hat; uint8_t x; uint8_t emote, n; uint16_t age; };   // emote: a MsgKind; n: counts up with each one; age: seconds since it was heard from
+extern MeetGuest netMeet[MEET_MAX];                    // handed over by the internet task
+extern volatile int netMeetN;                          // -1: that request failed
+extern volatile bool wantMeetResults;
+extern volatile int netMeetHere;                       // from an ordinary sync's "p" line: how many friends are in the meeting place now
+void enterMeet(unsigned long now);
+void leaveMeet(unsigned long now);
+void updateMeet(float dt, unsigned long now);
+void drawMeet(unsigned long now);
+void meetTap(float x, float y, unsigned long now);
+bool meetSync();                                       // one POST /meet; runs on the internet task, WiFi already up
 const char* MSG_NAME[MK_COUNT]  = { "wave", "heart", "fart", "flowers", "ball", "snack", "song" };
 const char* MSG_LABEL[MK_COUNT] = { "Wave", "Love", "Fart", "Flowers", "Ball", "Snack", "Song" };
 const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!", "sent flowers!", "sent a ball!", "sent a snack!", "sent a song!" };
@@ -4848,6 +4865,11 @@ void drawSay(unsigned long now) {
 }
 void sfxSong() { beep(523, 120); beep(659, 120); beep(784, 120); beep(659, 120); beep(880, 240); }
 
+// ---- VISITS, part A (data): begin ----
+void queueVisit(int gift, unsigned long now) { (void)gift; (void)now; }
+void visitArrive(unsigned long now) { (void)now; }
+// ---- VISITS, part A (data): end ----
+
 // Something that came in, arriving on screen once the paper plane lands
 void waveArrive(unsigned long now) {
   char who[28], msg[64];
@@ -5281,6 +5303,27 @@ void drawBar(int y, Icon ic, float value, Col c) {
   if (w >= 5) fRR(72, y - 5, w, 11, 5, c);
 }
 
+// ---- VISITS, part B (screens): begin ----
+void enterVisit(unsigned long now) { (void)now; }
+void leaveVisit(unsigned long now) { (void)now; ui = UI_WORLD; }
+void updateVisit(float dt, unsigned long now) { (void)dt; (void)now; }
+void drawVisit(unsigned long now) { (void)now; }
+void visitTap(float x, float y, unsigned long now) { (void)x; (void)y; leaveVisit(now); }
+// ---- VISITS, part B (screens): end ----
+
+// ---- MEETING PLACE, part C: begin ----
+MeetGuest netMeet[MEET_MAX];
+volatile int netMeetN = 0;
+volatile bool wantMeetResults = false;
+volatile int netMeetHere = 0;
+void enterMeet(unsigned long now) { (void)now; }
+void leaveMeet(unsigned long now) { (void)now; ui = UI_WORLD; }
+void updateMeet(float dt, unsigned long now) { (void)dt; (void)now; }
+void drawMeet(unsigned long now) { (void)now; }
+void meetTap(float x, float y, unsigned long now) { (void)x; (void)y; leaveMeet(now); }
+bool meetSync() { return false; }
+// ---- MEETING PLACE, part C: end ----
+
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
 void savePowerNote();
 
@@ -5461,11 +5504,12 @@ void drawCards(unsigned long now) {
 // them to 30 a second). Serial key P prints the figures and starts them over. Nothing else reads them.
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
-#define PACE_SLOTS 9                   // the eight screens, and "a card moving"
+#define PACE_SLOTS 11                  // the ten screens, and "a card moving"
 struct Pace { uint32_t n, sum, unsent, rows, nOn, sumOn; uint16_t worst; uint64_t part[PP_COUNT]; };   // (nOn, sumOn: the pictures drawn with the WiFi radio on)
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
-static const char* const SCREEN_NAME[8] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send" };
+static const char* const SCREEN_NAME[10] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send",
+                                              "a friend's house", "the meeting place" };
 // (v0.11.13) The bench's touch tally: what the touch chip said and what was made of it, counted since P was last
 // pressed; and, with serial key 3, every touch printed as it happens. These only count and print: nothing is
 // decided by them. A finished touch is exactly one of a tap, a swipe, a long press or petting.
@@ -5490,7 +5534,7 @@ void pacePrint() {
                 rowsOn ? ", changed rows only" : stripsOn ? ", the whole picture every time (key 2)" : " (key 1)", hideOn && stillOn ? "" : " The shortcuts behind full cards are off (key 4).");
   for (int i = 0; i < PACE_SLOTS; i++) {
     if (!pace[i].n) continue;
-    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures", i < 8 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
+    Serial.printf("  %s: %lu ms on average, %u at most, over %lu pictures", i < PACE_SLOTS - 1 ? SCREEN_NAME[i] : "a card moving", (unsigned long)(pace[i].sum / pace[i].n), (unsigned)pace[i].worst, (unsigned long)pace[i].n);
     if (pace[i].unsent) Serial.printf(rowsOn && rollRows ? " (in %lu of them nothing had changed: only the rows that go every time were sent)" : " (%lu of them not sent again: nothing had changed)", (unsigned long)pace[i].unsent);
     if (rowsOn) Serial.printf("; %lu of the glass's %d rows sent per picture", (unsigned long)(pace[i].rows / pace[i].n), OUT_PX);
     Serial.println();
@@ -5528,6 +5572,8 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_FRIENDS) { friendsTap(x, y, now); return; }
   if (ui == UI_THREAD) { threadTap(x, y, now); return; }
   if (ui == UI_SEND) { sendTap(x, y, now); return; }
+  if (ui == UI_VISIT) { visitTap(x, y, now); return; }
+  if (ui == UI_MEET) { meetTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (nubShown() && y > 204 && fabsf(x - 120) < 30) {                  // the nub: the menu, without the hold
@@ -5711,7 +5757,7 @@ void updateTouch(unsigned long now) {
     tp.lastSeen = now; lastTouchAt = now;
     if (!tp.down) {
       touchTally.downs++;
-      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui & 7]);
+      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
       tp.onPet = onCreature(wx, wy, 40);
@@ -5747,7 +5793,7 @@ void updateTouch(unsigned long now) {
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
     touchTally.quick++;
-    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui & 7]);
+    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
     friendTrySoon(now, true);
     lastTouchAt = now;
     if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
@@ -7616,6 +7662,8 @@ void loop() {
   updateBuddy(dt, now);
   hideTick(now);
   if (ui == UI_HOUSE) updateRoom(dt, now);
+  if (ui == UI_VISIT) updateVisit(dt, now);
+  if (ui == UI_MEET) updateMeet(dt, now);
   waveTick(dt, now);
   talkTick(now);
   diaryTick(now);
@@ -7625,6 +7673,8 @@ void loop() {
 
   bool hidden = false;                                   // (v0.11.14) is this picture a card that covers the whole glass?
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); paceMark(PP_SCENE); }
+  else if (ui == UI_VISIT) { drawVisit(now); updateFx(dt); paceMark(PP_SCENE); }
+  else if (ui == UI_MEET) { drawMeet(now); updateFx(dt); paceMark(PP_SCENE); }
   else {
   hidden = hideOn && worldHidden(now);
   drawOff = hidden;                                      // then the world is worked out but not painted

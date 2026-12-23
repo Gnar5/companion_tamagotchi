@@ -67,3 +67,51 @@ c <id> <scene> <level> <hat> <best>
 
 Parties, bringing finds, "asleep because it is night there", scrapbook pages (the diary records the visit, so
 the page can be made when the scrapbook ships), a replay inside the room.
+
+# The meeting place (v0.11.20): the contract
+
+One shared place. Everyone in the friends group who has it open right now sees everyone else's creature there,
+a few seconds behind. It needs both toys awake and on WiFi. It has no level.
+
+## `POST /meet` (while the place is open, every 4 seconds or so)
+
+Form fields:
+
+| Field | Meaning | Range |
+|---|---|---|
+| `unit`, `key` | As for `/sync`: the unit must be in the group and the key must match the one the relay holds. A unit the relay has never seen is refused (it must `/sync` first) | |
+| `x` | Where its creature stands, across the 240-wide canvas | 0 to 239 |
+| `e` | The last thing it did, as a message kind (0 wave, 1 heart, 2 fart, 3 flowers, 4 ball, 5 snack, 6 song) | 0 to 6 |
+| `n` | A counter that goes up by one with each new thing it does, wrapping at 255 | 0 to 255 |
+| `bye` | `1` when it leaves: it is no longer there | |
+
+Reply: `ok`, then one line for each other unit of the group heard from in the last 20 seconds, at most 6,
+most recently heard first:
+
+```
+m <id> <pet> <pal> <hat> <x> <e> <n> <age>
+```
+
+`pet`, `pal` and `hat` are what that unit last told `/sync`. `age` is whole seconds since it was heard from.
+A missing value is sent as 0. Errors are a status other than 200 and a first line that does not start `ok`.
+
+- The relay keeps, per unit: when it was last heard from in the place, `x`, `e`, `n`. Nothing else, no history.
+- It writes to the database at most once every 2 seconds per unit; a faster call is still answered.
+- It calls no AI model and logs no line for `/meet`.
+- A toy plays another creature's `e` once each time that creature's `n` changes.
+
+## Who is there, told on an ordinary `/sync`
+
+One more reply line, only for a unit whose sync carried `sc`, and only when the count is above zero:
+
+```
+p <count>
+```
+
+`count` is how many other units of the group were heard from in the meeting place in the last 60 seconds. The
+toy shows a small picture in the world while it is above zero. A sync without the line means nobody is there.
+
+## What newly leaves a toy
+
+That it has the meeting place open right now, where its creature stands in it, and the last thing it did there.
+Only the closed friends group can see it, and it is forgotten 60 seconds after the toy leaves.
