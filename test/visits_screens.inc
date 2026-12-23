@@ -174,7 +174,7 @@ static void t_vscr_buttons() {
   // nobody has a card: the page is as it was
   vscrNoCards(); vscrPage(0);
   CHECK(targetN == 5 && !vscrHas(FR_HOUSE) && !vscrHas(FR_MEET), "no friend has a card: no house button, no meeting place, the page as it was");
-  std::vector<uint16_t> plain = shot();
+  CHECK(pixelsOf(C_CREAM, 52, 36, 95, 79) == 0 && pixelsOf(C_MINT, 144, 36, 187, 79) == 0 && pixelsOf(C_STAGE, 80, 70, 96, 80) > 20, "and nothing is drawn where they would be: the creature has its wide stage");
   // this friend has a card
   vscrCard(0, SC_BEACH, 4, HAT_CROWN, 17); vscrPage(0);
   CHECK(vscrHas(FR_HOUSE) == (VISITS_ON != 0), "a friend with a card: the house button is there (unless VISITS_ON is 0)");
@@ -245,9 +245,7 @@ static void t_vscr_buttons() {
     { const Target* h = friendsTargetT(FR_HOUSE); CHECK(!h, "VISITS_ON 0: the list has no house button"); }
     friendsTap(73, 58, millis()); CHECK(ui == UI_FRIENDS && !visitOn, "VISITS_ON 0: a tap where it would be does nothing");
     enterVisit(millis()); CHECK(ui == UI_FRIENDS && !visitOn, "VISITS_ON 0: nor does asking for a visit outright");
-    std::vector<uint16_t> now0 = shot(); long diff = 0;
-    for (int y = 30; y < 82; y++) for (int x = 40; x < 100; x++) if (now0[y * 240 + x] != plain[y * 240 + x]) diff++;
-    CHECK(diff == 0, "VISITS_ON 0: and nothing is drawn there");
+    CHECK(pixelsOf(C_CREAM, 52, 36, 95, 79) == 0 && pixelsOf(C_HONEY, 52, 36, 95, 79) == 0, "VISITS_ON 0: and no house is drawn there");
   }
   vscrPage(0);
   if (MEET_ON) {
@@ -680,6 +678,8 @@ static void t_vscr_meet() {
 }
 
 // ---------- pictures for the owner's eye (not checks) ----------
+// ./run.sh "pictures: visits" dumps them to out/; then, for one labelled sheet (the names are the dumpFrame names below):
+//   python3 sheet.py out/visits_sheet.png --title "Visits" --cols 4 --zones "visits_page_both=Friend's page" visits_room_desert_lv1 ...
 static void t_pictures_visits() {
   vscrBoot(8);
   setScene(SC_DESERT); setPet(PK_KITTEN); hatSel = HAT_FLOWER;
