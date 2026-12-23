@@ -1,0 +1,106 @@
+# Builds the Bluetooth bench sketch with the H4 patch and proves, on every change, that the build is the one
+# intended: the right core, the right source, the patched file in place of the library's own. It publishes
+# nothing, keeps no built file, and has no part in over-the-air updates or in the toy's firmware.
+# What the patch is, and what to do when any check here fails: bench/h4/README.md.
+name: Bench H4
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'bench/h4/**'
+      - 'bench/ble_bench/**'
+      - '.github/workflows/bench-h4.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-h4
+  cancel-in-progress: true
+
+env:
+  # The firmware's board settings and core (see firmware.yml and bench.yml). Keep the three files the same.
+  FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
+  CORE_VERSION: "4.0.0"
+  # The Bluetooth stack's source revision inside that core (bench/h4/check_pins.py holds the same value and checks it).
+  NIMBLE_REV: 544bb668add673bc8ab66877773cfa86067df1ea
+  # The patched pairing file that staging must produce from that source, byte for byte.
+  PATCHED_SM_SHA256: 5c0bf5c07545b6499277f6585070eafd4c8828d7d84e72baf8f02c632e671f89
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The copied files are the ones that were reviewed
+        run: cd bench/h4 && sha256sum -c MANIFEST.sha256
+
+      - uses: arduino/setup-arduino-cli@v2
+
+      - name: Use the firmware build's saved copy of the ESP32 core, if there is one
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.arduino15
+            ~/Arduino/libraries
+          key: arduino-esp32-${{ env.CORE_VERSION }}-v1
+
+      - name: Install the ESP32 core
+        run: |
+          arduino-cli config init --overwrite
+          arduino-cli config set board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+          arduino-cli core update-index
+          arduino-cli core install "esp32:esp32@$CORE_VERSION"
+          arduino-cli core list
+
+      - name: Fetch the stack's source at the pinned revision
+        run: |
+          mkdir -p "$RUNNER_TEMP/esp-nimble" && cd "$RUNNER_TEMP/esp-nimble"
+          git init -q && git remote add origin https://github.com/espressif/esp-nimble.git
+          git fetch -q --depth 1 origin "$NIMBLE_REV"
+          git checkout -q FETCH_HEAD
+          git rev-parse HEAD
+
+      - name: What is installed (report only)
+        run: python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble" --report
+
+      - name: The guard's decisions, checked without a radio
+        run: |
+          python3 -B bench/h4/check.py "$RUNNER_TEMP/esp-nimble"
+          python3 -B bench/h4/more_cases.py "$RUNNER_TEMP/esp-nimble"
+
+      - name: Stage the patched sketch
+        run: |
+          python3 -B bench/h4/stage.py "$RUNNER_TEMP/esp-nimble" bench/ble_bench/ble_bench.ino "$RUNNER_TEMP/candidate"
+          echo "$PATCHED_SM_SHA256  $RUNNER_TEMP/candidate/ble_bench/ble_sm.c" | sha256sum -c
+          diff <(git -C "$RUNNER_TEMP/esp-nimble" show HEAD:nimble/host/src/ble_sm.c) "$RUNNER_TEMP/candidate/ble_bench/ble_sm.c" || true
+
+      - name: Compile the patched sketch
+        run: |
+          INC="-I$RUNNER_TEMP/esp-nimble/nimble/host/src"
+          arduino-cli compile --fqbn "$FQBN" --warnings default --build-path "$RUNNER_TEMP/build-h4" \
+            --build-property "compiler.c.extra_flags=$INC" --build-property "compiler.cpp.extra_flags=$INC" \
+            "$RUNNER_TEMP/candidate/ble_bench"
+          SIZE=$(stat -c %s "$RUNNER_TEMP/build-h4/ble_bench.ino.bin")
+          echo "bench 3.5 + H4-dev1: $SIZE bytes, $((SIZE * 100 / 3145728))% of a 3 MB app slot" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The patched file took the place of the library's own
+        run: |
+          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp*-elf-nm' -type f | head -1)
+          echo "nm: $NM"
+          python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-h4" "$NM" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The same check refuses an unpatched build
+        run: |
+          arduino-cli compile --fqbn "$FQBN" --warnings default --build-path "$RUNNER_TEMP/build-stock" bench/ble_bench
+          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp*-elf-nm' -type f | head -1)
+          if python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-stock" "$NM"; then
+            echo "The link check passed an UNPATCHED build: it proves nothing. Stop." ; exit 1
+          fi
+          echo "Refused, as it must be." | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: The core is exactly the one the patch was made for
+        run: python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble"
