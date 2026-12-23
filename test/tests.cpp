@@ -49,7 +49,7 @@ static long sentAll() { return sim::frames + sim::bands; }
 // For the checks that are about whole pictures (how a picture is cut into strips, what a whole one costs): every
 // picture whole, as serial key 2 has it
 static void wholePictures() { rowsOn = false; rowsKnown = false; }
-static void netMirror() { if (netJob == 1) { bool ok = refreshFromInternet(); netJob = ok ? 2 : 3; } }   // what netTask does
+static void netMirror() { if (netJob == 1) { bool ok = netMeetJob ? meetSync() : refreshFromInternet(); netJob = ok ? 2 : 3; } }   // what netTask does
 static bool run(unsigned long ms) {
   if (halted) return false;
   unsigned long end = sim::ms + ms;
