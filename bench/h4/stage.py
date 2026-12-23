@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 NIMBLE = "544bb668add673bc8ab66877773cfa86067df1ea"
 SM = "6f00074f6b4225cc21833f3340e82582629aed185647f49400947bdf76bf5eef"
 SC = "e22428314f2fe5614ebc0b6c97f34bec93f8b041b4f55815c5328496820b0dad"
-INO = "f8c0d8099614399d61de03ba109421b27c7b07d3607eb9e28791d3555467d21b"
+INO = "6587a8c36ab737a3f037b25139479a15deb0977ab73c76ca51032e0db3019797"
 
 
 def pinned(path, expected):
@@ -64,7 +64,7 @@ def main():
     src = args.nimble / "nimble/host/src"
     pinned(src / "ble_sm_sc.c", SC)
     patched = transform(pinned(src / "ble_sm.c", SM))
-    ino = replace(pinned(args.sketch, INO), '"bench 3.5"', '"bench 3.5 + H4-dev1"')
+    ino = replace(pinned(args.sketch, INO), '"bench 3.6"', '"bench 3.6 + H4-dev1"')
     args.output.mkdir(parents=True, exist_ok=False)
     dest = args.output / "ble_bench"
     dest.mkdir()

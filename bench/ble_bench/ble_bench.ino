@@ -51,7 +51,7 @@
 #include <host/ble_hs.h>     // (bench 3.4) the stack's own settings: its pairing security level is not offered by the Arduino library
 #include <Preferences.h>
 
-#define BENCH_VERSION "bench 3.5"
+#define BENCH_VERSION "bench 3.6"
 #define NAP_POLL_MS 250          // the firmware's naps: light sleep, woken by a timer every 250 ms
 
 // The proposed numbers (integration/BLE_PROTOCOL.md section 3). Proposed, not agreed.
@@ -88,7 +88,6 @@ static char lastSummary[200] = "";         // (bench 3.4) the last finished test
 
 static BLEServer server;
 static BLECharacteristic chInfo, chRx, chTx, chGate;
-static volatile bool pairingOpen = false;  // "pairing mode": closed until key p opens it for two minutes; while closed every new pairing is refused
 static volatile uint16_t dropConn = 0xFFFF; static volatile bool dropBond = false; static BTAddress dropAddr;   // work for loop(), asked for by the stack's callbacks
 static uint16_t runId = 0;                 // a random label for this start, to match these lines with the phone's log
 static bool bleUp = false, advOn = false, advSlow = false, bleEverUp = false;   // (bleEverUp: started at any time in this run)
@@ -99,14 +98,35 @@ static Preferences benchStore;
 static uint8_t ownerAddr[6]; static volatile bool ownerSet = false;   // six bytes, compared as bytes (no text is made of an address on the stack's task); set the moment pairing completes
 static volatile bool enrollWanted = false, ownerCheckWanted = false, infoWanted = false;
 static uint32_t linkGen = 0;                         // every connection gets the next number: work queued for one is never done for another that reuses its handle
-static volatile int failedTries = 0;                 // failed pairing attempts since pairing mode was opened: three close it
-static volatile unsigned long lockedUntil = 0;       // ...for five minutes
-static unsigned long pairingOpenedAt = 0, wakeAt = 0;
+static unsigned long wakeAt = 0;
 static bool advAlways = false;                       // key A: advertise even while the owner is linked (for the two-phone test)
 static int advMsNow = -1;
 // What the bench keeps for each link. A new connection starts with none of it, whatever its handle was used for before.
+// ---- PAIRING RULES, part 1 of 2 (types): begin ----
+// (bench 3.6) Plain C++: no Arduino, no Bluetooth, no printing, no clock of its own, so that it can be tested
+// off the board (bench/rules_test). The functions are part 2, further down.
+//
+// A pairing ATTEMPT is one link on which the stack either showed a code or reported a pairing failure. It gets
+// exactly ONE outcome, whichever comes first, and anything later on the same link changes nothing:
+//   enrolled  the code was proved, in the same opening of pairing mode that showed it
+//   failed    the stack reported a failure, or the link ended with the code unanswered (a cancelled sheet does
+//             that, and bench 3.5 did not count it: test 9)
+//   void      pairing mode closed while the code was unanswered (bench 3.5 could then enrol, or call it H9)
+//   refused   a pairing completed that this toy does not accept
+enum : uint8_t { CH_NONE = 0, CH_OUT, CH_DONE };     // this link's attempt: none yet; a code is shown and unanswered; it has had its outcome
+struct Challenge { uint8_t state; uint32_t window; };
+struct PairRules { volatile bool open; volatile uint32_t window, openedAt, lockedUntil; volatile uint8_t failed; };   // window: which opening of pairing mode this is
+enum : uint16_t { PR_COUNTED = 1, PR_LOCKED = 2, PR_ENROLL = 4, PR_DROP = 8, PR_FORGET = 16, PR_LATE = 32, PR_OWNER = 64, PR_H4 = 128, PR_H9 = 256, PR_NO_CODE = 512 };
+#define PR_WINDOW_MS 120000UL                        // pairing mode stays open two minutes
+#define PR_LOCK_MS 300000UL                          // after three failed attempts it cannot be opened for five
+#define PR_TRIES 3
+// ---- PAIRING RULES, part 1 of 2 (types): end ----
+static PairRules pr;                                 // closed until key p opens it; while closed the stack refuses every pairing request
+static portMUX_TYPE prMux = portMUX_INITIALIZER_UNLOCKED;   // each rule is applied as one step, whichever task applies it
+#define PR_LOCK() portENTER_CRITICAL(&prMux)
+#define PR_UNLOCK() portEXIT_CRITICAL(&prMux)
 struct Link {
-  bool used; uint16_t h; uint32_t gen; unsigned long connAt, protAt, bornAt; bool session, failCounted;   // (bornAt: when it connected; connAt is moved on by the deadlines)
+  bool used; uint16_t h; uint32_t gen; unsigned long connAt, protAt, bornAt; bool session; Challenge chal;   // (bornAt: when it connected; connAt is moved on by the deadlines)
   int rxMid, rxNext, rxCount; size_t rxLen; unsigned long rxAt; uint8_t rx[256];
   uint8_t txMid; long lastId; size_t lastReqLen; uint8_t lastReq[256]; char lastRes[320]; unsigned long identAt; uint32_t evtSeq;
 };
@@ -115,12 +135,73 @@ static Link links[3];
 struct Wrote { uint16_t h; uint32_t gen; bool owner; uint16_t n; uint8_t d[253]; };
 // (bench 3.2) What a callback leaves for loop() to print. Declared up here, before any function, as the Arduino build wants.
 enum : uint8_t { BE_CONNECT = 1, BE_DISCONNECT, BE_MTU, BE_PARAMS, BE_IDENTITY, BE_PASSKEY_REFUSED, BE_PASSKEY_NOROOM, BE_SECURED, BE_PAIR_FAILED,
-                 BE_FAIL_COUNTED, BE_PAIR_LOCKED, BE_BLOCK_H4, BE_OWNER_LINK, BE_PAIRED, BE_BLOCK_H9, BE_BOND_FULL, BE_SUBSCRIBE, BE_GATE };
+                 BE_FAIL_COUNTED, BE_PAIR_LOCKED, BE_ABANDONED, BE_LATE, BE_BLOCK_H4, BE_OWNER_LINK, BE_PAIRED, BE_BLOCK_H9, BE_BOND_FULL, BE_SUBSCRIBE, BE_GATE };
 struct BenchEvent { uint8_t type, bits; uint16_t h, v, stack; uint32_t at, x; };    // (x: one more number, e.g. how long a link lasted)       // bits: 1 encrypted, 2 passkey-paired, 4 bonded, 8 the owner's, 16 pairing mode open
 static Wrote wrote[8]; static volatile uint8_t wroteIn = 0, wroteOut = 0; static volatile uint32_t wroteLost = 0;
 static bool frameOn = false;         // the stand-in for drawing a picture every 33 ms
 static volatile bool nvsAfterPair = false; static unsigned long nvsAfterAt = 0;
 static size_t nvsUsedBeforePair = 0;
+
+// ---- PAIRING RULES, part 2 of 2 (functions): begin ----
+static bool prLocked(const PairRules& r, uint32_t now) { return r.lockedUntil != 0 && (int32_t)(r.lockedUntil - now) > 0; }
+// Key p. 0: opened. 1: there is an owner. 2: three attempts failed less than five minutes ago.
+static uint8_t prOpen(PairRules& r, bool hasOwner, uint32_t now) {
+  if (hasOwner) return 1;
+  if (prLocked(r, now)) return 2;
+  r.open = true; r.window = r.window + 1; r.openedAt = now; r.failed = 0; r.lockedUntil = 0;
+  return 0;
+}
+static void prClose(PairRules& r) { r.open = false; }
+// The stack is about to show a code on this link.
+static uint16_t prShown(const PairRules& r, Challenge& c) {
+  if (!r.open || c.state != CH_NONE) return PR_NO_CODE | PR_DROP;    // closed, or this link has already had its one attempt
+  c.state = CH_OUT; c.window = r.window;
+  return 0;
+}
+static uint16_t prCount(PairRules& r, uint32_t now) {                 // one failed attempt in the open window
+  uint16_t out = PR_COUNTED;
+  r.failed = r.failed + 1;
+  if (r.failed >= PR_TRIES) {
+    r.open = false; r.lockedUntil = now + PR_LOCK_MS; if (r.lockedUntil == 0) r.lockedUntil = 1;
+    out |= PR_LOCKED;
+  }
+  return out;
+}
+// Whether an outcome on this link counts as a failed attempt: pairing mode is open, the link has not had its
+// outcome yet, and if a code is out it was shown in this opening.
+static bool prCounts(const PairRules& r, const Challenge& c) { return r.open && c.state != CH_DONE && (c.state == CH_NONE || c.window == r.window); }
+// The stack reported that pairing or encryption FAILED on this link.
+static uint16_t prFailed(PairRules& r, Challenge& c, uint32_t now) {
+  bool counts = prCounts(r, c);
+  c.state = CH_DONE;
+  return (uint16_t)(PR_DROP | (counts ? prCount(r, now) : 0));
+}
+// The link ended.
+static uint16_t prGone(PairRules& r, Challenge& c, uint32_t now) {
+  if (c.state != CH_OUT) return 0;                                    // no code was waiting: a visit, or an attempt that has had its outcome
+  bool counts = prCounts(r, c);
+  c.state = CH_DONE;
+  return counts ? prCount(r, now) : 0;
+}
+// Pairing mode is closing (two minutes are up, or Bluetooth is stopping): a code still unanswered is void.
+static uint16_t prVoid(Challenge& c) { if (c.state != CH_OUT) return 0; c.state = CH_DONE; return PR_DROP; }
+// The stack reported that pairing or encryption SUCCEEDED on this link.
+static uint16_t prSucceeded(PairRules& r, Challenge& c, bool authenticated, bool isOwner, bool hasOwner, uint32_t now) {
+  if (!authenticated) {                                               // encrypted without the code (H4): never accepted
+    bool counts = prCounts(r, c);
+    c.state = CH_DONE;
+    return (uint16_t)(PR_H4 | PR_FORGET | PR_DROP | (counts ? prCount(r, now) : 0));
+  }
+  if (isOwner) return PR_OWNER;                                       // the owner's own bond: nothing to decide
+  if (c.state == CH_OUT && r.open && c.window == r.window && !hasOwner) {
+    c.state = CH_DONE; r.open = false; r.failed = 0;                  // this phone is the owner, and pairing mode closes in the same step
+    return PR_ENROLL;
+  }
+  uint8_t was = c.state; c.state = CH_DONE;
+  if (was == CH_NONE) return PR_H9 | PR_FORGET | PR_DROP;              // a passkey bond that is not the owner's, on a link that was shown no code
+  return PR_LATE | PR_FORGET | PR_DROP;                               // its attempt had already ended: it failed, or pairing mode closed first
+}
+// ---- PAIRING RULES, part 2 of 2 (functions): end ----
 
 static uint32_t trailSum(const Trail& t) {
   return t.magic ^ ((uint32_t)t.run << 16) ^ ((uint32_t)t.test << 8) ^ t.stage ^ ((uint32_t)t.radioOn << 24) ^ ((uint32_t)t.linked << 12)
@@ -206,7 +287,7 @@ static void post(uint8_t type, const BLEConnInfo* c, uint16_t v = 0, uint32_t x 
   BenchEvent& e = evq[evIn];
   e.type = type; e.v = v; e.x = x; e.at = millis(); e.stack = (uint16_t)uxTaskGetStackHighWaterMark(nullptr);
   e.h = c ? c->getHandle() : 0xFFFF;
-  e.bits = c ? (uint8_t)((c->isEncrypted() ? 1 : 0) | (c->isAuthenticated() ? 2 : 0) | (c->isBonded() ? 4 : 0) | (isOwner(*c) ? 8 : 0) | (pairingOpen ? 16 : 0)) : (uint8_t)(pairingOpen ? 16 : 0);
+  e.bits = c ? (uint8_t)((c->isEncrypted() ? 1 : 0) | (c->isAuthenticated() ? 2 : 0) | (c->isBonded() ? 4 : 0) | (isOwner(*c) ? 8 : 0) | (pr.open ? 16 : 0)) : (uint8_t)(pr.open ? 16 : 0);
   evIn = next;
 }
 // The six digits, in a place of their own: one attempt's code at a time, tied to that connection, shown once by
@@ -240,9 +321,9 @@ static void infoSet();
 static int advWanted() {
   bool ownerLinked = false;
   for (const BLEConnInfo& c : server.getConnections()) if (isOwner(c)) ownerLinked = true;
-  if (pairingOpen) {                                                // pairing mode: one phone at a time. While one is linked and trying,
+  if (pr.open) {                                                // pairing mode: one phone at a time. While one is linked and trying,
     if (server.getConnectedCount() > 0) return 0;                   // nothing is advertised (as it was, in effect, in bench 3.2 and 3.3)
-    return millis() - pairingOpenedAt < 30000UL ? 20 : 153;
+    return millis() - pr.openedAt < 30000UL ? 20 : 153;
   }
   if (!ownerSet) return 0;                                  // no bonded phone and pairing closed: silent
   if (ownerLinked && !advAlways) return 0;                          // linked to its phone: silent
@@ -263,13 +344,13 @@ static void advApply(bool force = false) {
   if (want && want == advMsNow && !really && !force) { advRestarts++; say("ADVERTISING had stopped by itself (a phone connected, or the stack paused it). Starting it again."); }
   if (really) adv.stop();
   advOn = false; advMsNow = want; advRetryAt = 0;
-  if (!want) { say("ADVERTISING off  (%s)", pairingOpen ? "pairing mode: a phone is linked and trying" : ownerSet ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
+  if (!want) { say("ADVERTISING off  (%s)", pr.open ? "pairing mode: a phone is linked and trying" : ownerSet ? "linked to its phone" : "no bonded phone and pairing closed"); return; }
   adv.setInterval((uint16_t)want, (uint16_t)want);
   BTStatus st = adv.start();
   advOn = (bool)st;
   if (!advOn) advRetryAt = millis() + 5000UL;
   say("ADVERTISING %s, every %d units of 0.625 ms (asked as %d ms)  %s  (%s)", advOn ? "on" : "FAILED (it will be tried again in 5 s)", want * 1000 / 625, want,
-      pairingOpen ? "pairing mode" : "bonded and awake", st.toString());
+      pr.open ? "pairing mode" : "bonded and awake", st.toString());
 }
 static void advStart() { advApply(true); }
 
@@ -292,26 +373,18 @@ static int8_t policyNow = -1;                        // what was last announced:
 static void policySet() {
   if (!keep.stackPolicy) { ble_hs_cfg.sm_sec_lvl = 0; ble_hs_cfg.sm_sc_only = 0; return; }
   ble_hs_cfg.sm_sc_only = 1;
-  ble_hs_cfg.sm_sec_lvl = pairingOpen ? 4 : 1;
+  ble_hs_cfg.sm_sec_lvl = pr.open ? 4 : 1;
 }
 static void pairPolicy() {
   if (!bleUp) return;
   policySet();
-  int8_t want = pairingOpen ? 1 : 0;
+  int8_t want = pr.open ? 1 : 0;
   if (want == policyNow) return;
   policyNow = want;
   if (!keep.stackPolicy) { say("STACK POLICY off (key y): the stack is left as bench 3.3 had it; only the sketch refuses."); return; }
   say(want ? "STACK POLICY, pairing mode open: Secure Connections only, protection flag required (level 4). Legacy pairing and unprotected requests are refused by the stack."
            : "STACK POLICY, pairing mode closed: the stack refuses EVERY pairing request (level 1). A bonded owner only re-encrypts.");
   say("       the stack's own settings now read: level %d, Secure Connections only %d", (int)ble_hs_cfg.sm_sec_lvl, (int)ble_hs_cfg.sm_sc_only);
-}
-// A pairing attempt that did not prove the code, while pairing mode is open: counted once per link, three close
-// pairing mode for five minutes. Called on the stack's task: nothing is printed here.
-static void countFail(const BLEConnInfo& c, Link* L) {
-  if (!pairingOpen || !L || L->failCounted) return;
-  L->failCounted = true; failedTries = failedTries + 1;
-  post(BE_FAIL_COUNTED, &c, (uint16_t)failedTries);
-  if (failedTries >= 3) { pairingOpen = false; policySet(); lockedUntil = millis() + 300000UL; infoWanted = true; post(BE_PAIR_LOCKED, &c); }
 }
 static void bleStart() {
   if (bleUp) { say("Bluetooth is already started."); return; }
@@ -332,43 +405,43 @@ static void bleStart() {
   sec.regenPassKeyOnConnect(true);                                  // a new passkey for every pairing
   policyNow = -1;                                                   // (told to the stack once bleUp is set, at the end of this function)
   sec.onPassKeyDisplay([](const BLEConnInfo& c, uint32_t key) {
-    if (!pairingOpen) {                                             // nobody opened pairing on the toy: the code is not shown and the link is dropped
+    Link* L = linkOf(c.getHandle());
+    if (!L || pkReady) { post(BE_PASSKEY_NOROOM, &c); dropConn = c.getHandle(); return; }   // it cannot be shown safely: the attempt is not begun
+    uint16_t out;
+    PR_LOCK(); out = prShown(pr, L->chal); PR_UNLOCK();
+    if (out & PR_NO_CODE) {                                         // pairing mode is closed, or this link has had its one attempt: no code, and the link is dropped
       post(BE_PASSKEY_REFUSED, &c); dropConn = c.getHandle();
       return;
     }
-    Link* L = linkOf(c.getHandle());
-    if (!L || pkReady) { post(BE_PASSKEY_NOROOM, &c); dropConn = c.getHandle(); return; }   // it cannot be shown safely: the attempt ends
     pkCode = key; pkGen = L->gen; pkAt = millis(); pkReady = true;
   });
   sec.onAuthenticationComplete([](const BLEConnInfo& c, bool ok) {
     uint16_t h = c.getHandle();
     Link* L = linkOf(h);
     if (L && pkGen == L->gen) { pkReady = false; pkCode = 0; }      // the attempt is over: its code is wiped whether or not it was shown
-    if (!ok) {
-      post(BE_PAIR_FAILED, &c);
-      // One failed attempt is counted per attempt, while pairing mode is open: not per callback, and never for a
-      // phone that tried while it was closed.
-      countFail(c, L);
-      dropConn = h; ownerCheckWanted = true;
-      return;
-    }
-    post(BE_SECURED, &c, (uint16_t)c.getSecurityKeySize());
-    if (!c.isAuthenticated()) {                                     // encrypted, but not by a passkey ("Just Works" or legacy)
-      post(BE_BLOCK_H4, &c);
-      countFail(c, L);                                              // (bench 3.4) it did not prove the code: it counts as a failed attempt (in 3.3 it did not)
-      dropAddr = c.getIdAddress(); dropBond = true; dropConn = h; ownerCheckWanted = true;
-      return;
-    }
-    if (isOwner(c)) { post(BE_OWNER_LINK, &c); return; }
-    if (pairingOpen && !ownerSet) {                                 // the first passkey pairing while pairing mode is open: this phone is the owner,
-      BTAddress ia = c.getIdAddress();                              // from this instant; loop() only stores it
-      memcpy(ownerAddr, ia.data(), 6); ownerSet = true;
-      enrollWanted = true; pairingOpen = false; policySet(); failedTries = 0; nvsAfterPair = true;   // (the stack refuses further pairing from this instant)
-      post(BE_PAIRED, &c);
-      return;
-    }
-    post(BE_BLOCK_H9, &c);
-    dropAddr = c.getIdAddress(); dropBond = true; dropConn = h; ownerCheckWanted = true;
+    bool auth = c.isAuthenticated(), owner = isOwner(c);
+    BTAddress ia = c.getIdAddress();
+    Challenge unknown = { CH_NONE, 0 };                             // (a link this sketch has no record of is treated as one that was shown no code)
+    Challenge& ch = L ? L->chal : unknown;
+    uint32_t now = millis();
+    uint16_t out; uint8_t failedNow;
+    // One step: the outcome is decided, an owner (if this is one) is set, and the stack is told the policy that follows.
+    PR_LOCK();
+    out = ok ? prSucceeded(pr, ch, auth, owner, ownerSet, now) : prFailed(pr, ch, now);
+    if (out & PR_ENROLL) { memcpy(ownerAddr, ia.data(), 6); ownerSet = true; }
+    failedNow = pr.failed;
+    policySet();
+    PR_UNLOCK();
+    if (ok) post(BE_SECURED, &c, (uint16_t)c.getSecurityKeySize()); else post(BE_PAIR_FAILED, &c);
+    if (out & PR_H4) post(BE_BLOCK_H4, &c);                         // encrypted, but not by a passkey ("Just Works" or legacy)
+    if (out & PR_H9) post(BE_BLOCK_H9, &c);
+    if (out & PR_LATE) post(BE_LATE, &c);
+    if (out & PR_COUNTED) post(BE_FAIL_COUNTED, &c, failedNow);
+    if (out & PR_LOCKED) { infoWanted = true; post(BE_PAIR_LOCKED, &c); }
+    if (out & PR_OWNER) post(BE_OWNER_LINK, &c);
+    if (out & PR_ENROLL) { enrollWanted = true; nvsAfterPair = true; post(BE_PAIRED, &c); }   // loop() only stores it
+    if (out & PR_FORGET) { dropAddr = ia; dropBond = true; }        // (never on a mere failure: a refused attempt leaves every stored bond alone)
+    if (out & PR_DROP) { dropConn = h; ownerCheckWanted = true; }
   });
   sec.onBondStoreOverflow([](const BTAddress& oldest) { (void)oldest; post(BE_BOND_FULL, nullptr); });
 
@@ -376,10 +449,19 @@ static void bleStart() {
   server.onConnect([](BLEServer&, const BLEConnInfo& c) { linkNew(c.getHandle()); post(BE_CONNECT, &c); });
   server.onDisconnect([](BLEServer&, const BLEConnInfo& c, uint8_t reason) {
     Link* L = linkOf(c.getHandle());
-    if (L && pkGen == L->gen) { pkReady = false; pkCode = 0; }      // the link is gone: so is any code that was for it
-    uint32_t lived = L ? (uint32_t)(millis() - L->bornAt) : 0;
+    uint16_t out = 0; uint8_t failedNow = 0;
+    uint32_t now = millis();
+    if (L) {
+      if (pkGen == L->gen) { pkReady = false; pkCode = 0; }         // the link is gone: so is any code that was for it
+      // A code still unanswered when the link ends is a failed attempt (a cancelled sheet ends the link and
+      // nothing else: bench 3.5 missed it, test 9). If the stack reported the failure first, this does nothing.
+      PR_LOCK(); out = prGone(pr, L->chal, now); failedNow = pr.failed; policySet(); PR_UNLOCK();
+    }
+    uint32_t lived = L ? (uint32_t)(now - L->bornAt) : 0;
     linkGone(c.getHandle());                                        // its session, its half-received message, its remembered answer: all gone
     ownerCheckWanted = true;
+    if (out & PR_COUNTED) { post(BE_ABANDONED, &c); post(BE_FAIL_COUNTED, &c, failedNow); }
+    if (out & PR_LOCKED) { infoWanted = true; post(BE_PAIR_LOCKED, &c); }
     post(BE_DISCONNECT, &c, reason, lived);
   });
   server.onMtuChanged([](BLEServer&, const BLEConnInfo& c, uint16_t mtu) { post(BE_MTU, &c, mtu); });
@@ -547,7 +629,7 @@ static void rxFrame(const Wrote& w) {
 }
 static void infoSet() {                              // Info: 16 bytes anyone may read. Unit zeros, firmware 0.0.0: this is not a Companion.
   uint8_t info[16] = { 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x00, 0x01, 0, 0 };      // largest message accepted: 256
-  info[10] = (uint8_t)(1 | (pairingOpen ? 2 : 0) | (ownerSet ? 4 : 0));
+  info[10] = (uint8_t)(1 | (pr.open ? 2 : 0) | (ownerSet ? 4 : 0));
   chInfo.setValue(info, sizeof(info));
 }
 static void sleepHint() {                            // key h: the sleep hint to the owner's session, then the drop 200 ms later
@@ -763,15 +845,17 @@ static void showEvent(const BenchEvent& e) {
     case BE_MTU:        say("PACKET SIZE (MTU) now %u for handle %u", (unsigned)e.v, (unsigned)e.h); break;
     case BE_PARAMS:     if (c) sayConn("LINK TIMING changed", c); break;
     case BE_IDENTITY:   if (c) sayConn("RECOGNISED a bonded phone", c); else say("RECOGNISED a bonded phone  %s", was); break;
-    case BE_PASSKEY_REFUSED: say("PAIRING REFUSED: pairing mode is closed (p opens it). Dropping %s", was); break;
+    case BE_PASSKEY_REFUSED: say("PAIRING REFUSED: no code is shown (pairing mode is closed, p opens it; or this link has already had its one attempt). Dropping %s", was); break;
     case BE_PASSKEY_NOROOM:  say("PAIRING ENDED: the code could not be shown safely (another attempt's code was waiting). Dropping %s", was); break;
     case BE_SECURED:    if (c) sayConn("SECURED", c); else say("SECURED  %s", was);
                         say("KEY SIZE %u bytes", (unsigned)e.v); hostStack("after pairing"); break;
     case BE_PAIR_FAILED: say("PAIRING FAILED  %s", was); hostStack("after a failed pairing"); break;
-    case BE_FAIL_COUNTED: say("FAILED ATTEMPT %u of 3 (a wrong code, a cancelled sheet, a timeout, a pairing the stack refused, and a pairing that finished without the code all count)", (unsigned)e.v); break;
+    case BE_FAIL_COUNTED: say("FAILED ATTEMPT %u of 3 (a wrong code, a cancelled sheet, a timeout, a pairing the stack refused, and a pairing that finished without the code each count once)", (unsigned)e.v); break;
     case BE_PAIR_LOCKED: say("PAIRING CLOSED after three failed attempts. It cannot be opened for five minutes."); break;
     case BE_BLOCK_H4:   say("BLOCKER (H4): a bond WITHOUT the passkey was completed by the stack. It is deleted and the link dropped, but it should never have been admitted.  Stack policy %s.  STOP THE RUN HERE.  %s", keep.stackPolicy ? "ON" : "off", was); break;
     case BE_OWNER_LINK: say("OWNER's link is protected (its existing bond)"); hostStack("owner reconnected"); break;
+    case BE_ABANDONED:  say("ATTEMPT ABANDONED: the link ended with its code unanswered (a cancelled sheet looks like this). It counts as a failed attempt.  %s", was); break;
+    case BE_LATE:       say("PAIRING FINISHED TOO LATE: this link's attempt had already ended (it was counted as failed, or pairing mode closed first). Not enrolled; that bond is deleted and the link dropped. This is the rule working, not a blocker.  %s", was); break;
     case BE_PAIRED:     say("PAIRED with the code. Pairing mode closes; this phone is the owner."); break;
     case BE_BLOCK_H9:   say("BLOCKER (H9): a passkey bond that is NOT the owner's was completed. Deleted, link dropped.  %s", was); break;
     case BE_BOND_FULL:  say("BOND STORE FULL: the oldest bond is about to be dropped"); break;
@@ -801,7 +885,7 @@ static bool bleStop() {
   memset(links, 0, sizeof(links));
   pkReady = false; pkCode = 0; wroteOut = wroteIn; dropConn = 0xFFFF; dropBond = false; ownerCheckWanted = false;
   policyNow = -1; advMsNow = -1; advRetryAt = 0; lastStopMs = took;
-  if (pairingOpen) { pairingOpen = false; say("PAIRING MODE closed: Bluetooth is stopping."); }
+  if (pr.open) { PR_LOCK(); prClose(pr); PR_UNLOCK(); say("PAIRING MODE closed: Bluetooth is stopping."); }
   int cs = (int)esp_bt_controller_get_status();
   bool off = !BLE.isInitialized() && cs != (int)ESP_BT_CONTROLLER_STATUS_ENABLED;
   say("BLUETOOTH stopped in %lu ms. Library: %s. Controller state %d (0 idle, 1 set up, 2 running)%s", took, BLE.isInitialized() ? "STILL STARTED" : "stopped", cs, off ? "." : ": THE RADIO IS NOT OFF.");
@@ -830,16 +914,17 @@ static void help() {
   Serial.println();
 }
 static void state() {
-  say("STATE  %s  run %04X  pairing mode %s", BENCH_VERSION, (unsigned)runId, pairingOpen ? "open" : "closed");
+  say("STATE  %s  run %04X  pairing mode %s", BENCH_VERSION, (unsigned)runId, pr.open ? "open" : "closed");
   say("STATE  %s  Bluetooth %s  advertising %d (asked as %d ms)  address %s  TX %s  owner %s  failed attempts %d%s", BENCH_VERSION, bleUp ? "on" : "off", (int)advOn, advMsNow,
-      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerSet ? "enrolled" : "none", (int)failedTries,
-      (lockedUntil && (long)(lockedUntil - millis()) > 0) ? "  PAIRING LOCKED" : "");
+      keep.privateAddr ? "private" : "public", keep.txPlain ? "plain" : "as proposed", ownerSet ? "enrolled" : "none", (int)pr.failed,
+      (pr.lockedUntil && (long)(pr.lockedUntil - millis()) > 0) ? "  PAIRING LOCKED" : "");
   if (bleUp) say("       really advertising now (asked of the library): %s; restarted after stopping by itself: %lu time(s)", BLE.getAdvertising().isAdvertising() ? "yes" : "no", (unsigned long)advRestarts);
   say("       stack policy %s%s", keep.stackPolicy ? "ON" : "off (key y)", !bleUp ? "" : !keep.stackPolicy ? "" : policyNow == 1 ? ": open (level 4, Secure Connections only)" : ": closed (level 1, every pairing request refused)");
   if (bleUp) say("       the stack's own settings read back now: level %d, Secure Connections only %d  (%s)", (int)ble_hs_cfg.sm_sec_lvl, (int)ble_hs_cfg.sm_sc_only,
-                 !keep.stackPolicy ? "policy off" : ((int)ble_hs_cfg.sm_sec_lvl == (pairingOpen ? 4 : 1) && ble_hs_cfg.sm_sc_only) ? "as intended" : "NOT AS INTENDED");
+                 !keep.stackPolicy ? "policy off" : ((int)ble_hs_cfg.sm_sec_lvl == (pr.open ? 4 : 1) && ble_hs_cfg.sm_sc_only) ? "as intended" : "NOT AS INTENDED");
   if (lastSummary[0]) say("       LAST TEST in this run: %s", lastSummary);
-  for (auto& L : links) if (L.used) say("       handle %u  session %s  next TX message id %u (one per message, not per frame; wraps at 256)  last request id %ld", (unsigned)L.h, L.session ? "open" : "none", (unsigned)L.txMid, L.lastId);
+  for (auto& L : links) if (L.used) say("       handle %u  session %s  next TX message id %u (one per message, not per frame; wraps at 256)  last request id %ld  pairing attempt: %s", (unsigned)L.h, L.session ? "open" : "none", (unsigned)L.txMid, L.lastId,
+      L.chal.state == CH_OUT ? "a code is shown and unanswered" : L.chal.state == CH_DONE ? "has had its outcome" : "none");
   if (wroteLost) say("       RX frames lost before loop() could take them: %lu", (unsigned long)wroteLost);
   if (evLost) say("       notes from the stack lost because loop() was busy: %lu", (unsigned long)evLost);
   if (saidOffTask) say("       PRINTS ATTEMPTED OFF THE MAIN TASK (a fault in this sketch; nothing was printed): %lu", (unsigned long)saidOffTask);
@@ -886,8 +971,10 @@ static void key(char k) {
     case 'p':
       if (!bleUp) { say("Start Bluetooth first (b)."); break; }
       if (ownerSet) { say("PAIRING MODE stays closed: there is an owner. Remove it first (o). A second phone is never added."); break; }
-      if (lockedUntil && (long)(lockedUntil - millis()) > 0) { say("PAIRING MODE stays closed: three attempts failed. %ld s to go.", (long)(lockedUntil - millis()) / 1000); break; }
-      pairingOpen = true; pairingOpenedAt = millis(); failedTries = 0; lockedUntil = 0; pairPolicy(); infoSet(); advApply(true);
+      if (pr.lockedUntil && (long)(pr.lockedUntil - millis()) > 0) { say("PAIRING MODE stays closed: three attempts failed. %ld s to go.", (long)(pr.lockedUntil - millis()) / 1000); break; }
+      { uint32_t now = millis(); uint8_t why; PR_LOCK(); why = prOpen(pr, ownerSet, now); policySet(); PR_UNLOCK();
+        if (why) { say("PAIRING MODE stays closed (reason %u).", (unsigned)why); break; } }
+      pairPolicy(); infoSet(); advApply(true);
       say("PAIRING MODE open for two minutes: a phone may pair with the code.");
       break;
     case 'h': if (bleUp) sleepHint(); break;
@@ -943,7 +1030,7 @@ void loop() {
     uint32_t code = pkCode, gen = pkGen; bool live = false;
     for (auto& L : links) if (L.used && L.gen == gen) live = true;
     pkCode = 0; pkReady = false;
-    if (live && pairingOpen && millis() - pkAt < 30000UL)
+    if (live && pr.open && millis() - pkAt < 30000UL)
       Serial.printf("[%9lu ms] PASSKEY  >>>  %06lu  <<<   type this on the phone. (Shown here only: leave this line out of anything that is shared.)\n", (unsigned long)millis(), (unsigned long)code);
     else say("PASSKEY not shown: its attempt was already over.");
   }
@@ -957,10 +1044,23 @@ void loop() {
   pairPolicy();                                     // the stack is told whenever pairing mode opens or closes
   if (bleUp) {
     unsigned long now = millis();
-    if (pairingOpen && now - pairingOpenedAt > 120000UL) { pairingOpen = false; pairPolicy(); infoSet(); say("PAIRING MODE closed: two minutes are up."); }
+    if (pr.open && now - pr.openedAt > PR_WINDOW_MS) {
+      uint16_t voided[3]; int nv = 0;
+      PR_LOCK();
+      prClose(pr);
+      for (auto& L : links) if (L.used && nv < 3 && (prVoid(L.chal) & PR_DROP)) voided[nv++] = L.h;   // a code still unanswered is void from this step on
+      policySet();
+      PR_UNLOCK();
+      pkReady = false; pkCode = 0;
+      pairPolicy(); infoSet(); say("PAIRING MODE closed: two minutes are up.");
+      for (int i = 0; i < nv; i++) {
+        say("PAIRING ATTEMPT VOID on handle %u: pairing mode closed with its code unanswered. The link is dropped; that attempt can no longer make an owner.", (unsigned)voided[i]);
+        askDrop(voided[i]);
+      }
+    }
     for (const BLEConnInfo& c : server.getConnections()) {           // the deadlines of section 9
       Link* L = linkOf(c.getHandle()); if (!L || L->session) continue;
-      if (!trusted(c) && !pairingOpen && now - L->connAt > 5000UL) { L->connAt = now; dropNow(c.getHandle(), "not protected within 5 seconds, and pairing mode is closed"); }
+      if (!trusted(c) && !pr.open && now - L->connAt > 5000UL) { L->connAt = now; dropNow(c.getHandle(), "not protected within 5 seconds, and pairing mode is closed"); }
       else if (isOwner(c)) {                                         // 15 seconds for hello, counted from when the link became protected:
         if (!L->protAt) L->protAt = now ? now : 1;                   // a slow hand typing the code takes nothing from them
         else if (now - L->protAt > 15000UL) { L->protAt = now; dropNow(c.getHandle(), "no hello within 15 seconds of the link being protected"); }

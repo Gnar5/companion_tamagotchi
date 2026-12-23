@@ -92,7 +92,7 @@ jobs:
             --build-property "compiler.c.extra_flags=$INC" --build-property "compiler.cpp.extra_flags=$INC" \
             "$RUNNER_TEMP/candidate/ble_bench"
           SIZE=$(stat -c %s "$RUNNER_TEMP/build-h4/ble_bench.ino.bin")
-          echo "bench 3.5 + H4-dev1: $SIZE bytes, $((SIZE * 100 / 3145728))% of a 3 MB app slot" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "bench 3.6 + H4-dev1: $SIZE bytes, $((SIZE * 100 / 3145728))% of a 3 MB app slot" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Compile the stock control
         run: |

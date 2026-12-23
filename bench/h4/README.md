@@ -36,7 +36,7 @@ The whole change is 15 lines in `ble_sm.c` plus the 31-line `companion_h4.h`:
 - its two callers (the request handler, which is the toy's side, and the response handler) stop on a refusal.
 
 **No copy of the stack's source is kept here.** `stage.py` takes the source at the pinned revision, checks its
-hash, makes those edits, and writes a sketch folder labelled `bench 3.5 + H4-dev1`. The build compiles that
+hash, makes those edits, and writes a sketch folder labelled `bench 3.6 + H4-dev1`. The build compiles that
 copy of `ble_sm.c` with the sketch; because it defines everything the library's own `ble_sm.c` does, the linker
 uses ours and leaves the library's out. The stack is Apache-2.0 licensed; the edits above are the statement of
 what was changed.
@@ -133,9 +133,15 @@ Each line stops the script if it fails. Flash `$OUT/build/ble_bench.ino.bin` and
 last line prints: a board is "the tested build" by that digest, not by its banner or its size.
 
 The Arduino IDE's Upload button cannot build this (it cannot be given the extra include path). The board must
-print **`bench 3.5 + H4-dev1`**; a board that prints `bench 3.5` has the unpatched sketch.
+print **`bench 3.6 + H4-dev1`**; a board that prints `bench 3.6` has the unpatched sketch.
 
 ## Maintenance
+
+- **Bench 3.6 (Dec 23)** changed the sketch (pairing attempts get one outcome; test 9). `stage.py` therefore changed in
+  two lines, its only changes since it was copied: the sketch's hash and the label it writes
+  (`bench 3.6 + H4-dev1`). The patch to the stack is byte for byte the same. **The boards that ran
+  `bench 3.5 + H4-dev1` hold a different image from this one**: evidence gathered on that image stays evidence
+  for that image.
 
 - **When the bench sketch changes:** `stage.py` pins the sketch's hash and stops. Update that one value and
   `MANIFEST.sha256` in the same commit, and tell the app engineer, whose copy pins the same value.
@@ -155,7 +161,7 @@ print **`bench 3.5 + H4-dev1`**; a board that prints `bench 3.5` has the unpatch
 
 ## Rollback
 
-- **A development board:** flash the unpatched `bench/ble_bench` (it prints `bench 3.5`), or the toy's own
+- **A development board:** flash the unpatched `bench/ble_bench` (it prints `bench 3.6`), or the toy's own
   firmware from this repository. The unpatched bench sketch is a development control only, never a fallback
   for a toy.
 - **What outlives the patch.** The patch is program code. **The owner's enrollment and the bonds are stored

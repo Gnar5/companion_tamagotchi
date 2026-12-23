@@ -19,6 +19,11 @@ concurrency:
   group: bench
   cancel-in-progress: true
 
+# Every step runs under bash with "pipefail": a check whose output is piped somewhere still fails the step.
+defaults:
+  run:
+    shell: bash
+
 env:
   # The firmware's board settings and core (see firmware.yml). Keep the two files the same.
   FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
@@ -29,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: The pairing rules, tested off the board
+        run: bash bench/rules_test/run.sh | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: arduino/setup-arduino-cli@v2
 
@@ -50,6 +58,7 @@ jobs:
 
       - name: What this core's Bluetooth and sleep settings are (for the record)
         run: |
+          set +o pipefail   # for the record only: "find | grep -m1" ends its pipe early by design
           f=$(find ~/.arduino15/packages/esp32 -name sdkconfig -path '*esp32s3*' | grep -m1 'opi' || find ~/.arduino15/packages/esp32 -name sdkconfig -path '*esp32s3*' | head -1)
           echo "$f"
           grep -h -E "^(# )?CONFIG_(BT_ENABLED|BT_NIMBLE_ENABLED|BT_BLUEDROID_ENABLED|BT_NIMBLE_MAX_BONDS|BT_NIMBLE_MAX_CCCDS|BT_NIMBLE_MAX_CONNECTIONS|BT_NIMBLE_NVS_PERSIST|BT_NIMBLE_SM_SC|BT_NIMBLE_SM_LEGACY|BT_NIMBLE_HOST_TASK_STACK_SIZE|BT_NIMBLE_PINNED_TO_CORE|BT_NIMBLE_ATT_PREFERRED_MTU|BT_NIMBLE_EXT_ADV|BT_NIMBLE_MEM_ALLOC_MODE[A-Z_]*|BT_CTRL_PINNED_TO_CORE|BT_CTRL_MODEM_SLEEP[A-Z0-9_]*|BT_CTRL_LPCLK_SEL[A-Z0-9_]*|BT_CTRL_SLEEP[A-Z0-9_]*|BT_CTRL_BLE_MAX_ACT[A-Z_]*|BT_LE_SLEEP_ENABLE|PM_ENABLE|FREERTOS_USE_TICKLESS_IDLE|ESP_COEX_SW_COEXIST_ENABLE|RTC_CLK_SRC[A-Z0-9_]*)[ =]" "$f" || true

@@ -12,9 +12,32 @@ keeps no built file and publishes nothing.
 
 ## ble_bench
 
-Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.5** when it starts; a board that prints an earlier number has an older build and must be flashed again.
+Serial only: the screen stays dark. No creature, no updates. The build to flash prints **bench 3.6** when it starts (or **bench 3.6 + H4-dev1** for the build with the H4 patch, `bench/h4/README.md`); a board that prints an earlier number has an older build and must be flashed again.
 
 **Bench 3.2 (Dec 21, evening) fixes a crash found in the first hardware run.** Bench 3.1 restarted the board during pairing (test 3): the callback that shows the passkey printed it from the Bluetooth stack's own task, whose stack is 4,096 bytes in this core and cannot be changed from a sketch. The app engineer's crash record shows the fault inside `printf` on that task with about 4,064 of the 4,096 bytes in use. In 3.2 **no callback prints or formats anything**: each leaves a small fixed-size note that `loop()` prints, the owner is compared as six raw bytes, and the passkey has a slot of its own, tied to its connection, shown once on the serial line and wiped when the attempt ends or the link drops. The sketch now prints how much of that task's stack was ever left (`HOST STACK ... lowest free ever N bytes of 4096`) after every pairing, after enrollment and with key `i`: **that number is the measurement that confirms or refutes the diagnosis, so copy it.** If it is under about 300, say so before going on. The bytes on the air and the keys are unchanged.
+
+**Bench 3.6 (Dec 23) gives every pairing attempt exactly one outcome.** Two faults in 3.5, both in this sketch and not in the stack:
+
+- **Test 9 failed twice on a board** (`companion_ios`, `Docs/M2-test9-A3D0.md`, commit `ede343c`): a wrong code counted as a failed attempt, a cancelled sheet did not. When the sheet is cancelled the phone simply ends the link; the stack reports no pairing failure, and 3.5 counted only what the stack reported.
+- **Pairing mode closing in the middle of an attempt** (found in review, never seen on a board): 3.5 closed pairing mode at two minutes and let the attempt run on; a code typed just afterwards would have ended in a false `BLOCKER (H9)`.
+
+What 3.6 does: an attempt is one link on which a code was shown or the stack reported a pairing failure, and it gets **one** outcome, whichever comes first; anything later on that link changes nothing.
+
+| What happens | Outcome | Lines to expect |
+|---|---|---|
+| The code is typed correctly, in the same opening of pairing mode that showed it | enrolled; pairing mode closes in the same step | `PAIRED with the code` |
+| A wrong code, or the 30 seconds run out | failed, counted once | `PAIRING FAILED`, `FAILED ATTEMPT n of 3` |
+| The sheet is cancelled (the link just ends) | failed, counted once | `ATTEMPT ABANDONED`, `FAILED ATTEMPT n of 3` |
+| The stack refuses the request, or a pairing finishes without the code | failed, counted once | `PAIRING FAILED` or `BLOCKER (H4)`, then `FAILED ATTEMPT n of 3` |
+| Pairing mode closes with the code unanswered | void; the link is dropped; not counted | `PAIRING ATTEMPT VOID` |
+| A pairing finishes after its attempt had its outcome | refused, that bond deleted, not counted, **not** a blocker | `PAIRING FINISHED TOO LATE` |
+| A phone connects and leaves without pairing | nothing | |
+
+A refused or failed attempt never deletes a stored bond. The third failed attempt closes pairing mode and `p` is refused for five minutes. Key `i` shows each link's attempt.
+
+**These rules are tested off the board** on every change (`bench/rules_test`, part of the "Bench" workflow): the two marked blocks of the sketch are compiled as they stand with 54 checks, which cover test 9's three steps, the lock and its five minutes, either order of a failure and a disconnect, a late success, a code from an earlier opening, and H4 and H9. Ten deliberate faults put into the rules were each caught. **Not yet run on a board.**
+
+**Test 9 again, on 3.6:** `o`, forget on the phone, `p`. Wrong code: `FAILED ATTEMPT 1 of 3`. Cancel the sheet: `ATTEMPT ABANDONED` and `FAILED ATTEMPT 2 of 3`. Let the sheet time out: `FAILED ATTEMPT 3 of 3` and `PAIRING CLOSED after three`. `p` at once: refused, with the seconds left. `p` after five minutes: opens, count at zero. Controls: a correct pairing followed by a disconnect counts nothing; a visit with no pairing counts nothing.
 
 **Bench 3.5 (Dec 21, late night) takes in the app engineer's review of 3.4 and its first run** (`companion_ios`, `Docs/M2-bench-3.4-review.md` and `Docs/M2-hardware-3.4.md`, commit `b5b6d2c`). On 3.4 the bonded owner came back with no code while the stack refused pairing, a Mac received nothing in six visits, advertising recovered by itself after each, and a computer's pairing request with pairing closed was refused with no bond on either side (8a). Changes in 3.5, none to the bytes on the air:
 
