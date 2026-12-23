@@ -84,7 +84,7 @@ static void meetRelayOn() {
 }
 static int meetShown() { int n = 0; for (int i = 1; i <= MEET_MAX; i++) if (meetWho[i].used && meetWho[i].shown && !meetWho[i].leaving) n++; return n; }
 static int meetSlot(const char* id) { for (int i = 1; i <= MEET_MAX; i++) if (meetWho[i].used && strcmp(meetWho[i].id, id) == 0) return i; return 0; }
-static void meetKeepOpen() { lastTouchAt = millis(); }   // somebody is there (without a tap that would do something)
+static void meetKeepOpen() { lastTouchAt = millis(); uiUntil = millis() + MEET_IDLE_MS; }   // somebody is there (what a touch does to the clocks, without a tap that would do something)
 static void meetStay(unsigned long ms) {                 // this long in the place, with somebody there the whole time
   unsigned long end = sim::ms + ms;
   while (sim::ms < end && !halted) { meetKeepOpen(); run(end - sim::ms < 1000 ? end - sim::ms : 1000); }
@@ -384,7 +384,8 @@ static void t_meet_alone_nowifi() {
   enterMeet(millis()); run(3000);
   CHECK(ui == UI_MEET && meetLink == MEET_LINK_NONE && meetShown() == 0, "no WiFi saved: the place opens, with nobody else and the no-connection picture");
   tap(54, 160); CHECK(meetWho[0].emoteUntil > millis(), "its own creature still does things");
-  tap(180, 110); run(2500); CHECK(fabsf(meetWho[0].x - 180) < 1, "and walks where it is sent");
+  float to = meetWho[0].tx < 120 ? 170 : 70;             // (somewhere it is not standing)
+  tap(to, 110); run(2500); CHECK(fabsf(meetWho[0].x - to) < 1, "and walks where it is sent");
   drawNow(); CHECK(roundFaults(true).total() == 0, "by the round-screen rules");
   CHECK(sim::relayPosts.empty() && sim::urls.empty() && !wifiBusy && netJob == 0, "nothing is asked of anyone and the radio is left alone");
   leaveMeet(millis()); run(2000);
@@ -456,6 +457,7 @@ static void t_meet_actions() {
   CHECK(g_meet.bodies.size() - looks <= (sim::ms - t) / MEET_POLL_MS + 1, "none of which is told to the relay any sooner");
   // Its own creature
   for (auto& f : fx) f.on = false;
+  meetWho[0].x = meetWho[0].tx = 150;                    // (well away from the guest)
   float mx = meetWho[0].x; tap(mx, 104);
   CHECK(meetWho[0].hopT >= 0 && meetN == n0 && meetWho[0].tx == meetWho[0].x, "a tap on its own creature: a little hop, nothing more");
 }
@@ -480,7 +482,7 @@ static void t_meet_gone() {
   meetStay(7000);
   CHECK(meetShown() == 2, "19 seconds: still there");
   meetStay(1150);
-  CHECK(meetShown() == 1 && meetSlot("DDDDDD") && meetWho[meetSlot("DDDDDD")].leaving, "past 20: it walks off");
+  CHECK(meetShown() == 1 && (!meetSlot("DDDDDD") || meetWho[meetSlot("DDDDDD")].leaving), "past 20: it goes to the side and off");
   meetStay(2500);
   CHECK(!meetSlot("DDDDDD"), "and is gone");
   int b = meetSlot("BBBBBB");
@@ -500,8 +502,15 @@ static void t_meet_round() {
   g_relay.roster = { "f BBBBBB 3 1 Sam", "f CCCCCC 2 0 ", "f DDDDDD 0 3 Wilhelmina", "f EEEEEE 1 1 Bo", "f FFFFFF 2 4 WWWWWWWWWWWWWWWW", "f GGGGGG 3 2 Ada" };
   meetBoot();
   int bad = 0, frames = 0;
-  auto look = [&]() { drawNow(); frames++; if (roundFaults(true).total() || targetN != 5) bad++; };
-  enterMeet(millis()); look();
+  int outside = 0;
+  auto look = [&]() {
+    drawNow(); frames++;
+    if (roundFaults(true).total() || targetN != 5) bad++;
+    for (int i = 0; i <= MEET_MAX; i++) if (meetWho[i].used && meetWho[i].shown && (meetWho[i].x < MEET_X_MIN || meetWho[i].x > MEET_X_MAX || meetWho[i].headX < 24 || meetWho[i].headX > 216)) outside++;
+  };
+  enterMeet(millis());
+  CHECK(meetWho[0].x >= MEET_X_MIN && meetWho[0].x <= MEET_X_MAX, "its own creature comes in on the glass, not from beyond it");
+  look();
   CHECK(targetN == 5, "five things to tap: the way home and four things to do");
   { bool big = true; for (int i = 0; i < targetN; i++) if (targets[i].w < TARGET_MIN || targets[i].h < TARGET_MIN) big = false; CHECK(big, "each at least 44 pixels each way"); }
   meetStay(4000); look();
@@ -527,14 +536,23 @@ static void t_meet_round() {
   CHECK(meetLink == MEET_LINK_NONE, "(no connection)");
   printf("    %d frames looked at\n", frames);
   CHECK(bad == 0 && frames > 60, "every frame: all text inside 83%, everything tapped at least 44 pixels and inside 90%, nothing overlapping");
-  // Names: at most seven letters, never two on top of each other, never outside the text circle
+  CHECK(outside == 0, "and in every one of them every creature stands on the glass, head and all, whatever the relay said of where it is");
+  { // the glass at the height of a creature's middle is 239 wide; with the rim of the case taken off, a body 15 either way fits at these two spots
+    float half = roundHalfAt(MEET_FEET_Y - 18, SAFE_CONTENT);
+    CHECK(MEET_X_MIN - 15 >= ROUND_MID - half && MEET_X_MAX + 15 <= ROUND_MID + half, "(the two outermost spots keep a body inside 90% of the radius)"); }
+  // Names, for those who can read: only when they are plain
   sim::wifiInRange = true; sim::wifiConnected = true; g_meet.status = 200;
-  g_meet.here = { "m DDDDDD 0 3 1 100 0 1 0", "m FFFFFF 2 4 1 104 0 1 0", "m EEEEEE 1 1 2 206 0 1 0", "m CCCCCC 2 0 0 40 0 1 0", "m ZZZZZZ 1 1 1 150 0 1 0" };
-  meetStay(20000); meetNextLook(); meetStay(4000); drawNow();
-  CHECK(meetShown() == 5, "(five are there, one of them nobody the roster knows)");
-  CHECK(drew("Wilhelm") && !drew("Wilhelmi") && !drew("WWWWWWW"), "a long name is cut to seven letters, and a name that would run into another is left out");
-  CHECK(drew("Bo") && !drew("Axolotl") && !drew("Friend"), "a friend with no name, and somebody not in the roster, are drawn without one");
-  CHECK(meetSlot("ZZZZZZ") && meetWho[meetSlot("ZZZZZZ")].shown, "(drawn all the same)");
+  auto there = [&](std::vector<std::string> lines) { g_meet.here = lines; meetStay(4000); meetNextLook(); meetStay(4000); meetNextLook(); meetStay(2500); drawNow(); return meetShown() == (int)lines.size(); };
+  meetStay(20000);
+  CHECK(there({ "m DDDDDD 0 3 1 60 0 1 0", "m EEEEEE 1 1 2 190 0 1 0", "m BBBBBB 3 1 3 125 0 1 0" }), "(three are there, well apart)");
+  CHECK(drew("Wilhelm") && !drew("Wilhelmi") && drew("Bo") && drew("Sam"), "three guests well apart: each has its name under it, a long one cut to seven letters");
+  CHECK(roundFaults(true).total() == 0, "inside the rules");
+  CHECK(there({ "m DDDDDD 0 3 1 100 0 1 0", "m FFFFFF 2 4 1 104 0 1 0", "m EEEEEE 1 1 2 190 0 1 0" }), "(three, two of them side by side)");
+  CHECK(!drew("Wilhelm") && !drew("WWWWWWW") && drew("Bo"), "two whose names would run into each other: neither is named; the third still is");
+  CHECK(there({ "m CCCCCC 2 0 0 60 0 1 0", "m ZZZZZZ 1 1 1 150 0 1 0" }), "(a friend with no name, and somebody the roster does not know)");
+  CHECK(sim::texts.empty() && meetWho[meetSlot("ZZZZZZ")].shown, "both are drawn, neither with a name (not its kind, not \"Friend\")");
+  CHECK(there({ "m DDDDDD 0 3 1 50 0 1 0", "m EEEEEE 1 1 2 96 0 1 0", "m BBBBBB 3 1 3 144 0 1 0", "m GGGGGG 3 2 0 190 0 1 0" }), "(four are there, well apart)");
+  CHECK(sim::texts.empty(), "more than three guests: no names at all, the creatures are who they are");
   CHECK(roundFaults(true).total() == 0, "and the rules hold");
 }
 
@@ -566,28 +584,42 @@ static void t_meet_borrowed() {
   CHECK(meetWho[0].pet == PK_SQUATCH && meetWho[0].pal == 4 && meetWho[0].hat == hatNow(), "and in the place it is drawn as what it is");
 }
 
-// It goes home by itself
+// It goes home by itself: one clock, the cards' own (uiUntil), which entering sets and every touch sets again
 static void t_meet_timeout() {
   meetBoot();
+  g_meet.here = { "m BBBBBB 3 1 3 150 0 1 0" };
+  unsigned long t = millis();
+  enterMeet(t);
+  CHECK(uiUntil == t + 180000UL && MEET_IDLE_MS == 180000UL, "entering gives it three minutes on the cards' own clock");
+  run(8000);
+  CHECK(uiUntil == t + 180000UL && ui == UI_MEET, "which nothing in the place shortens, or pushes out, while nobody touches it");
+  auto fresh = [&]() { long left = (long)(uiUntil - millis()); return left > 179000 && left <= 180000; };
+  run(90000);
+  tap(100, 100); CHECK(fresh(), "a tap on the ground: three minutes from then");
+  run(20000); tap(98, 160); CHECK(fresh(), "a tap on a button: again");
+  run(20000); tap(150, 100); CHECK(fresh(), "a tap on a guest: again");
+  run(20000);
+  { unsigned long end = sim::ms + 900; int i = 0; while (sim::ms < end) { touchAt(150 + ((i / 3) % 2 ? 9 : -9), 104); run(33); i++; } lift(); run(130); }
+  CHECK(fresh(), "stroking a guest: again");
+  run(20000); touchAt(70, 110); run(300);
+  CHECK((long)(uiUntil - millis()) > 179900, "a finger resting on the glass: for as long as it is there");
+  lift(); run(200);
+  CHECK(ui == UI_MEET && g_meet.byes == 0, "(three minutes after entering, and still there: it has been in use)");
+  // That clock is what sends it home
+  uiUntil = millis() + 3000; run(4000);
+  CHECK(ui == UI_WORLD && !meetOpen, "past its time alone: home");
+  run(3000);
+  CHECK(g_meet.byes == 1 && meetRadioOff(), "with a goodbye, and the radio off");
   enterMeet(millis());
   run(175000);
   CHECK(ui == UI_MEET && g_meet.bodies.size() > 35, "untouched for 175 seconds: still there, still looking");
   run(6000);
-  CHECK(ui == UI_WORLD && !meetOpen, "three minutes without a touch: it goes home by itself");
+  CHECK(ui == UI_WORLD && !meetOpen, "three minutes without a touch: home");
   run(3000);
-  CHECK(g_meet.byes == 1 && meetRadioOff(), "with a goodbye, and the radio off");
-  // a touch starts the three minutes again
-  enterMeet(millis()); run(100000);
-  tap(150, 100);
-  run(100000);
-  CHECK(ui == UI_MEET, "touched after 100 seconds: 100 seconds later it is still there");
-  run(75000);
-  CHECK(ui == UI_MEET, "175 seconds after the touch: still");
-  run(8000);
-  CHECK(ui == UI_WORLD && g_meet.byes == 2, "and three minutes after it, home");
-  // the cards' own clock (a minute) does not close it early, and a nap comes when it always did
+  CHECK(g_meet.byes == 2 && meetRadioOff(), "goodbye, radio off");
+  // a nap comes when it always did
   run(7UL * 60000UL + 30000UL);
-  CHECK(napping, "left alone, ten minutes after that last touch it naps, as ever");
+  CHECK(napping, "left alone, ten minutes after it was last touched it naps, as ever");
   CHECK(meetRadioOff(), "(radio off)");
 }
 static void t_meet_bedtime() {

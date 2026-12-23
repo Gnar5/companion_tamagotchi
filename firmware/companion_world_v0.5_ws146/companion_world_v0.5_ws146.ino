@@ -5335,16 +5335,14 @@ volatile bool netMeetJob = false;      // the request that is running, or about 
 uint8_t meetOutX = 120, meetOutE = 0, meetOutN = 0;    // handed to the internet task with each look: where its creature stands, the last
 bool meetOutBye = false;                               // thing it did, how many things it has done; and whether this look is its goodbye
 
-#define MEET_IDLE_MS    180000UL   // it goes home by itself after this long without a touch
+#define MEET_IDLE_MS    180000UL   // it goes home by itself after this long without a touch (by the cards' own clock, uiUntil)
 #define MEET_GONE_MS    20000UL    // a creature not heard from for this long is no longer there
 #define MEET_FAST_MS    1000UL     // after its own creature does something the next look follows this soon on the one before
 #define MEET_REPLY_MAX  1024       // an answer longer than this is not the relay's (six lines come to about 250 letters)
 #define MEET_FEET_Y     122        // the row the creatures stand on
 #define MEET_SCALE      1.3f       // how much bigger they are drawn than the original art (the world has them at 1.4)
-#define MEET_X_MIN      34         // as far to either side as a creature can stand and still be whole on the round glass
-#define MEET_X_MAX      206
-#define MEET_OFF_LEFT   -20.0f     // where one walks in from, and off to: just past the glass
-#define MEET_OFF_RIGHT  260.0f
+#define MEET_X_MIN      46         // as far to either side as a creature can stand and still be on the round glass, head to tail.
+#define MEET_X_MAX      194        // Nobody is ever drawn further out: one who comes or goes does so at these two spots, in a puff.
 enum { MEET_LINK_LOOKING, MEET_LINK_OK, MEET_LINK_NONE };   // what is known of the way to the relay
 enum MeetItem { MT_BACK = 1, MT_ACT };                     // MT_ACT + 0..3: the four things to do
 const uint8_t MEET_ACTS[4] = { MK_WAVE, MK_HEART, MK_FART, MK_SONG };
@@ -5372,7 +5370,7 @@ bool meetHeld = false;             // the radio is up with nothing running, kept
 bool meetTold = false;             // the relay has been told this toy is there, so it is owed a goodbye
 bool meetByeOwed = false;          // it has left, and the goodbye has not gone yet
 uint8_t meetLink = MEET_LINK_LOOKING, meetE = MK_WAVE, meetN = 0, meetFails = 0, meetRadioFails = 0;
-unsigned long meetEnteredAt = 0, meetNextAt = 0, meetPollAt = 0, meetStrokeAt = 0, meetDropAt = 0;
+unsigned long meetNextAt = 0, meetPollAt = 0, meetStrokeAt = 0, meetDropAt = 0;
 unsigned long meetSignAt = 0;      // in the world: since when the balloon has been in the sky (0: it is not there)
 long meetSaid = -9;                // (for the serial line: the last outcome printed)
 void wifiOff();                    // with the rest of the internet code, further down
@@ -5444,7 +5442,7 @@ void meetResults(unsigned long now) {
     int at = 0;
     for (int i = 1; i <= MEET_MAX && !at; i++) if (meetWho[i].used && strcmp(meetWho[i].id, m.id) == 0) at = i;
     float to = clampf(m.x, MEET_X_MIN, MEET_X_MAX);
-    if (!at) {                                           // seen for the first time: it walks in from the nearer side
+    if (!at) {                                           // seen for the first time: it turns up at the nearer side and walks over
       for (int i = 1; i <= MEET_MAX && !at; i++) if (!meetWho[i].used) at = i;
       for (int i = 1; i <= MEET_MAX && !at; i++) if (meetWho[i].leaving && !listed[i]) at = i;   // (or the place of one who is walking off)
       if (!at) continue;                                 // (no room: cannot happen while the relay keeps to six)
@@ -5452,8 +5450,9 @@ void meetResults(unsigned long now) {
       memset(&a, 0, sizeof(a));
       a.used = true; a.shown = true; a.hopT = -1;
       strlcpy(a.id, m.id, sizeof(a.id));
-      a.x = to < 120 ? MEET_OFF_LEFT : MEET_OFF_RIGHT;
+      a.x = to < 120 ? MEET_X_MIN : MEET_X_MAX;
       a.dir = to < 120 ? 1 : -1;
+      spawnFx(FX_PUFF, a.x, MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE);
       a.n = m.n;                                         // what it did before it was seen is not played
     }
     MeetActor& a = meetWho[at];
@@ -5469,7 +5468,7 @@ void meetResults(unsigned long now) {
     MeetActor& a = meetWho[i];
     if (!a.used || listed[i] || a.leaving) continue;
     if (!a.shown) { a.used = false; continue; }
-    a.leaving = true; a.tx = a.x < 120 ? MEET_OFF_LEFT : MEET_OFF_RIGHT;
+    a.leaving = true; a.tx = a.x < 120 ? MEET_X_MIN : MEET_X_MAX;
   }
 }
 
@@ -5618,7 +5617,6 @@ bool meetBatteryLow() { return batPresent && !charging && lowBatSince != 0; }
 
 void meetBegin(unsigned long now) {
   meetOpen = true;
-  meetEnteredAt = now;
   meetByeOwed = false;                                   // (back before the goodbye went: there is nothing to take back)
   meetTold = false;
   meetLink = meetCanReach() ? MEET_LINK_LOOKING : MEET_LINK_NONE;
@@ -5633,7 +5631,7 @@ void meetBegin(unsigned long now) {
   // Every toy has a spot of its own that it walks to, from the chip's number, so that friends who all come in and
   // touch nothing do not stand on top of each other
   me.tx = MEET_X_MIN + (float)((persHash >> 44) % (uint64_t)(MEET_X_MAX - MEET_X_MIN + 1));
-  me.x = me.tx < 120 ? MEET_OFF_LEFT : MEET_OFF_RIGHT;
+  me.x = me.tx < 120 ? MEET_X_MIN : MEET_X_MAX;          // it comes in at the nearer side
   me.dir = me.tx < 120 ? 1 : -1;
 }
 // The place is shut on this toy, whichever way it was left. The screen is not touched here.
@@ -5647,7 +5645,7 @@ void meetEnd(unsigned long now) {
 }
 void enterMeet(unsigned long now) {
   if (!MEET_ON || ui == UI_MEET || gameOn || napping || meetBatteryLow()) return;
-  ui = UI_MEET; uiUntil = now + 60000;
+  ui = UI_MEET; uiUntil = now + MEET_IDLE_MS;            // left alone, the cards' own clock sends it home after three minutes
   stayUp(now);                                           // after bedtime: this keeps it up, as any touch does
   meetBegin(now);
   beep(523, 40); beep(784, 60);
@@ -5728,14 +5726,16 @@ void meetLove(int who, unsigned long now, bool stroke) {
 
 void updateMeet(float dt, unsigned long now) {
   if (!meetOpen) meetBegin(now);                         // (the screen was set without asking: open it properly all the same)
-  uiUntil = now + 60000;                                 // this screen closes by its own rules, just below, not by the cards' clock
-  // It goes home by itself: left alone for three minutes; the battery about to give out; an update that has been
-  // told to go in now; and at bedtime, once nobody has touched it for 20 seconds (a touch after bedtime keeps it up
-  // ten minutes, as everywhere). An update that is only waiting installs once the toy has been left alone for five
-  // minutes, by which time the three minutes here have long sent it home.
-  unsigned long since = (long)(lastTouchAt - meetEnteredAt) > 0 ? lastTouchAt : meetEnteredAt;
-  bool bedtime = isBedtime() && now > awakeUntil && now - since > 20000UL;
-  if (now - since > MEET_IDLE_MS || meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime) { leaveMeet(now); return; }
+  // Left alone, it goes home after three minutes. That is the cards' own clock (uiUntil), which enterMeet sets and
+  // every touch here sets again; whatever sends a card home when its time is up sends this one home with leaveMeet.
+  // There is no second clock for it here.
+  if (tp.down) uiUntil = now + MEET_IDLE_MS;
+  // It also goes home when the battery is about to give out; for an update that has been told to go in now; and at
+  // bedtime, once nobody has touched it for 20 seconds (a touch after bedtime keeps it up ten minutes, as
+  // everywhere). An update that is only waiting installs once the toy has been left alone for five minutes, by
+  // which time the three minutes have long sent it home.
+  bool bedtime = isBedtime() && now > awakeUntil && (long)(now - (uiUntil - MEET_IDLE_MS)) > 20000L;
+  if (meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime) { leaveMeet(now); return; }
   meetWho[0].pet = (uint8_t)petKind; meetWho[0].pal = petPal; meetWho[0].hat = (uint8_t)hatNow();   // its own, as it is right now
   for (int i = 0; i <= MEET_MAX; i++) {
     MeetActor& a = meetWho[i];
@@ -5745,11 +5745,14 @@ void updateMeet(float dt, unsigned long now) {
       float speed = a.leaving ? 140.0f : (i ? 50.0f + fabsf(d) * 1.6f : 90.0f);
       a.dir = d > 0 ? 1 : -1;
       a.x += a.dir * fminf(fabsf(d), speed * dt);
-    } else if (a.leaving) a.used = false;                // walked off
+    } else if (a.leaving) {                              // it has walked to the side: gone, in a puff
+      a.used = false;
+      if (a.shown) spawnFx(FX_PUFF, a.x, MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE);
+    }
     if (a.hopT >= 0) { a.hopT += dt / 0.36f; if (a.hopT >= 1) a.hopT = -1; }
     if (i && !a.leaving && now - a.seenAt > MEET_GONE_MS) {          // not heard from for 20 seconds: it is no longer there
       if (!a.shown) a.used = false;
-      else { a.leaving = true; a.tx = a.x < 120 ? MEET_OFF_LEFT : MEET_OFF_RIGHT; }
+      else { a.leaving = true; a.tx = a.x < 120 ? MEET_X_MIN : MEET_X_MAX; }
     }
   }
   // Rubbing back and forth on somebody else's creature is petting it, as on its own in the world
@@ -5817,10 +5820,11 @@ void meetDrawWho(int who, float gy, unsigned long now) {
   float t = nowS + who * 1.37f;                          // each to its own beat, so they do not bob as one
   bool walking = fabsf(a.tx - a.x) > 0.5f;
   float k = 1.0f / (1.0f + meetHopLift(who) / 24.0f);
-  fEll(a.x, gy + 1, 15 * k, 3 * k, meetLit(who ? Col{ 70, 140, 82 } : Col{ 236, 200, 96 }));   // its shadow; a patch of sun under its own
-  a.headX = meetCreature(a.pet, a.pal, a.hat, a.x, gy, a.dir < 0 ? -1 : 1, t, walking, now < a.danceUntil, now < a.shutUntil, meetHopLift(who));
+  float x = clampf(a.x, MEET_X_MIN, MEET_X_MAX);        // (never off the glass, wherever it was told to be)
+  fEll(x, gy + 1, 15 * k, 3 * k, meetLit(who ? Col{ 70, 140, 82 } : Col{ 236, 200, 96 }));   // its shadow; a patch of sun under its own
+  a.headX = meetCreature(a.pet, a.pal, a.hat, x, gy, a.dir < 0 ? -1 : 1, t, walking, now < a.danceUntil, now < a.shutUntil, meetHopLift(who));
   if (a.pal == PAL_FREE && hash3((int)(nowS * 30), who, 5) < 0.04f)   // Sparkle colors twinkle (without the dice)
-    spawnFx(FX_STAR, a.x + (hash3((int)(nowS * 30), who, 6) - 0.5f) * 30, meetTopY(who) + 4 + hash3((int)(nowS * 30), who, 7) * 24, 0, -10, 0.6f, { 255, 248, 210 });
+    spawnFx(FX_STAR, x + (hash3((int)(nowS * 30), who, 6) - 0.5f) * 30, meetTopY(who) + 4 + hash3((int)(nowS * 30), who, 7) * 24, 0, -10, 0.6f, { 255, 248, 210 });
 }
 // The picture of what it just did, in a bubble over its head for a couple of seconds
 void meetBubble(int who, unsigned long now) {
@@ -5916,24 +5920,30 @@ void drawMeet(unsigned long now) {
   static const int8_t BACK[MEET_MAX] = { -4, -1, -5, -2, -6, -3 };
   for (int i = 1; i <= MEET_MAX; i++) if (meetWho[i].used && meetWho[i].shown) meetDrawWho(i, MEET_FEET_Y + BACK[i - 1], now);
   meetDrawWho(0, MEET_FEET_Y + 2, now);
-  // A short name under each of the others, for those who can read (the creature is who it is)
-  // (a name it or its owner was given; up to seven letters; and only where it does not run into a name already there)
+  // A short name under each of the others, for those who can read. The creature is who it is, and many owners
+  // cannot read, so names are only there when they are plain: three guests or fewer, a name it or its owner was
+  // given (up to seven letters), and no name drawn that would run into another one.
   canvas.setFont(&fonts::Font0);
-  int taken[MEET_MAX][2], takenN = 0;
+  char names[MEET_MAX][8]; int nameX[MEET_MAX], nameW[MEET_MAX], nameN = 0, guests = 0;
   for (int i = 1; i <= MEET_MAX; i++) {
     const MeetActor& a = meetWho[i];
-    if (!a.used || !a.shown || a.leaving || a.x < MEET_X_MIN - 4 || a.x > MEET_X_MAX + 4) continue;
+    if (!a.used || !a.shown) continue;
+    guests++;
+    if (a.leaving || nameN >= MEET_MAX) continue;
     char name[17] = "";
     for (int f = 0; f < friendN; f++)                    // (somebody the roster has not told of yet is drawn all the same, without a name)
       if (strcmp(friends[f].id, a.id) == 0) strlcpy(name, friends[f].name[0] ? friends[f].name : friends[f].pname, sizeof(name));
     name[7] = 0;
     if (!name[0]) continue;
-    int w = canvas.textWidth(name), x0 = ri(clampf(a.x, 26 + w / 2.0f, 213 - w / 2.0f)) - w / 2;
+    int w = canvas.textWidth(name);
+    strlcpy(names[nameN], name, sizeof(names[0]));
+    nameW[nameN] = w; nameX[nameN] = ri(clampf(a.x, 26 + w / 2.0f, 213 - w / 2.0f)) - w / 2;
+    nameN++;
+  }
+  for (int i = 0; i < nameN && guests <= 3; i++) {
     bool room = true;
-    for (int j = 0; j < takenN; j++) if (x0 < taken[j][1] + 4 && taken[j][0] < x0 + w + 4) room = false;
-    if (!room) continue;
-    taken[takenN][0] = x0; taken[takenN][1] = x0 + w; takenN++;
-    textAt(name, x0 + w / 2, 130, k > 0.6f ? Col{ 30, 70, 44 } : Col{ 214, 236, 214 });
+    for (int j = 0; j < nameN; j++) if (j != i && nameX[i] < nameX[j] + nameW[j] + 6 && nameX[j] < nameX[i] + nameW[i] + 6) room = false;
+    if (room) textAt(names[i], nameX[i] + nameW[i] / 2, 130, k > 0.6f ? Col{ 30, 70, 44 } : Col{ 214, 236, 214 });
   }
   // Which one is its own, once there is anyone to mix it up with: a little arrow over its head
   bool company = false;
@@ -5948,6 +5958,7 @@ void drawMeet(unsigned long now) {
 }
 
 void meetTap(float x, float y, unsigned long now) {
+  uiUntil = now + MEET_IDLE_MS;
   meetLayout();
   int hit = targetAt(x, y), who = meetAt(x, y);
   if (hit >= 0 && who >= 0 && !meetOnTarget(hit, x, y)) hit = -1;     // under a button, but on a creature: the creature's
@@ -5959,7 +5970,7 @@ void meetTap(float x, float y, unsigned long now) {
     sfxBoop();
     return;
   }
-  if (y < 134) {                                                       // anywhere else in the clearing: come here
+  if (y < 134) {                                                       // anywhere else in the clearing: come here (as far as the glass goes)
     meetWho[0].tx = clampf(x, MEET_X_MIN, MEET_X_MAX);
     spawnFx(FX_PUFF, meetWho[0].tx, MEET_FEET_Y, 0, -6, 0.5f, C_WHITE);
     meetSoon(now);
