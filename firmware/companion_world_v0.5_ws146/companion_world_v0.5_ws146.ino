@@ -258,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.19"
+#define FW_VERSION      "0.11.91"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -363,7 +363,7 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND };
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT };   // UI_VISIT (v0.11.20): at a friend's house
 struct Btn { int x, y, w, h; };
 struct Target { int16_t x, y, w, h; uint8_t id; };   // something on the screen that answers a tap: its box and which one it is
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
@@ -380,7 +380,7 @@ enum Play { PLAY_PET, PLAY_FETCH, PLAY_DANCE, PLAY_GAME, PLAY_SNACK, PLAY_KINDS,
 // (v0.11.1) Kinds of moment. They are saved in the diary by number: add new ones at the end, never reorder.
 enum { EV_NONE, EV_MET, EV_BOOP, EV_PET, EV_SNACK, EV_GAME, EV_BEST, EV_BALL, EV_HIDE, EV_HOUSE, EV_DANCE, EV_DIZZY, EV_GRUMPY, EV_TRICK,
        EV_MSG_IN, EV_MSG_OUT, EV_WOKE, EV_MORNING, EV_BED, EV_CHARGE, EV_LEVEL, EV_WX, EV_NAMED, EV_UPDATE, EV_BIRTHDAY, EV_GOTCHA,
-       EV_HOLIDAY, EV_FRIEND, EV_KINDS };
+       EV_HOLIDAY, EV_FRIEND, EV_VISIT_OUT, EV_VISIT_IN, EV_KINDS };   // new kinds go on the end: the diary keeps them by number
 #define DIARY_VER     1          // raise it, and carry the old blocks over, whenever a block's layout changes
 #define DIARY_KINDS   40         // room for kinds of moment that do not exist yet
 #define DIARY_DAYS    60
@@ -714,7 +714,9 @@ void enterHouse(unsigned long now);
 
 // ---------- State: friend waves (through the relay) ----------
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
-struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13]; };   // name: its owner's; pname: its own
+struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13];   // name: its owner's; pname: its own
+                // Its house card (v0.11.20), from the relay's "c" line: card = 1 once one has come. Without one its house cannot be visited.
+                uint8_t card, scene, lv, hat; uint16_t best; };
 struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; bool again; };   // kind: see MsgKind; age: seconds since sent;
                                                                                               // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
@@ -3790,6 +3792,22 @@ void logLine(const char* event, const char* note);   // with the battery log, fu
 // plane flies in, then the thing itself (a ball to chase, a snack, flowers, a fart cloud, a song to dance to).
 // Nothing free-form is ever sent: only the kind, the owner's name from the setup page and the creature.
 enum MsgKind { MK_WAVE, MK_HEART, MK_FART, MK_FLOWERS, MK_BALL, MK_SNACK, MK_SONG, MK_COUNT };
+// A visit (v0.11.20) travels as a message of its own kind: MK_VISIT is "came by", MK_VISIT_GIFT + g is "came by and left
+// thing g" (g is one of the kinds above). A unit on an older version shows any of them as a wave.
+#define MK_VISIT       7
+#define MK_VISIT_GIFT  8
+inline bool isVisit(int k) { return k >= MK_VISIT && k < MK_VISIT_GIFT + MK_COUNT; }
+inline int visitGift(int k) { return k >= MK_VISIT_GIFT && k < MK_VISIT_GIFT + MK_COUNT ? k - MK_VISIT_GIFT : -1; }   // -1: nothing left
+inline int visitKind(int gift) { return gift >= 0 && gift < MK_COUNT ? MK_VISIT_GIFT + gift : MK_VISIT; }
+// Visits, part A (data): send a visit to the friend now selected, and play one that came in.
+void queueVisit(int gift, unsigned long now);          // gift: a MsgKind left behind, or -1
+void visitArrive(unsigned long now);                   // waveNow is a visit: the visitor turns up at the house
+// Visits, part B (screens): the friend's house on the glass.
+void enterVisit(unsigned long now);                    // from the friend's page; only if that friend has a card
+void leaveVisit(unsigned long now);
+void updateVisit(float dt, unsigned long now);
+void drawVisit(unsigned long now);
+void visitTap(float x, float y, unsigned long now);
 const char* MSG_NAME[MK_COUNT]  = { "wave", "heart", "fart", "flowers", "ball", "snack", "song" };
 const char* MSG_LABEL[MK_COUNT] = { "Wave", "Love", "Fart", "Flowers", "Ball", "Snack", "Song" };
 const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!", "sent flowers!", "sent a ball!", "sent a snack!", "sent a song!" };
