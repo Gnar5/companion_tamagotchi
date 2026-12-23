@@ -5764,16 +5764,709 @@ void drawMeetButton(const Target& t) {
 // ---- VISITS, part B (screens): end ----
 
 // ---- MEETING PLACE, part C: begin ----
+// One clearing that the whole friends group shares. Whoever has it open right now is there, a few seconds behind.
+// While this screen is up the WiFi stays on and the toy asks the relay every four seconds who is here (POST /meet,
+// see docs/visits.md), saying where its own creature stands and the last thing it did. Every other creature is
+// drawn in its own kind, colors and hat, walks to wherever its owner sent it, and does once whatever its owner
+// tapped. Nothing is saved here, no need changes and no XP is earned: it is a place to be together and be silly.
+//
+// How the two tasks share it (the same rules as friendSync). The main loop writes what goes out (meetOut...) only
+// while no request is running, and hands it over by starting one. The internet task writes what came back
+// (netMeet, netMeetN) only while its request runs, then raises wantMeetResults. The main loop reads the answer
+// only once the request has finished (netTick). Everything else here belongs to the main loop alone.
+//
+// What the radio does is decided in netTick, in four small pieces that live here: meetWantsRadio (is there any
+// reason to keep it up), meetHandOver (what the next look is to say), meetNetIdle (the radio is up and nothing is
+// running: whose turn is it) and meetNetDone (a look has come back). With the place shut and its goodbye said,
+// none of them does anything, and the usual visits to the internet go exactly as they always have.
 MeetGuest netMeet[MEET_MAX];
 volatile int netMeetN = 0;
 volatile bool wantMeetResults = false;
 volatile int netMeetHere = 0;
-void enterMeet(unsigned long now) { (void)now; }
-void leaveMeet(unsigned long now) { (void)now; ui = UI_WORLD; }
-void updateMeet(float dt, unsigned long now) { (void)dt; (void)now; }
-void drawMeet(unsigned long now) { (void)now; }
-void meetTap(float x, float y, unsigned long now) { (void)x; (void)y; leaveMeet(now); }
-bool meetSync() { return false; }
+volatile bool netMeetJob = false;      // the request that is running, or about to, is a look into the meeting place and not the usual visit
+uint8_t meetOutX = 120, meetOutE = 0, meetOutN = 0;    // handed to the internet task with each look: where its creature stands, the last
+bool meetOutBye = false;                               // thing it did, how many things it has done; and whether this look is its goodbye
+
+#define MEET_IDLE_MS    180000UL   // it goes home by itself after this long without a touch (by the cards' own clock, uiUntil)
+#define MEET_GONE_MS    20000UL    // a creature not heard from for this long is no longer there
+#define MEET_FAST_MS    1000UL     // after its own creature does something the next look follows this soon on the one before
+#define MEET_REPLY_MAX  1024       // an answer longer than this is not the relay's (six lines come to about 250 letters)
+#define MEET_FEET_Y     122        // the row the creatures stand on
+#define MEET_SCALE      1.3f       // how much bigger they are drawn than the original art (the world has them at 1.4)
+#define MEET_X_MIN      46         // as far to either side as a creature can stand and still be on the round glass, head to tail.
+#define MEET_X_MAX      194        // Nobody is ever drawn further out: one who comes or goes does so at these two spots, in a puff.
+enum { MEET_LINK_LOOKING, MEET_LINK_OK, MEET_LINK_NONE };   // what is known of the way to the relay
+enum MeetItem { MT_BACK = 1, MT_ACT };                     // MT_ACT + 0..3: the four things to do
+const uint8_t MEET_ACTS[4] = { MK_WAVE, MK_HEART, MK_FART, MK_SONG };
+#define MEET_SIGN_X 44             // in the world: the box of the little signpost that says someone is there (44 by 44,
+#define MEET_SIGN_Y 44             // the biggest corner of the sky that is inside 90% of the radius)
+
+// One creature in the place. Number 0 is this toy's own; 1 and up are the others, as the relay last told of them.
+struct MeetActor {
+  bool used;                       // (the others only) this place in the list is taken
+  bool shown;                      // it is on the glass
+  bool leaving;                    // it is walking off, and is forgotten when it gets there
+  char id[8];
+  uint8_t pet, pal, hat, n, emote; // n: how many things it had done when last heard from; emote: the last one played here
+  int8_t dir;
+  float x, tx;                     // where it is, and where it is walking to
+  float headX;                     // where its head was drawn in the last picture (its feet are at x; some heads are well off to one side)
+  float hopT, hopH;                // 0..1 through a hop (-1: not hopping), and how high
+  unsigned long seenAt;            // when it was last heard from
+  unsigned long emoteUntil, danceUntil, shutUntil;   // the picture over its head; dancing; eyes shut
+};
+MeetActor meetWho[MEET_MAX + 1];
+MeetGuest meetLine;                // one line of the relay's answer, as meetParse read it (the internet task's own)
+bool meetOpen = false;             // the place is open on this toy
+bool meetHeld = false;             // the radio is up with nothing running, kept so for the place
+bool meetTold = false;             // the relay has been told this toy is there, so it is owed a goodbye
+bool meetByeOwed = false;          // it has left, and the goodbye has not gone yet
+uint8_t meetLink = MEET_LINK_LOOKING, meetE = MK_WAVE, meetN = 0, meetFails = 0, meetRadioFails = 0;
+unsigned long meetNextAt = 0, meetPollAt = 0, meetStrokeAt = 0, meetDropAt = 0;
+unsigned long meetSignAt = 0;      // in the world: since when the balloon has been in the sky (0: it is not there)
+long meetSaid = -9;                // (for the serial line: the last outcome printed)
+void wifiOff();                    // with the rest of the internet code, further down
+
+// ---------- the radio ----------
+bool meetCanReach() { return friendsOn() && friendKey[0]; }            // WiFi saved, a relay set, and this unit's key made
+bool meetWantsRadio() { return (meetOpen || meetByeOwed) && meetCanReach(); }
+
+// Its own creature did something or was sent somewhere: the friends should see it soon, so the next look is brought
+// forward. Never closer than MEET_FAST_MS to the one before, however fast the buttons are tapped.
+void meetSoon(unsigned long now) {
+  unsigned long at = now + 250;
+  if ((long)(at - (meetPollAt + MEET_FAST_MS)) < 0) at = meetPollAt + MEET_FAST_MS;
+  if ((long)(meetNextAt - at) > 0) meetNextAt = at;
+}
+
+// What the next look says. Called by netTick the moment before it starts one. False: there is nothing to say (the
+// place was left before the relay was ever told of it).
+bool meetHandOver(unsigned long now) {
+  if (!meetOpen && !meetByeOwed) return false;
+  meetOutBye = !meetOpen;
+  meetOutX = (uint8_t)clampf(meetWho[0].tx, 0, 239);     // where it is walking to, so friends see it go there in one walk
+  meetOutE = meetE; meetOutN = meetN;
+  if (meetOutBye) meetByeOwed = false;                   // one goodbye, whether or not it arrives (the relay forgets a silent unit in 20 seconds anyway)
+  else {
+    meetTold = true;
+    meetPollAt = now;
+    meetNextAt = now + MEET_POLL_MS;
+  }
+  return true;
+}
+
+// The WiFi did not come up for a look, or went away while the radio was being held. No friends can be shown; it
+// looks for the WiFi again after 15 seconds, then 30, then every minute (the usual visits keep their own waits).
+void meetNoRadio(unsigned long now) {
+  meetHeld = false; meetDropAt = 0;
+  meetByeOwed = false;                                   // (no way to say it)
+  if (!meetOpen) return;
+  meetLink = MEET_LINK_NONE;
+  for (int i = 1; i <= MEET_MAX; i++) meetWho[i].shown = false;
+  meetNextAt = now + (meetRadioFails == 0 ? 15000UL : meetRadioFails == 1 ? 30000UL : 60000UL);
+  if (meetRadioFails < 200) meetRadioFails++;
+}
+
+void meetPlay(int who, int kind, unsigned long now);
+float meetTopY(int who);
+
+// The answer to a look, handed over by the internet task. Only ever called from the main loop.
+void meetResults(unsigned long now) {
+  if (!meetOpen) return;                                 // it has left since that look went out
+  if (netMeetN < 0) {                                    // no answer: nobody is known to be here, so nobody is shown
+    meetLink = MEET_LINK_NONE;
+    if (meetFails < 200) meetFails++;
+    for (int i = 1; i <= MEET_MAX; i++) {
+      MeetActor& a = meetWho[i];
+      if (a.used && a.shown) { a.shown = false; spawnFx(FX_PUFF, clampf(a.x, 20, 220), MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE); }
+    }
+    // A relay that does not answer is asked less often: after 8 seconds, then 12, then every 16
+    unsigned long at = meetPollAt + MEET_POLL_MS * ((meetFails < 3 ? meetFails : 3) + 1);
+    if ((long)(at - meetNextAt) > 0) meetNextAt = at;
+    return;
+  }
+  meetLink = MEET_LINK_OK; meetFails = 0; meetRadioFails = 0;
+  bool listed[MEET_MAX + 1] = { false };
+  for (int g = 0; g < netMeetN && g < MEET_MAX; g++) {
+    const MeetGuest& m = netMeet[g];
+    unsigned long ago = (unsigned long)m.age * 1000UL;
+    if (ago >= MEET_GONE_MS) continue;                   // too long ago to count as here
+    int at = 0;
+    for (int i = 1; i <= MEET_MAX && !at; i++) if (meetWho[i].used && strcmp(meetWho[i].id, m.id) == 0) at = i;
+    float to = clampf(m.x, MEET_X_MIN, MEET_X_MAX);
+    if (!at) {                                           // seen for the first time: it turns up at the nearer side and walks over
+      for (int i = 1; i <= MEET_MAX && !at; i++) if (!meetWho[i].used) at = i;
+      for (int i = 1; i <= MEET_MAX && !at; i++) if (meetWho[i].leaving && !listed[i]) at = i;   // (or the place of one who is walking off)
+      if (!at) continue;                                 // (no room: cannot happen while the relay keeps to six)
+      MeetActor& a = meetWho[at];
+      memset(&a, 0, sizeof(a));
+      a.used = true; a.shown = true; a.hopT = -1;
+      strlcpy(a.id, m.id, sizeof(a.id));
+      a.x = to < 120 ? MEET_X_MIN : MEET_X_MAX;
+      a.dir = to < 120 ? 1 : -1;
+      spawnFx(FX_PUFF, a.x, MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE);
+      a.n = m.n;                                         // what it did before it was seen is not played
+    }
+    MeetActor& a = meetWho[at];
+    listed[at] = true;
+    if (!a.shown) { a.shown = true; spawnFx(FX_PUFF, clampf(a.x, 20, 220), MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE); }   // back after a look that failed
+    a.leaving = false;
+    a.pet = m.pet; a.pal = m.pal; a.hat = m.hat;
+    a.tx = to;
+    a.seenAt = now - ago;
+    if (m.n != a.n) { a.n = m.n; meetPlay(at, m.emote, now); }       // it has done something new: once
+  }
+  for (int i = 1; i <= MEET_MAX; i++) {                  // the relay no longer lists it: it has gone, and walks off
+    MeetActor& a = meetWho[i];
+    if (!a.used || listed[i] || a.leaving) continue;
+    if (!a.shown) { a.used = false; continue; }
+    a.leaving = true; a.tx = a.x < 120 ? MEET_X_MIN : MEET_X_MAX;
+  }
+}
+
+// The radio is up for the place and nothing is running. Called by netTick on every loop in which that is so.
+// The usual visits come first whenever one has fallen due, on the schedule they always had, so that however long
+// the place stays open the weather, the clock, the update check and the waves are never kept waiting by it for
+// longer than one look takes. Then the place's own look, when that is due.
+void meetNetIdle(unsigned long now) {
+  if (!meetWantsRadio()) { meetHeld = false; wifiOff(); return; }          // shut, and its goodbye said (or never owed): radio off, as after any visit
+  if (WiFi.status() != WL_CONNECTED) {                   // the WiFi has dropped. It often comes straight back by itself, so it is
+    if (!meetDropAt) meetDropAt = now ? now : 1;         // given eight seconds before the radio is switched off and looked for afresh
+    if (now - meetDropAt > 8000UL) { wifiOff(); meetNoRadio(now); }
+    return;
+  }
+  meetDropAt = 0;
+  if (!meetOpen) {                                       // it has just left: the goodbye, then off
+    if (meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }
+    return;
+  }
+  if (fetchNow || now - lastFetchTry >= fetchInterval) { // the 20-minute visit: clock, weather, update check, waves
+    fetchNow = false;
+    lastFetchTry = now;
+    meetHeld = false; wifiStartedAt = now; friendTriedAt = now ? now : 1;
+    netJob = 1;
+    return;
+  }
+  if (friendsOn() && !petAsleep() && (long)(now - friendNextAt) >= 0) {    // the quick visit for waves
+    netFriendsOnly = true;
+    friendNextAt = now + FRIEND_CHECK_S * 1000UL;
+    meetHeld = false; wifiStartedAt = now; friendTriedAt = now ? now : 1;
+    netJob = 1;
+    return;
+  }
+  if ((long)(now - meetNextAt) >= 0 && meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }
+}
+
+// A look into the place (or its goodbye) has come back. Called by netTick. None of the usual visits' schedules or
+// counts is touched: a look is not a visit.
+void meetNetDone(unsigned long now) {
+  if (wantMeetResults) { wantMeetResults = false; meetResults(now); }
+  if (meetWantsRadio()) meetHeld = true;                 // still open (or a goodbye still owed): the radio stays up
+  else wifiOff();
+}
+
+// A whole number at p, which is moved past it and past the blanks after it. False when there is no digit there.
+// It stops counting at 99999, so no row of digits, however long, overflows anything.
+bool meetNumber(const char*& p, long& out) {
+  if (*p < '0' || *p > '9') return false;
+  long v = 0;
+  while (*p >= '0' && *p <= '9') { if (v <= 99999) v = v * 10 + (*p - '0'); p++; }
+  while (*p == ' ') p++;
+  out = v > 99999 ? 99999 : v;
+  return true;
+}
+// One line of the relay's answer, "m <id> <pet> <pal> <hat> <x> <e> <n> <age>", into meetLine. False for anything
+// else. Every value is brought into the range the drawing can use, whatever was sent.
+bool meetParse(const char* l) {
+  MeetGuest& g = meetLine;
+  if (l[0] != 'm' || l[1] != ' ') return false;
+  const char* p = l + 2;
+  while (*p == ' ') p++;
+  size_t n = 0;
+  while (isalnum((unsigned char)p[n])) n++;
+  if (n < 1 || n >= sizeof(g.id) || p[n] != ' ') return false;       // (an id is six letters and digits)
+  memcpy(g.id, p, n); g.id[n] = 0;
+  p += n;
+  while (*p == ' ') p++;
+  long v[7];
+  for (int i = 0; i < 7; i++) if (!meetNumber(p, v[i])) return false;
+  g.pet = (uint8_t)(v[0] % PK_COUNT);
+  g.pal = (uint8_t)(v[1] % PAL_COUNT);
+  g.hat = (uint8_t)(v[2] < (long)HAT_END ? v[2] : (long)HAT_NONE);
+  g.x = (uint8_t)(v[3] > 239 ? 239 : v[3]);
+  g.emote = (uint8_t)(v[4] < (long)MK_COUNT ? v[4] : (long)MK_WAVE);             // a kind from a newer version shows as a wave
+  g.n = (uint8_t)(v[5] & 255);
+  g.age = (uint16_t)(v[6] > 65535 ? 65535 : v[6]);
+  return true;
+}
+
+extern const uint8_t rootca_crt_bundle_start[] asm("_binary_x509_crt_bundle_start");   // (the certificate authorities; they are
+extern const uint8_t rootca_crt_bundle_end[] asm("_binary_x509_crt_bundle_end");       //  declared with the updates, further down)
+
+// One look into the place: say where this toy's creature is and what it last did, hear who else is there. Runs on
+// the internet task, WiFi already up. A fresh connection every time, with the certificate checked like every other
+// request, and with waits short enough that a relay that has gone quiet costs one look about 13 seconds at the most.
+// It only reads what the main loop handed over before starting it (meetOut...).
+bool meetSync() {
+  bool bye = meetOutBye;
+  int code = -1;
+  bool tooLong = false;
+  String text;
+  if (friendsOn() && friendKey[0]) {
+    String body = String("unit=") + unitId + "&key=" + friendKey + "&x=" + String((int)meetOutX) + "&e=" + String((int)meetOutE) + "&n=" + String((int)meetOutN);
+    if (bye) body += "&bye=1";
+    WiFiClientSecure tls;
+    HTTPClient http;
+    tls.setCACertBundle(rootca_crt_bundle_start, (size_t)(rootca_crt_bundle_end - rootca_crt_bundle_start));
+    tls.setHandshakeTimeout(5);
+    http.setConnectTimeout(4000);
+    http.setTimeout(4000);
+    if (http.begin(tls, String(relayUrl) + "/meet")) {
+      http.addHeader("Content-Type", "application/x-www-form-urlencoded");
+      code = http.POST(body);
+      if (code > 0) {
+        if (http.getSize() > MEET_REPLY_MAX) tooLong = true;         // (not read at all)
+        else text = http.getString();
+      }
+      http.end();
+    }
+  }
+  bool ok = code == 200 && !tooLong && text.indexOf("ok") == 0;
+  if (bye) { Serial.printf("Meeting place: said goodbye (%d).\n", code); meetSaid = -9; return ok; }
+  if (!ok) {
+    if (meetSaid != -1 - code) { meetSaid = -1 - code; Serial.printf("Meeting place: no answer (%d).\n", code); }
+    netMeetN = -1;
+    wantMeetResults = true;
+    return false;
+  }
+  int n = 0;
+  const char* s = text.c_str();
+  unsigned int len = text.length(), at = 0;
+  if (len > MEET_REPLY_MAX) len = MEET_REPLY_MAX;        // (an answer with no length given: only its beginning is looked at)
+  while (at < len) {                                     // one line per creature there ("m")
+    unsigned int end = at;
+    while (end < len && s[end] != '\n') end++;
+    char line[64];
+    if (n < MEET_MAX && end - at < sizeof(line)) {       // (a line longer than any real one is passed over)
+      memcpy(line, s + at, end - at); line[end - at] = 0;
+      bool twice = false;
+      if (meetParse(line) && strcmp(meetLine.id, unitId) != 0) {     // (its own line, should the relay ever send one, is not a guest)
+        for (int i = 0; i < n; i++) if (strcmp(netMeet[i].id, meetLine.id) == 0) twice = true;
+        if (!twice) netMeet[n++] = meetLine;
+      }
+    }
+    at = end + 1;
+  }
+  netMeetN = n;
+  wantMeetResults = true;
+  if (meetSaid != n) { meetSaid = n; Serial.printf("Meeting place: %d other%s there.\n", n, n == 1 ? "" : "s"); }
+  return true;
+}
+
+// ---------- coming and going ----------
+// The battery is low enough that the toy has begun counting down to switching itself off
+bool meetBatteryLow() { return batPresent && !charging && lowBatSince != 0; }
+
+void meetBegin(unsigned long now) {
+  meetOpen = true;
+  meetByeOwed = false;                                   // (back before the goodbye went: there is nothing to take back)
+  meetTold = false;
+  meetLink = meetCanReach() ? MEET_LINK_LOOKING : MEET_LINK_NONE;
+  meetFails = 0; meetRadioFails = 0;
+  meetNextAt = now;                                      // the first look as soon as the radio is up
+  meetStrokeAt = 0; meetDropAt = 0;
+  memset(meetWho, 0, sizeof(meetWho));
+  for (int i = 0; i <= MEET_MAX; i++) meetWho[i].hopT = -1;
+  MeetActor& me = meetWho[0];
+  me.used = true; me.shown = true;
+  me.pet = (uint8_t)petKind; me.pal = petPal; me.hat = (uint8_t)hatNow();
+  // Every toy has a spot of its own that it walks to, from the chip's number, so that friends who all come in and
+  // touch nothing do not stand on top of each other
+  me.tx = MEET_X_MIN + (float)((persHash >> 44) % (uint64_t)(MEET_X_MAX - MEET_X_MIN + 1));
+  me.x = me.tx < 120 ? MEET_X_MIN : MEET_X_MAX;          // it comes in at the nearer side
+  me.dir = me.tx < 120 ? 1 : -1;
+}
+// The place is shut on this toy, whichever way it was left. The screen is not touched here.
+void meetEnd(unsigned long now) {
+  if (!meetOpen) return;
+  meetOpen = false;
+  meetByeOwed = meetTold && wifiBusy;                    // a goodbye, if the relay was told it was here and the radio is still up to say it
+  meetTold = false;
+  meetNextAt = now;
+  for (int i = 1; i <= MEET_MAX; i++) meetWho[i].used = false;
+}
+void enterMeet(unsigned long now) {
+  if (!MEET_ON || ui == UI_MEET || gameOn || napping || meetBatteryLow()) return;
+  ui = UI_MEET; uiUntil = now + MEET_IDLE_MS;            // left alone, the cards' own clock sends it home after three minutes
+  stayUp(now);                                           // after bedtime: this keeps it up, as any touch does
+  meetBegin(now);
+  beep(523, 40); beep(784, 60);
+}
+// Back to the world. Any way out may call this; one that only changes the screen is noticed by netTick
+// (meetWatch), so the goodbye is said and the radio let go whichever way it was left.
+void leaveMeet(unsigned long now) {
+  if (ui == UI_MEET) ui = UI_WORLD;
+  meetEnd(now);
+}
+void meetWatch(unsigned long now) { if (meetOpen && ui != UI_MEET) meetEnd(now); }
+
+// ---------- the creatures ----------
+float meetTopY(int who) { return MEET_FEET_Y - (meetWho[who].pet == PK_SQUATCH ? 36 : 27) * MEET_SCALE; }   // just above its head
+float meetHopLift(int who) { const MeetActor& a = meetWho[who]; return a.hopT < 0 ? 0 : a.hopH * 4 * a.hopT * (1 - a.hopT); }
+// Which creature is at x, y: 0 for this toy's own, 1 and up for another, -1 for none. The others are asked first,
+// so that one standing in front of its own can still be stroked.
+int meetAt(float x, float y) {
+  int best = -1; float bestD = 19;
+  for (int i = MEET_MAX; i >= 0; i--) {
+    const MeetActor& a = meetWho[i];
+    if (!a.used || !a.shown) continue;
+    float d = fabsf(x - a.x);
+    if (y < meetTopY(i) - 16 || y > MEET_FEET_Y + 6 || d >= bestD) continue;
+    if (i == 0 && best > 0) continue;
+    best = i; bestD = d;
+  }
+  return best;
+}
+
+// A creature in the place does one of the things there are to do, here on this glass: the same stars, hearts,
+// cloud and dance, and the same sounds, as when that thing arrives from a friend in the world (waveArrive).
+void meetPlay(int who, int kind, unsigned long now) {
+  MeetActor& a = meetWho[who];
+  float x = clampf(a.x, 20, 220), top = meetTopY(who);
+  a.emote = (uint8_t)kind; a.emoteUntil = now + 2400;
+  switch (kind) {
+    case MK_HEART:
+      for (int i = 0; i < 6; i++) spawnFx(FX_HEART, x + random(-12, 13), top, random(-12, 13), -34, 1.2f, { 236, 64, 100 });
+      sfxCatch();
+      break;
+    case MK_FART:                                        // a green cloud, a face, and it turns its back
+      for (int i = 0; i < 9; i++) spawnFx(FX_STINK, x - a.dir * random(4, 20), MEET_FEET_Y - 14 + random(-6, 10), random(-10, 11), -random(3, 10), 2.2f + random(0, 80) / 100.0f, { 140, 200, 80 });
+      a.shutUntil = now + 2500;
+      a.dir = (int8_t)-a.dir;
+      sfxFart();
+      break;
+    case MK_FLOWERS:
+      burst(FX_HEART, x, top, 3, { 255, 150, 190 });
+      sfxCatch();
+      break;
+    case MK_SONG:
+      a.danceUntil = now + 6000;
+      sfxSong();
+      break;
+    default:                                             // a wave, and anything there is no show for here
+      burst(FX_STAR, x, top, 6, { 255, 226, 110 });
+      sfxCatch();
+      break;
+  }
+  if (kind != MK_FART && kind != MK_SONG && a.hopT < 0) { a.hopT = 0; a.hopH = 12; }
+}
+// One of the four buttons: its own creature does it at once, and the count goes up so that friends see it too
+void meetDo(int kind, unsigned long now) {
+  meetPlay(0, kind, now);
+  meetE = (uint8_t)kind;
+  meetN = (uint8_t)(meetN + 1);                          // (wraps from 255 to 0; friends only ask whether it changed)
+  meetSoon(now);
+}
+// A stroke or a tap on somebody else's creature: a heart, here only
+void meetLove(int who, unsigned long now, bool stroke) {
+  MeetActor& a = meetWho[who];
+  spawnFx(FX_HEART, clampf(a.x, 20, 220) + random(-8, 9), meetTopY(who), random(-8, 9), -30, 1.0f, { 236, 64, 100 });
+  if (!stroke) { if (a.hopT < 0) { a.hopT = 0; a.hopH = 7; } sfxBoop(); }
+  else if (millis() > soundBusyUntil) sfxPurr();
+  (void)now;
+}
+
+void updateMeet(float dt, unsigned long now) {
+  if (!meetOpen) meetBegin(now);                         // (the screen was set without asking: open it properly all the same)
+  // Left alone, it goes home after three minutes. That is the cards' own clock (uiUntil), which enterMeet sets and
+  // every touch here sets again; whatever sends a card home when its time is up sends this one home with leaveMeet.
+  // There is no second clock for it here.
+  if (tp.down) uiUntil = now + MEET_IDLE_MS;
+  // It also goes home when the battery is about to give out; for an update that has been told to go in now; and at
+  // bedtime, once nobody has touched it for 20 seconds (a touch after bedtime keeps it up ten minutes, as
+  // everywhere). An update that is only waiting installs once the toy has been left alone for five minutes, by
+  // which time the three minutes have long sent it home.
+  bool bedtime = isBedtime() && now > awakeUntil && (long)(now - (uiUntil - MEET_IDLE_MS)) > 20000L;
+  if (meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime) { leaveMeet(now); return; }
+  meetWho[0].pet = (uint8_t)petKind; meetWho[0].pal = petPal; meetWho[0].hat = (uint8_t)hatNow();   // its own, as it is right now
+  for (int i = 0; i <= MEET_MAX; i++) {
+    MeetActor& a = meetWho[i];
+    if (!a.used) continue;
+    float d = a.tx - a.x;
+    if (fabsf(d) > 0.5f) {                               // walking: its own at a steady trot, the others quicker the further they have to go
+      float speed = a.leaving ? 140.0f : (i ? 50.0f + fabsf(d) * 1.6f : 90.0f);
+      a.dir = d > 0 ? 1 : -1;
+      a.x += a.dir * fminf(fabsf(d), speed * dt);
+    } else if (a.leaving) {                              // it has walked to the side: gone, in a puff
+      a.used = false;
+      if (a.shown) spawnFx(FX_PUFF, a.x, MEET_FEET_Y - 12, 0, -8, 0.5f, C_WHITE);
+    }
+    if (a.hopT >= 0) { a.hopT += dt / 0.36f; if (a.hopT >= 1) a.hopT = -1; }
+    if (i && !a.leaving && now - a.seenAt > MEET_GONE_MS) {          // not heard from for 20 seconds: it is no longer there
+      if (!a.shown) a.used = false;
+      else { a.leaving = true; a.tx = a.x < 120 ? MEET_X_MIN : MEET_X_MAX; }
+    }
+  }
+  // Rubbing back and forth on somebody else's creature is petting it, as on its own in the world
+  if (tp.down && !tp.longFired && tp.path > RUB_PATH_PX && now - meetStrokeAt > 320) {
+    int who = meetAt(tp.x, tp.y);
+    if (who > 0 && meetAt(tp.x0, tp.y0) == who) {
+      meetStrokeAt = now;
+      tp.stroked = true; tp.path = 6;                    // (so that lifting the finger is not a tap or a swipe as well)
+      meetLove(who, now, true);
+    }
+  }
+}
+
+// ---------- the picture ----------
+static inline float meetLight() { return fmaxf(dayAmt, 0.42f); }       // by night it is moonlit, not black
+static inline Col meetLit(Col c) { return lit(c, meetLight()); }
+
+void meetLayout() {
+  targetsClear();
+  targetAdd(MT_BACK, 98, 14, 44, 44);                    // the way home hangs from the middle of the flags
+  for (int i = 0; i < 4; i++) targetAdd(MT_ACT + i, 32 + i * 44, 138, 44, 44);   // the widest row of four that fits, as low as it fits
+}
+// Is x, y on this target itself (or within the gap that still counts as on it)? targetAt also gives a target the
+// taps that land a little under it; here a creature standing there has the first say.
+bool meetOnTarget(int id, float x, float y) {
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    if (t.id == id) return x >= t.x - TARGET_GAP && x <= t.x + t.w - 1 + TARGET_GAP && y >= t.y - TARGET_GAP && y <= t.y + t.h - 1 + TARGET_GAP;
+  }
+  return false;
+}
+
+// Any creature, drawn by the world's own artwork: kind, colors and hat as given, standing at cx, gy and facing d.
+// The world's creature, its colors, the daylight and the weather are borrowed for the length of the drawing and put
+// back exactly (as drawFriendCreature and drawPortrait do). No random number is drawn here. It gives back where the
+// middle of its head came to be on the canvas.
+float meetCreature(int kind, int pal, int hat, float cx, float gy, int d, float t, bool walking, bool dance, bool shut, float lift) {
+  float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
+  dayAmt = meetLight(); weather = W_CLEAR; petKind = kind % PK_COUNT; petPal = (uint8_t)(pal % PAL_COUNT);
+  Pose P;
+  P.cx = cx + (dance ? sinf(t * 4) * 3 : 0); P.gy = gy - lift; P.d = d; P.sy = 1; P.t = t;
+  P.ph = t * (petKind == PK_SQUATCH ? 7.0f : 10.0f) * (dance ? 0.8f : 1.0f);
+  P.walking = walking; P.sleep = false; P.dance = dance;
+  P.blink = shut || fmodf(t * 0.9f, 4.3f) < 0.14f;
+  P.bob = dance ? fabsf(sinf(t * 8)) * 5 : walking ? fabsf(sinf(P.ph)) * 3 : sinf(t * 2) * 1.2f;
+  bool steps = (walking || dance) && lift < 1;
+  P.f1 = steps ? fmaxf(0.0f, sinf(P.ph)) * 3 : 0;
+  P.f2 = steps ? fmaxf(0.0f, sinf(P.ph + PI)) * 3 : 0;
+  scaleOn(P.cx, P.gy, MEET_SCALE);
+  Anchor A = drawCreature(P);
+  drawHat(A, d, hat);
+  if (dance) {                                           // notes drifting up, as when it dances in the world
+    for (int i = 0; i < 2; i++) {
+      float p = fmodf(t * 0.5f + i / 2.0f, 1.0f);
+      drawNote(A.hx + (i ? 16 : -16) + sinf(p * 6) * 3, A.top - 2 - p * 22, blend({ 96, 140, 240 }, C_WHITE, sinf(p * PI)));
+    }
+  }
+  float head = wX(A.hx);
+  scaleOff();
+  dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
+  return head;
+}
+void meetDrawWho(int who, float gy, unsigned long now) {
+  MeetActor& a = meetWho[who];
+  float t = nowS + who * 1.37f;                          // each to its own beat, so they do not bob as one
+  bool walking = fabsf(a.tx - a.x) > 0.5f;
+  float k = 1.0f / (1.0f + meetHopLift(who) / 24.0f);
+  float x = clampf(a.x, MEET_X_MIN, MEET_X_MAX);        // (never off the glass, wherever it was told to be)
+  fEll(x, gy + 1, 15 * k, 3 * k, meetLit(who ? Col{ 70, 140, 82 } : Col{ 236, 200, 96 }));   // its shadow; a patch of sun under its own
+  a.headX = meetCreature(a.pet, a.pal, a.hat, x, gy, a.dir < 0 ? -1 : 1, t, walking, now < a.danceUntil, now < a.shutUntil, meetHopLift(who));
+  if (a.pal == PAL_FREE && hash3((int)(nowS * 30), who, 5) < 0.04f)   // Sparkle colors twinkle (without the dice)
+    spawnFx(FX_STAR, x + (hash3((int)(nowS * 30), who, 6) - 0.5f) * 30, meetTopY(who) + 4 + hash3((int)(nowS * 30), who, 7) * 24, 0, -10, 0.6f, { 255, 248, 210 });
+}
+// The picture of what it just did, in a bubble over its head for a couple of seconds
+void meetBubble(int who, unsigned long now) {
+  const MeetActor& a = meetWho[who];
+  if (now >= a.emoteUntil) return;
+  float top = meetTopY(who) - meetHopLift(who) - (a.hat ? 12 : 0);           // (clear of its hat)
+  float bx = clampf(a.headX, 54, 186), by = fmaxf(top - 13, 57);              // and inside 90% of the radius, wherever it stands
+  Col paper = { 250, 250, 252 };
+  fCirc(bx + (clampf(a.headX, 30, 210) - bx) * 0.4f, by + 13, 2, paper);
+  fEll(bx, by, 13, 11, paper);
+  drawMsgIcon(a.emote, bx, by);
+}
+// What is known of the way to the relay, without words: a WiFi fan whose arcs light one after another while it is
+// looking, and the fan greyed with a red bar through it when there is no connection. Nothing when all is well.
+void meetLinkIcon(unsigned long now) {
+  if (meetLink == MEET_LINK_OK) return;
+  const float x = 172, y = 64;
+  bool none = meetLink == MEET_LINK_NONE;
+  int on = none ? 0 : 1 + (int)((now / 350UL) % 4UL);    // looking: the dot, then one arc more each time
+  Col dark = { 40, 44, 76 }, dim = none ? Col{ 150, 152, 170 } : Col{ 96, 100, 122 };
+  fCirc(x, y, 15, none ? Col{ 232, 70, 80 } : Col{ 250, 246, 236 });
+  fCirc(x, y, 13, dark);
+  for (int i = 2; i >= 0; i--) {
+    fArc(x, y + 8, 3 + i * 4, 6 + i * 4, 225, 315, i + 2 <= on ? Col{ 250, 246, 236 } : dim);
+  }
+  fCirc(x, y + 8, 2, on >= 1 ? Col{ 250, 246, 236 } : dim);
+  if (none) for (int o = -1; o <= 1; o++) lnThick(x - 8 + o, y + 9, x + 8 + o, y - 9, { 232, 70, 80 });
+}
+
+void drawMeet(unsigned long now) {
+  meetLayout();
+  float k = meetLight();
+  // The sky, by day or by night from the clock alone (no weather comes here), with a warm band low down at dawn and dusk
+  float dusk = 4 * dayAmt * (1 - dayAmt);
+  Col top = blend(blend({ 8, 10, 34 }, { 60, 140, 235 }, dayAmt), { 70, 60, 130 }, dusk * 0.5f);
+  Col bot = blend(blend({ 22, 26, 64 }, { 170, 215, 250 }, dayAmt), { 255, 150, 100 }, dusk * 0.6f);
+  for (int y = 0; y < 100; y += 5) fRect(0, y, WORLD, 5, blend(top, bot, y / 100.0f));
+  if (dayAmt < 0.5f) {                                   // stars, and the moon
+    static const uint8_t STAR[9][2] = { { 46, 70 }, { 88, 62 }, { 150, 58 }, { 196, 84 }, { 164, 30 }, { 126, 76 }, { 208, 64 }, { 30, 92 }, { 66, 22 } };
+    for (int i = 0; i < 9; i++) dot(STAR[i][0], STAR[i][1], blend(top, { 255, 255, 240 }, 1 - dayAmt * 2));
+    fCirc(132, 78, 9, { 236, 236, 214 }); fCirc(136, 75, 8, blend(top, bot, 0.74f));
+  } else fCirc(132, 78, 10, blend(bot, { 255, 222, 96 }, clamp01(dayAmt * 2 - 1) * 0.7f + 0.3f));
+  // Far trees along the edge of the clearing, then the grass
+  Col far = meetLit({ 62, 132, 86 }), grass = meetLit({ 118, 192, 104 }), deep = meetLit({ 98, 174, 94 });
+  for (int i = 0; i < 9; i++) fCirc(8 + i * 28, 100 - ((i * 5) % 3) * 3, 17, far);
+  fRect(0, 100, WORLD, WORLD - 100, grass);
+  fRect(0, 100, WORLD, 2, meetLit({ 150, 214, 120 }));
+  fEll(120, 236, 150, 52, deep);
+  static const uint8_t TUFT[8][2] = { { 30, 112 }, { 84, 108 }, { 140, 110 }, { 212, 114 }, { 106, 196 }, { 60, 200 }, { 178, 198 }, { 132, 214 } };
+  for (int i = 0; i < 8; i++) {
+    float x = TUFT[i][0], y = TUFT[i][1];
+    if (i % 2) { fCirc(x, y, 2, meetLit(i % 4 == 1 ? Col{ 255, 150, 190 } : Col{ 255, 236, 150 })); dot(x, y, meetLit({ 255, 250, 230 })); }
+    else { fTri(x - 3, y, x - 1, y - 5, x, y, far); fTri(x, y, x + 2, y - 6, x + 3, y, far); }
+  }
+  // The big tree, and the post the flags run to
+  Col bark = meetLit({ 112, 76, 50 }), leaf = meetLit({ 54, 140, 84 }), leaf2 = meetLit({ 84, 170, 98 });
+  fRR(50, 66, 11, 54, 4, bark);
+  fTri(50, 118, 44, 122, 52, 122, bark); fTri(61, 118, 67, 122, 59, 122, bark);
+  fCirc(42, 64, 15, leaf); fCirc(72, 62, 15, leaf); fCirc(56, 48, 22, leaf);
+  fCirc(50, 42, 11, leaf2); fCirc(68, 54, 8, leaf2);
+  fRect(189, 30, 3, 90, bark);
+  fCirc(190, 29, 3, meetLit({ 255, 204, 64 }));
+  // A string of little flags from the tree to the post, sagging in the middle, where the way home hangs
+  static const Col FLAG[5] = { { 236, 64, 100 }, { 255, 194, 77 }, { 96, 196, 120 }, { 96, 200, 255 }, { 250, 246, 236 } };
+  Col cord = meetLit({ 60, 50, 60 });
+  for (int i = 0; i < 10; i++) {
+    float u0 = i / 10.0f, u1 = (i + 1) / 10.0f;
+    float x0 = 72 + 118 * u0, x1 = 72 + 118 * u1, y0 = 30 + 28 * u0 * (1 - u0), y1 = 30 + 28 * u1 * (1 - u1);
+    ln(x0, y0, x1, y1, cord);
+    if (i >= 4 && i <= 5) continue;                      // (room for the sign in the middle)
+    fTri(x0 + 2, y0 + 1, x1 - 2, y1 + 1, (x0 + x1) / 2, (y0 + y1) / 2 + 10, meetLit(FLAG[i % 5]));
+  }
+  // The four things to do, set out on a picnic blanket
+  fRR(24, 133, 192, 54, 10, meetLit({ 214, 70, 70 }));
+  for (int x = 36; x < 216; x += 24) fRect(x, 134, 8, 52, meetLit({ 236, 150, 140 }));
+  for (int y = 142; y < 186; y += 18) fRect(25, y, 190, 6, meetLit({ 236, 150, 140 }));
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    float cx = t.x + t.w / 2.0f, cy = t.y + t.h / 2.0f;
+    if (t.id == MT_BACK) {                               // a wooden sign with an arrow: home
+      ln(cx - 9, cy - 7, cx - 9, cy - 13, cord); ln(cx + 9, cy - 7, cx + 9, cy - 13, cord);
+      fRR(cx - 17, cy - 8, 34, 24, 6, { 96, 62, 40 });
+      fRR(cx - 15, cy - 6, 30, 20, 5, { 232, 196, 140 });
+      fTri(cx - 10, cy + 4, cx + 1, cy - 4, cx + 1, cy + 12, C_INK);
+      fRect(cx, cy + 1, 10, 6, C_INK);
+      continue;
+    }
+    fRR(t.x + 2, t.y + 3, 40, 40, 12, { 120, 40, 48 });   // a plate, and its shadow on the blanket
+    fRR(t.x + 2, t.y + 1, 40, 40, 12, C_CREAM);
+    scaleOn(cx, cy, 2.0f); drawMsgIcon(MEET_ACTS[t.id - MT_ACT], cx, cy); scaleOff();
+  }
+  // The creatures: the others first, a little further back, then its own
+  static const int8_t BACK[MEET_MAX] = { -4, -1, -5, -2, -6, -3 };
+  for (int i = 1; i <= MEET_MAX; i++) if (meetWho[i].used && meetWho[i].shown) meetDrawWho(i, MEET_FEET_Y + BACK[i - 1], now);
+  meetDrawWho(0, MEET_FEET_Y + 2, now);
+  // A short name under each of the others, for those who can read. The creature is who it is, and many owners
+  // cannot read, so names are only there when they are plain: three guests or fewer, a name it or its owner was
+  // given (up to seven letters), and no name drawn that would run into another one.
+  canvas.setFont(&fonts::Font0);
+  char names[MEET_MAX][8]; int nameX[MEET_MAX], nameW[MEET_MAX], nameN = 0, guests = 0;
+  for (int i = 1; i <= MEET_MAX; i++) {
+    const MeetActor& a = meetWho[i];
+    if (!a.used || !a.shown) continue;
+    guests++;
+    if (a.leaving || nameN >= MEET_MAX) continue;
+    char name[17] = "";
+    for (int f = 0; f < friendN; f++)                    // (somebody the roster has not told of yet is drawn all the same, without a name)
+      if (strcmp(friends[f].id, a.id) == 0) strlcpy(name, friends[f].name[0] ? friends[f].name : friends[f].pname, sizeof(name));
+    name[7] = 0;
+    if (!name[0]) continue;
+    int w = canvas.textWidth(name);
+    strlcpy(names[nameN], name, sizeof(names[0]));
+    nameW[nameN] = w; nameX[nameN] = ri(clampf(a.x, 26 + w / 2.0f, 213 - w / 2.0f)) - w / 2;
+    nameN++;
+  }
+  for (int i = 0; i < nameN && guests <= 3; i++) {
+    bool room = true;
+    for (int j = 0; j < nameN; j++) if (j != i && nameX[i] < nameX[j] + nameW[j] + 6 && nameX[j] < nameX[i] + nameW[i] + 6) room = false;
+    if (room) textAt(names[i], nameX[i] + nameW[i] / 2, 130, k > 0.6f ? Col{ 30, 70, 44 } : Col{ 214, 236, 214 });
+  }
+  // Which one is its own, once there is anyone to mix it up with: a little arrow over its head
+  bool company = false;
+  for (int i = 1; i <= MEET_MAX; i++) if (meetWho[i].used && meetWho[i].shown) company = true;
+  if (company && now >= meetWho[0].emoteUntil) {
+    float mx = clampf(meetWho[0].headX, 24, 216), my = fmaxf(meetTopY(0) - meetHopLift(0) - (meetWho[0].hat ? 24 : 6), 50);
+    fTri(mx - 6, my - 7, mx + 6, my - 7, mx, my + 1, C_INK);
+    fTri(mx - 4, my - 6, mx + 4, my - 6, mx, my - 1, C_HONEY);
+  }
+  for (int i = MEET_MAX; i >= 0; i--) if (meetWho[i].used && meetWho[i].shown) meetBubble(i, now);
+  meetLinkIcon(now);
+}
+
+void meetTap(float x, float y, unsigned long now) {
+  uiUntil = now + MEET_IDLE_MS;
+  meetLayout();
+  int hit = targetAt(x, y), who = meetAt(x, y);
+  if (hit >= 0 && who >= 0 && !meetOnTarget(hit, x, y)) hit = -1;     // under a button, but on a creature: the creature's
+  if (hit == MT_BACK) { leaveMeet(now); return; }
+  if (hit >= MT_ACT && hit < MT_ACT + 4) { meetDo(MEET_ACTS[hit - MT_ACT], now); return; }
+  if (who > 0) { meetLove(who, now, false); return; }                // somebody else's creature: a heart
+  if (who == 0) {                                                      // its own: a little hop
+    if (meetWho[0].hopT < 0) { meetWho[0].hopT = 0; meetWho[0].hopH = 9; }
+    sfxBoop();
+    return;
+  }
+  if (y < 134) {                                                       // anywhere else in the clearing: come here (as far as the glass goes)
+    meetWho[0].tx = clampf(x, MEET_X_MIN, MEET_X_MAX);
+    spawnFx(FX_PUFF, meetWho[0].tx, MEET_FEET_Y, 0, -6, 0.5f, C_WHITE);
+    meetSoon(now);
+  }
+}
+
+// ---------- in the world: someone is there ----------
+// A little balloon in the corner of the sky, with a face on it and a dot over it for each friend who is in the
+// meeting place now (as the last visit to the relay told it). Tap it to go there. It makes no sound, and is not
+// there during a game, during hide and seek, while the creature is indoors or asleep, or when the last visit to the
+// relay failed (what it said then may no longer be so).
+bool meetSignShown() {
+  return MEET_ON && netMeetHere > 0 && ui == UI_WORLD && !gameOn && !hideState && !petInside && !petAsleep() && friendFails == 0;
+}
+void drawMeetSign(unsigned long now) {
+  if (!meetSignShown()) { meetSignAt = 0; return; }
+  if (!meetSignAt) meetSignAt = now ? now : 1;
+  targetsClear();                                        // (the world lists nothing else; this lets the rig hold the balloon to the round-screen rules)
+  targetAdd(1, MEET_SIGN_X, MEET_SIGN_Y, TARGET_MIN, TARGET_MIN);
+  float x = MEET_SIGN_X + 21.5f, y = MEET_SIGN_Y + 20 + sinf(nowS * 3) * 1.2f;
+  Col rim = { 170, 40, 70 }, cord = { 250, 246, 236 };                              // (red, so that it is never taken for the sun)
+  ln(x, y + 13, x - 2, y + 17, cord); ln(x - 2, y + 17, x + 1, y + 21, cord);       // its string
+  fTri(x - 3, y + 14, x + 3, y + 14, x, y + 10, rim);
+  fEll(x, y, 12, 13, rim);
+  fEll(x, y, 10.5f, 11.5f, C_BERRY);
+  fCirc(x - 5, y - 6, 2.2f, { 255, 150, 176 });                                   // a shine
+  fCirc(x - 4, y - 1, 2.2f, C_WHITE); fCirc(x + 4, y - 1, 2.2f, C_WHITE);          // a face
+  fCirc(x - 4, y - 1, 1.1f, C_INK); fCirc(x + 4, y - 1, 1.1f, C_INK);
+  fRect(x - 3, y + 5, 7, 1, C_WHITE); dot(x - 4, y + 4, C_WHITE); dot(x + 4, y + 4, C_WHITE);
+  int n = netMeetHere > 6 ? 6 : netMeetHere;
+  for (int i = 0; i < n; i++) {                                                     // how many are there, in an arc over it
+    float a = (-90 + (i - (n - 1) / 2.0f) * 24) * PI / 180.0f;
+    fCirc(x + cosf(a) * 17, y + sinf(a) * 17.5f, 2.4f, C_INK);
+    fCirc(x + cosf(a) * 17, y + sinf(a) * 17.5f, 1.6f, C_HONEY);
+  }
+}
+// (It has to have been there to be seen for a moment: the tap that wakes the creature at night lands on a sky
+// with no balloon in it, and must not turn into a trip to the meeting place.)
+bool meetSignTap(float x, float y, unsigned long now) {
+  if (!meetSignShown() || !meetSignAt || now - meetSignAt < 400) return false;
+  if (x < MEET_SIGN_X - TARGET_GAP || x > MEET_SIGN_X + TARGET_MIN - 1 + TARGET_GAP || y < MEET_SIGN_Y - TARGET_GAP || y > MEET_SIGN_Y + TARGET_MIN - 1 + TARGET_GAP) return false;
+  enterMeet(now);
+  return true;
+}
 // ---- MEETING PLACE, part C: end ----
 
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
@@ -6049,6 +6742,7 @@ void onTap(float x, float y, unsigned long now) {
     return;
   }
   if (badgeTap(x, y, now)) return;                                    // the unread envelope
+  if (meetSignTap(x, y, now)) return;                                 // (v0.11.20) the signpost: off to the meeting place
   if (hideState) { hideTap(x, y, now); return; }
   if (petInside && overHouse(x, y)) { enterHouse(now); return; }       // it is indoors: look in
   if (overHouse(x, y) && !nearPet(x, y, 22)) { enterHouse(now); return; }   // the house, unless it was right on the creature
@@ -7520,7 +8214,7 @@ void netTask(void* arg) {
   (void)arg;
   for (;;) {
     if (netJob == 1) {
-      bool ok = refreshFromInternet();
+      bool ok = netMeetJob ? meetSync() : refreshFromInternet();   // (v0.11.20) a look into the meeting place, or the usual visit
       netJob = ok ? 2 : 3;
     }
     vTaskDelay(pdMS_TO_TICKS(50));
@@ -7529,13 +8223,20 @@ void netTask(void* arg) {
 
 // Every 20 minutes: switch WiFi on, wait for it, hand the requests to the internet task, switch off.
 // Nothing in here waits, so the picture keeps moving the whole time.
+// (v0.11.20) While the meeting place is open the radio is not switched off between requests: it stays up, and
+// between the usual visits, which fall due and are made exactly as before, the place is looked into every few
+// seconds (see "the radio" in the meeting place's code). The lines marked "the meeting place" are all there is of
+// it here; with the place shut, and its goodbye said, each of them does nothing.
 void netTick(unsigned long now) {
+  meetWatch(now);                                // the meeting place: was it left by a way that did not say so?
   if (!haveWifi) return;
   if (netJob == 1) return;                       // requests are in flight
   if (netJob >= 2) {                             // finished
     bool ok = (netJob == 2);
     netJob = 0;
-    wifiOff();
+    if (netMeetJob) { netMeetJob = false; meetNetDone(now); return; }   // the meeting place: that was a look into it, not a visit
+    if (meetWantsRadio()) meetHeld = true;       // the meeting place is open: the radio stays up for its next look
+    else wifiOff();
     applyNetResults();
     if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
       netFriendsOnly = false;                    // (friendResults has already set when the next one is)
@@ -7554,6 +8255,7 @@ void netTick(unsigned long now) {
     return;
   }
   if (!wifiBusy) {
+    meetHeld = false; netMeetJob = false;        // (the meeting place: the radio is off, whoever switched it off, and nothing of it is under way)
     if (fetchNow || now - lastFetchTry >= fetchInterval) {
       fetchNow = false;
       lastFetchTry = now;
@@ -7566,14 +8268,22 @@ void netTick(unsigned long now) {
       WiFi.mode(WIFI_STA);
       WiFi.begin();
       wifiBusy = true; wifiStartedAt = now; friendTriedAt = now ? now : 1;
+    } else if (meetWantsRadio() && (long)(now - meetNextAt) >= 0) {                // the meeting place: the radio on for a look into it
+      netMeetJob = true;
+      WiFi.mode(WIFI_STA);
+      WiFi.begin();
+      wifiBusy = true; wifiStartedAt = now;
     }
     return;
   }
+  if (meetHeld) { meetNetIdle(now); return; }    // the meeting place: the radio is up and nothing is running; whose turn is it?
   if (WiFi.status() == WL_CONNECTED) {
+    if (netMeetJob && !meetHandOver(now)) { netMeetJob = false; wifiOff(); return; }   // the meeting place: left while the radio was coming up, and no goodbye is owed
     netJob = 1;                                  // hand over to the internet task
   } else if (now - wifiStartedAt > 20000) {
     Serial.println("WiFi did not connect; will retry.");
     wifiOff();
+    if (netMeetJob) { netMeetJob = false; meetNoRadio(now); return; }   // the meeting place: no WiFi for its look; none of the waits below is touched
     if (netFriendsOnly) {
       netFriendsOnly = false;
       if (outboxN) friendNoteSet("No WiFi yet", 4000);
@@ -8178,6 +8888,7 @@ void loop() {
   drawOff = false;
   paceMark(PP_FRONT);
   drawGameHud(now);
+  drawMeetSign(now);                                     // (v0.11.20) someone is in the meeting place: a little signpost in the sky
   drawCards(now);
   }
   drawLabel(now);
