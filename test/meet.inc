@@ -489,6 +489,11 @@ static void t_meet_gone() {
   CHECK(b && !meetWho[b].leaving, "(the other, heard from since, stays a while yet)");
   meetStay(12000);
   CHECK(meetShown() == 0, "until its own twenty seconds are up");
+  // One the relay lists although it was last heard from 25 seconds ago never turns up at all
+  for (auto& f : fx) f.on = false;
+  g_meet.here = { "m EEEEEE 1 1 2 120 0 1 25" }; meetNextLook();
+  { int puffs = 0; for (auto& f : fx) if (f.on && f.kind == FX_PUFF) puffs++;
+    CHECK(netMeetN == 1 && !meetSlot("EEEEEE") && meetShown() == 0 && puffs == 0, "listed, but 25 seconds stale: it is not let in, not even for a puff"); }
   // Everybody goes when the place is left
   g_meet.here = { "m BBBBBB 3 1 3 150 0 1 0" }; meetNextLook();
   CHECK(meetShown() == 1, "(one is back)");
