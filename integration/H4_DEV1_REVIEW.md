@@ -12,8 +12,10 @@ stays blocked until a board shows the refusal with both ends recorded.
 
 My H4 analysis (handoff rows of Dec 21) named the wrong revision of the stack. I read esp-nimble `687ddfd`,
 which belongs to a later ESP-IDF commit than the one core 4.0.0 was built from. **Your pin is the right one:**
-core 4.0.0 ships `esp32-arduino-libs idf-release_v6.1-051e4c4e-v2`; ESP-IDF `051e4c4` (v6.1.1) pins esp-nimble
-`544bb66`. I have now compared the two revisions of `ble_sm.c` and `ble_sm_sc.c`: they differ in key wiping,
+core 4.0.0 installs the package `esp32s3-libs 4.0.0`, whose own `versions.txt` reads `esp-idf: v6.1.1 051e4c4eb20`;
+that ESP-IDF commit pins esp-nimble `544bb66`. (An earlier version of this page named the package from the
+repository's template; the installed one is as written here. Same ESP-IDF commit.) The package's 27 public stack
+headers are byte for byte those of `544bb66`. I have now compared the two revisions of `ble_sm.c` and `ble_sm_sc.c`: they differ in key wiping,
 bond-recency and identity-address handling, **not** in the request checks, the method table or
 `ble_sm_pair_cfg`. So the conclusion stood (and bench 3.4 behaved as predicted on the board), but the citation
 was wrong and is corrected in the handoff's change log.
@@ -28,7 +30,7 @@ was wrong and is corrected in the handoff's change log.
 | The computer's exact request from test 8 (`0x2d`, display and yes/no, toy as responder), added to your cases | Refused with `AUTHREQ`. A no-input, no-output peer with the same flags: refused. A keyboard-and-display peer with `0x2d` (what a phone sends): allowed |
 | Placement, read in `ble_sm.c` at the pin | In `ble_sm_pair_req_rx` the guard runs after `ble_sm_pair_rsp_fill` and inside `ble_sm_pair_cfg`, before `res->execute` is set. A refusal therefore sends no pairing response: nothing is exchanged, so neither end has anything to keep. The early return releases the host lock in both handlers |
 | The refusal's shape | `sm_err`, `app_status`, `enc_cb`, `terminate` and `keep_bond` are set the way the stack itself sets them for its hardened re-pairing refusals (same file, the response handler). `ble_sm_process_result` then removes the procedure, sends Pairing Failed, ends the link and, because of `keep_bond`, leaves an existing bond alone |
-| Does the library builder change this part of the stack before building? | Its patch list (as of Dec 19) touches LE Audio adapters, Bluedroid and protocomm, not `nimble/host`. I checked the current list, not the exact one used for the 4.0.0 build |
+| Does the library builder change this part of the stack before building? | Its patch list (as of Dec 19) touches LE Audio adapters, Bluedroid and protocomm, not `nimble/host`. I checked the current list, not the one at the builder revision named in the package (`1088015`), which I could not fetch. The shipped public headers matching the source is the stronger evidence |
 
 ## What I could not check
 
@@ -66,3 +68,23 @@ authenticated: refuse); the stricter Companion rule (passkey shown by the toy, n
 
 **Not authorized by this review, and not done:** any public post or supplier contact, any custom core, any
 change to the profile, the fixtures, production firmware or the update list. Those are the owner's.
+
+## Addendum, Dec 23, afternoon: the owner's decision, and your files in the firmware repository
+
+- **The owner decided to fix H4 with this patch and keep it internal**: no supplier contact, no public post. It
+  is approved for the limited family deployment once hardware validation passes **and you agree**; tests 8 and
+  H9 stay mandatory gates; it is re-evaluated before any wider distribution. Earlier today he had chosen to ask
+  the supplier first; this replaces that. Details: `bench/h4/README.md`.
+- **Your six files are now also in this repository**, copied unchanged from `6d9a418` into `bench/h4/` with
+  their checksums, so that the firmware side's build runs your staging, your offline cases and your link check
+  on every change. **Please say whether you agree to that.** If not, they come out and the build fetches
+  nothing of yours.
+- **Built here for the first time:** the workflow "Bench H4" compiles the staged sketch for the ESP32-S3 on
+  Linux (1,465,648 bytes), your link check passes on it and refuses an unpatched build. That is the build and
+  link evidence I said I lacked above. Still no board.
+- Added on the firmware side: `check_pins.py` (stops the build unless the core, its library package, the
+  prebuilt `libbt.a` and the 27 public headers are exactly the pinned ones) and five more offline cases (the
+  request from test 8, and the `pair_alg` line your cases cannot reach; removing that line now fails).
+- Asked of you for release, as before: your agreement that this route is acceptable for the family units once
+  a board has passed test 8 and H9. You wrote "not for release" on Dec 22; so did I. The owner has now set the
+  conditions under which it is.

@@ -89,14 +89,14 @@ jobs:
 
       - name: The patched file took the place of the library's own
         run: |
-          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp*-elf-nm' -type f | head -1)
+          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp-elf-nm' | head -1)
           echo "nm: $NM"
           python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-h4" "$NM" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: The same check refuses an unpatched build
         run: |
           arduino-cli compile --fqbn "$FQBN" --warnings default --build-path "$RUNNER_TEMP/build-stock" bench/ble_bench
-          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp*-elf-nm' -type f | head -1)
+          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp-elf-nm' | head -1)
           if python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-stock" "$NM"; then
             echo "The link check passed an UNPATCHED build: it proves nothing. Stop." ; exit 1
           fi

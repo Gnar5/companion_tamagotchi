@@ -1,9 +1,9 @@
 # Draft for Espressif: refuse a pairing whose method does not meet the security level
 
-**Status: a draft. Not posted.** The owner decided on Dec 23, 2026 to ask Espressif to adopt the upstream fix
-and to fall back to a core built by us if it has not landed by a date he sets. Posting is the owner's: it is
-a public post in his name. Suggested place: `espressif/esp-idf` issues (their main tracker), or
-`espressif/esp-nimble`. Nothing below names the project, a person, an address or a key.
+**Status: SHELVED. Not posted, and not to be posted.** On Dec 23, 2026 the owner first chose to ask Espressif,
+then decided the same day to keep this internal and fix it with our own patch (`bench/h4/README.md`). The
+draft is kept only in case that changes; posting would be the owner's own act. Nothing below names the
+project, a person, an address or a key.
 
 ---
 
