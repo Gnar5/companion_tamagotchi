@@ -709,6 +709,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     T += 100;
     await V.meet({ ...who(jo), x: "60", e: "2", n: "9" }, T);
     await V.meet({ ...who(mari), x: "70", e: "0", n: "0" }, T);
+    { const before = await rowOf("AA0003");                             // (found in review: nothing pinned this)
+      r = await V.meet({ unit: "AA0003", key: "ffffffffffffffff", bye: "1" }, T);
+      check(r.status !== 200 && !r.text.startsWith("ok") && same(await rowOf("AA0003"), before), "a bye with the wrong key is refused and changes nothing: " + JSON.stringify(r)); }
     r = await V.meet({ ...who(jo), bye: "1" }, T + 1);
     check(r.status === 200 && r.text === "ok\nm AA0003 2 4 0 70 0 0 1\n", "bye is answered like any other call: " + JSON.stringify(r));
     check(same(await place("AA0002"), [0, 0, 0, 0]), "and the unit is gone at once, a second after its last write: " + JSON.stringify(await place("AA0002")));

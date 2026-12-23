@@ -515,6 +515,7 @@ static void t_vscr_ways_home() {
   CHECK(ui == UI_WORLD && sentOne(-1), "they close by themselves after a minute: home, one visit sent, nothing left");
   CHECK(!visitLeaving(), "and the grid is its plain self again");
   // (after that the things to send must be back to sending)
+  outboxN = 0;                                           // (merged build: the visits above are really waiting to go out now, and five waiting is the most there can be)
   vscrPage(0); friendsPick(FR_SEND);
   drawNow(); { const sim::Drawn* t = topText(); CHECK(ui == UI_SEND && t && t->t == "Send to Sam", "Send from the friend's page is still Send"); }
   { int log0 = msgLogN; friendsPick(FR_KIND + (int)MK_WAVE); CHECK(msgLogN == log0 + 1 && visitQueued == q && ui == UI_THREAD, "and sends a wave as it always did"); }
@@ -669,11 +670,15 @@ static void t_vscr_meet() {
   vscrMeet(); holdAt(30, 120, 1100);
   CHECK(ui == UI_MENU, "a long hold: the menu");
   ui = UI_WORLD;
-  vscrMeet(); awakeUntil = 0; hideState = 1; hideUntil = millis() + 90000UL;
-  { int asleepSeen = 0, dim = 0; for (int i = 0; i < 200; i++) { run(100); uiUntil = millis() + 60000; if (ui != UI_MEET) ui = UI_MEET; if (petAsleep()) asleepSeen++; if (i > 50 && sim::backlight < 500) dim++; }
-    CHECK(asleepSeen == 0 && dim == 0, "late at night, 20 seconds without a touch: it has not gone to bed at home and the screen has not dimmed");
+  // (merged build) The place has its own rule for bedtime: a touch keeps it up ten minutes, as everywhere, and while it is
+  // kept up it neither goes to bed nor dims; left alone past bedtime it goes home, where it goes to bed as it always has.
+  vscrMeet(); hideState = 1; hideUntil = millis() + 90000UL;
+  { int asleepSeen = 0, dim = 0, left = 0; for (int i = 0; i < 200; i++) { awakeUntil = millis() + 600000UL; run(100); uiUntil = millis() + 60000; if (ui != UI_MEET) left++; if (petAsleep()) asleepSeen++; if (i > 50 && sim::backlight < 500) dim++; }
+    CHECK(asleepSeen == 0 && dim == 0 && left == 0, "late at night, kept up by a touch, 20 seconds: still there, it has not gone to bed and the screen has not dimmed");
     CHECK(!hideState && !napWanted(millis() + 3600000UL), "hide and seek is called off, and no nap is wanted"); }
   { CHECK(!onCreature(pet.x, petMidY(), 40), "there is no creature of this screen's for the petting code to find"); }
+  vscrMeet(); awakeUntil = 0; uiUntil = millis() + MEET_IDLE_MS - 30000UL; run(600);
+  CHECK(ui == UI_WORLD, "late at night, not touched for half a minute: it goes home (and to bed there)");
   ui = UI_WORLD;
 }
 

@@ -313,7 +313,7 @@ static void t_vd_arrive() {
   // What its voice is told
   { char t[48]; bool found = false;
     for (int i = 0; i < recentN && !found; i++) if (recent[i].kind == EV_VISIT_IN) found = recentText(recent[i], t, sizeof(t));
-    CHECK(found && strcmp(t, "a kitten visited and left flowers") == 0, "what just happened: a kitten visited and left flowers"); }
+    CHECK(found && strcmp(t, "a kitten visited, left flowers") == 0, "what just happened: a kitten visited, left flowers"); }
   // The creature minds its visitor: it does not stand on it, or with its back to it
   { vdCalm(visitorX() + 4); float x0 = pet.x; vdLand("BBBBBB", 7); run(3500);
     CHECK(x0 > visitorX() - 40 && pet.x < visitorX() - 40 && pet.x > roamMin() && pet.dir == 1, "standing where the visitor turns up, the creature walks round to the open side and faces it");
@@ -556,8 +556,8 @@ static void t_vd_diary() {
   char t[48]; Recent r;
   auto text = [&](int kind, int a, const char* who) { memset(&r, 0, sizeof(r)); r.kind = (uint8_t)kind; r.a = a; strlcpy(r.who, who, sizeof(r.who)); return recentText(r, t, sizeof(t)) ? std::string(t) : std::string("(nothing)"); };
   CHECK(text(EV_VISIT_OUT, -1, "BBBBBB") == "visited a kitten" && text(EV_VISIT_IN, -1, "BBBBBB") == "a kitten came to visit", "visited a kitten; a kitten came to visit");
-  CHECK(text(EV_VISIT_OUT, MK_HEART, "BBBBBB") == "visited a kitten and left a heart" && text(EV_VISIT_IN, MK_SNACK, "CCCCCC") == "an axolotl visited and left a snack", "with what was left");
-  CHECK(text(EV_VISIT_OUT, MK_FLOWERS, "BBBBBB") == "visited a kitten and left flowers" && text(EV_VISIT_IN, MK_FLOWERS, "BBBBBB") == "a kitten visited and left flowers", "flowers read right both ways");
+  CHECK(text(EV_VISIT_OUT, MK_HEART, "BBBBBB") == "visited a kitten, left a heart" && text(EV_VISIT_IN, MK_SNACK, "CCCCCC") == "an axolotl visited, left a snack", "with what was left");
+  CHECK(text(EV_VISIT_OUT, MK_FLOWERS, "BBBBBB") == "visited a kitten, left flowers" && text(EV_VISIT_IN, MK_FLOWERS, "BBBBBB") == "a kitten visited, left flowers", "flowers read right both ways");
   CHECK(text(EV_VISIT_IN, -1, "ZZZZZZ") == "a friend came to visit" && text(EV_VISIT_OUT, 99, "ZZZZZZ") == "visited a friend", "someone it does not know is a friend, and a thing it does not know is nothing");
   { bool clean = true, fits = true;
     strlcpy(friends[0].name, "Bartholomew Jr", sizeof(friends[0].name)); strlcpy(friends[0].pname, "Twelve;chars", sizeof(friends[0].pname));
@@ -573,7 +573,7 @@ static void t_vd_diary() {
   talkIdleN = 0; recentN = 0; friendSel = 0;
   queueVisit(MK_SNACK, millis()); run(4000);
   { std::string ev = ctxPart(ctxOf(sim::relayPosts.back()), "ev");
-    CHECK(ev.find("visited a kitten and left a snack") != std::string::npos, "the context for its voice tells of the visit it made");
+    CHECK(ev.find("visited a kitten, left a snack") != std::string::npos, "the context for its voice tells of the visit it made");
     CHECK(sim::relayPosts.back().find("Sam") == std::string::npos || sim::relayPosts.back().find("&name=Sam") != std::string::npos, "(and names nobody's owner)"); }
   // A line of its own about it
   theirOwn();

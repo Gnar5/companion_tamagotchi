@@ -4375,12 +4375,12 @@ bool recentText(const Recent& r, char* out, size_t n) {
     case EV_VISIT_OUT:
       friendForVoice(r.who, who, sizeof(who));
       if (r.a < 0 || r.a >= MK_COUNT) snprintf(out, n, "visited %s", who);
-      else snprintf(out, n, r.a == MK_FLOWERS ? "visited %s and left %s" : "visited %s and left a %s", who, MSG_NAME[r.a]);
+      else snprintf(out, n, r.a == MK_FLOWERS ? "visited %s, left %s" : "visited %s, left a %s", who, MSG_NAME[r.a]);
       break;
     case EV_VISIT_IN:
       friendForVoice(r.who, who, sizeof(who));
       if (r.a < 0 || r.a >= MK_COUNT) snprintf(out, n, "%s came to visit", who);
-      else snprintf(out, n, r.a == MK_FLOWERS ? "%s visited and left %s" : "%s visited and left a %s", who, MSG_NAME[r.a]);
+      else snprintf(out, n, r.a == MK_FLOWERS ? "%s visited, left %s" : "%s visited, left a %s", who, MSG_NAME[r.a]);
       break;
     case EV_WOKE:    strlcpy(out, "woke up from a nap", n); break;
     case EV_MORNING: strlcpy(out, "woke up for the day", n); break;

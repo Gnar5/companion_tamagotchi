@@ -33,7 +33,8 @@ over its own WiFi, so nobody has to be on the same network.
 the WiFi name or password, the city, and the birthday.
 
 **What newly reaches the relay from firmware v0.11.20:** with every check-in, the scene the toy's world is in,
-the hat its creature has on, and its best hop score. And only while the meeting place is open on the toy: that
+the hat its creature has on, and its best hop score (its level was already sent, and is now shown to its
+friends as well, since it decides the furniture in its room). And only while the meeting place is open on the toy: that
 it is open, where its creature stands in it, and the last thing it did there. Its friends in the group are
 shown these; nobody else is. Nothing typed by a person is among them, and the local hour is not sent. One
 thing to know about the scene: unless its owner picked one on the setup page, a toy picks its scene from the

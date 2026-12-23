@@ -44,7 +44,8 @@ c <id> <scene> <level> <hat> <best>
 - Sent in `out=` like any other (`<dest>:<kind>`), and delivered in a `w` line like any other.
 - The relay already passes kinds up to 31. The existing limits apply: 5 a sync, 30 an hour, kept 14 days.
 - A visit that leaves a song (kind 14) carries no written tune; the toy plays its own.
-- The relay's voice writes no reaction line for kinds it has no name for, unless it is taught one.
+- The relay's voice writes no reaction line for a visit when the asking unit has a card. A unit without one (older
+  firmware) gets what it always got for a kind it does not know: a line about a wave.
 - Firmware before v0.11.20 shows an unknown kind as a wave. A new unit never offers a visit to a friend without
   a card, so this should not happen in practice.
 
@@ -95,8 +96,10 @@ m <id> <pet> <pal> <hat> <x> <e> <n> <age>
 `pet`, `pal` and `hat` are what that unit last told `/sync`. `age` is whole seconds since it was heard from.
 A missing value is sent as 0. Errors are a status other than 200 and a first line that does not start `ok`.
 
-- The relay keeps, per unit: when it was last heard from in the place, `x`, `e`, `n`. Nothing else, no history.
-- It writes to the database at most once every 2 seconds per unit; a faster call is still answered.
+- The relay keeps, per unit: when it was last heard from in the place, `x`, `e`, `n`, and when it last wrote them
+  down. Nothing else, no history.
+- It writes a unit's place to the database at most once every 2 seconds; a faster call is still answered. A `bye`
+  is always written.
 - It calls no AI model and logs no line for `/meet`.
 - A toy plays another creature's `e` once each time that creature's `n` changes.
 
@@ -114,4 +117,6 @@ toy shows a small picture in the world while it is above zero. A sync without th
 ## What newly leaves a toy
 
 That it has the meeting place open right now, where its creature stands in it, and the last thing it did there.
-Only the closed friends group can see it, and it is forgotten 60 seconds after the toy leaves.
+Only the closed friends group can see it. It is no longer shown to anyone 20 seconds after the toy was last heard
+from and no longer counted after 60; the relay erases it at the first call from any unit after that (or at once on
+a `bye`). The friends group also sees a toy's level now, on its house card.

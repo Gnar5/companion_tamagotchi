@@ -516,7 +516,7 @@ async function meet(request, env) {
     await db.prepare("UPDATE units SET meet_at = ?, meet_x = ?, meet_e = ?, meet_n = ?, meet_w = ? WHERE id = ? AND (meet_w <= ? OR meet_w > ?)")
       .bind(now, keep(x, me.meet_x), keep(e, me.meet_e), keep(n, me.meet_n), now, unit, now - MEET_WRITE_EVERY, now).run();
   }
-  await forgetLeft(db, units.filter((r) => r.id !== unit), now);
+  try { await forgetLeft(db, units.filter((r) => r.id !== unit), now); } catch (e) { /* nor a look at who is here */ }
 
   // Who else is there: the other units of the group heard from in the last MEET_SHOWN seconds, the latest first
   const others = units.filter((r) => r.id !== unit && cfg.group.includes(r.id) && r.meet_at > 0 && since(r.meet_at) <= MEET_SHOWN)
@@ -603,7 +603,7 @@ export default {
     const rows = inbox.results || [];
     const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk, lv, sc, ht, bs, meet_at, meet_w FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
-    await forgetLeft(db, [me, ...(friends.results || [])], now);
+    try { await forgetLeft(db, [me, ...(friends.results || [])], now); } catch (e) { /* tidying up after the meeting place must never fail a check-in */ }
     // What its creature may say something about: the last four arrivals. A caller on firmware v0.11.20 (it sent sc)
     // can be handed visits, kinds the voice has no name for, and nothing is said about those. For older firmware
     // nothing changes: it shows a kind it does not know as a wave, and is still given a line about a wave.

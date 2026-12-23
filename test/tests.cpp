@@ -1561,7 +1561,7 @@ static void t_messages() {
   dumpFrame("thread_sent");
   ui = UI_WORLD;
   // Everything coming in, from Sam, plus a kind from a newer version
-  const char* in[] = { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30", "w BBBBBB 5 25", "w BBBBBB 6 20", "w BBBBBB 9 15" };
+  const char* in[] = { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30", "w BBBBBB 5 25", "w BBBBBB 6 20", "w BBBBBB 20 15" };   // (20: a kind no version knows yet; 9 became a visit in v0.11.20)
   for (auto l : in) g_relay.waiting.push_back(l);
   needFood = 60; needFun = 60; needLove = 60;
   int maxUnread = 0;
