@@ -258,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.91"
+#define FW_VERSION      "0.11.20"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -3823,7 +3823,7 @@ inline bool isVisit(int k) { return k >= MK_VISIT && k < MK_VISIT_GIFT + MK_COUN
 inline int visitGift(int k) { return k >= MK_VISIT_GIFT && k < MK_VISIT_GIFT + MK_COUNT ? k - MK_VISIT_GIFT : -1; }   // -1: nothing left
 inline int visitKind(int gift) { return gift >= 0 && gift < MK_COUNT ? MK_VISIT_GIFT + gift : MK_VISIT; }
 // Visits, part A (data): send a visit to the friend now selected, and play one that came in.
-void queueVisit(int gift, unsigned long now);          // gift: a MsgKind left behind, or -1
+bool queueVisit(int gift, unsigned long now);          // gift: a MsgKind left behind, or -1. False: it could not be sent
 void visitArrive(unsigned long now);                   // waveNow is a visit: the visitor turns up at the house
 // Visits, part B (screens): the friend's house on the glass.
 void enterVisit(unsigned long now);                    // from the friend's page; only if that friend has a card
@@ -3837,6 +3837,8 @@ void visitTap(float x, float y, unsigned long now);
 #define MEET_ON   1                                    // 0 takes away every way into the meeting place
 #define MEET_MAX  6                                    // other creatures shown at once
 #define MEET_POLL_MS 4000UL
+#define MEET_GAP_MS  2000UL                            // (found in review) and never sooner than this after the last look came back
+#define MEET_STAY_MS (20UL * 60000UL)                  // the longest one stay: then it goes home (it can come straight back)
 struct MeetGuest { char id[8]; uint8_t pet, pal, hat; uint8_t x; uint8_t emote, n; uint16_t age; };   // emote: a MsgKind; n: counts up with each one; age: seconds since it was heard from
 extern MeetGuest netMeet[MEET_MAX];                    // handed over by the internet task
 extern volatile int netMeetN;                          // -1: that request failed
@@ -4801,6 +4803,21 @@ unsigned long playTune(const char* data, char* title, size_t titleN) {
 }
 // A little about it and its day, for the relay to write lines that fit: creature, personality, mood, weather,
 // time of day, scene, level, season. Nothing about the owner beyond the first name the relay already has.
+// (v0.11.20, found in review) What a request says about this toy itself. The pictures of a friend's house, of the
+// meeting place and of a friend's creature borrow the world's own variables (which creature, which colors, the
+// scene, the level, the best score) for the length of one picture and put them back. The internet task runs at the
+// same time on the other core, so a request built at just that moment would tell the relay a friend's values as this
+// toy's own. So the main loop takes a copy just before it hands a request over (never in the middle of a picture),
+// and the request reads the copy. Called directly from the main loop there is no copy, and the real ones are read.
+struct NetSelf { volatile bool fresh; int pet, level, scene; uint8_t pal; uint16_t best; };
+NetSelf netSelf = { false, 0, 1, 0, 0, 0 };
+void netSelfSnap() { netSelf.pet = petKind; netSelf.pal = petPal; netSelf.level = level; netSelf.scene = scene; netSelf.best = bestScore; netSelf.fresh = true; }
+int selfPet() { return netSelf.fresh ? netSelf.pet : petKind; }
+int selfPal() { return netSelf.fresh ? (int)netSelf.pal : (int)petPal; }
+int selfLevel() { return netSelf.fresh ? netSelf.level : level; }
+int selfScene() { return netSelf.fresh ? netSelf.scene : scene; }
+int selfBest() { return netSelf.fresh ? (int)netSelf.best : (int)bestScore; }
+
 String talkContext() {
   const char* moodW[4] = { "sad", "glum", "okay", "happy" };
   const char* habits[5] = { "hops", "spins", "looks around", "wiggles", "blows kisses" };
@@ -4811,7 +4828,7 @@ String talkContext() {
   if (localDate(mon, mday, yday, hour)) season = mon == 12 ? "christmas time" : (mon == 10 ? "halloween time" : (mon <= 2 ? "winter" : (mon <= 5 ? "spring" : (mon <= 8 ? "summer" : "fall"))));
   char c[460];
   int len = snprintf(c, sizeof(c), "pet:%s;pep:%s;fav:%s;mood:%s;wx:%s;hour:%d;scene:%s;lv:%d;doing:%s;season:%s",
-                     PET_NAME[petKind], pepWord(), favWord(), moodW[mood], WX_NAME[weather], hour, sceneW[scene % 4], level, doing, season);
+                     PET_NAME[selfPet() % PK_COUNT], pepWord(), favWord(), moodW[mood], WX_NAME[weather], hour, sceneW[selfScene() % 4], selfLevel(), doing, season);
   (void)habits;
   if (len < 0 || len >= (int)sizeof(c)) return String(c);
   int days = daysTogether();
@@ -4980,19 +4997,20 @@ bool hereLine(const char* l, int& here) {
 }
 // What this unit says of itself for its own card, added to every sync
 String cardFields() {
-  return String("&sc=") + String(scene % SC_COUNT) + "&ht=" + String(hatNow()) + "&bs=" + String((int)(bestScore > 9999 ? 9999 : bestScore));
+  return String("&sc=") + String(selfScene() % SC_COUNT) + "&ht=" + String(hatNow()) + "&bs=" + String(selfBest() > 9999 ? 9999 : selfBest());
 }
 
 // Leaving a friend's house: the visit goes to that friend as one message. gift: the thing left (a MsgKind), or -1.
 // Nothing goes to a friend without a card: its version would show it as a wave.
-void queueVisit(int gift, unsigned long now) {
-  if (!friendN || friendSel < 0 || friendSel >= friendN || !friends[friendSel].card) return;
+bool queueVisit(int gift, unsigned long now) {
+  if (!friendN || friendSel < 0 || friendSel >= friendN || !friends[friendSel].card) return false;
   int kind = visitKind(gift);
-  if (!outboxPut(kind, now)) return;
+  if (!outboxPut(kind, now)) return false;
   happened(EV_VISIT_OUT, visitGift(kind), friends[friendSel].id); hintDid(H_SEND);
   friendNoteSet("Sending...", 20000);
   sfxPoint();
   playXp(PLAY_OTHER, 0.5f);                              // as for anything sent
+  return true;
 }
 
 // What a thing does when it gets here: its picture, its sound, and what it does for the creature's needs. Shared by
@@ -5618,9 +5636,9 @@ void visitEnd(unsigned long now) {
   visitOn = false; visitPicking = false; visitThing = -1;
   if (!send) return;
   friendSel = i;                                        // queueVisit sends to the friend selected: the one whose house this was
-  visitNote(visitWho, now);
   visitQueued++; visitQueuedGift = gift;
-  queueVisit(gift, now);
+  if (queueVisit(gift, now)) visitNote(visitWho, now);   // (found in review) only a visit that really went into the queue counts as made: with five things already
+                                                         // waiting it does not, and the house can be visited again straight away
 }
 void leaveVisit(unsigned long now) {
   ui = UI_WORLD;
@@ -5723,10 +5741,15 @@ void drawVisit(unsigned long now) {
   }
   dayAmt = keepDay; cloudAmt = keepCloud; weather = keepWx; skyTop = keepTop; skyBot = keepBot;
 }
+bool meetOnTarget(int id, float x, float y);           // (is the tap on that button itself? defined with the meeting place)
 void visitTap(float x, float y, unsigned long now) {
   uiUntil = now + VISIT_IDLE_MS;
   visitLayout();
-  switch (targetAt(x, y)) {
+  int hit = targetAt(x, y);
+  // (found in review) The door stands right behind where its own creature waits, and a tap below a button still counts as
+  // on it: a tap on the creature went home. The door is taken only on the door itself, and never through the creature.
+  if (hit == VT_DOOR && (!meetOnTarget(VT_DOOR, x, y) || hypotf(x - visitX, y - (VISIT_FLOOR - 26)) < 20)) hit = -1;
+  switch (hit) {
     case VT_DOOR: leaveVisit(now); break;
     case VT_GIFT: visitPicking = true; friendNoteUntil = 0; ui = UI_SEND; uiUntil = now + 60000; break;
     case VT_HOST: visitPet(now); break;
@@ -5822,7 +5845,7 @@ bool meetHeld = false;             // the radio is up with nothing running, kept
 bool meetTold = false;             // the relay has been told this toy is there, so it is owed a goodbye
 bool meetByeOwed = false;          // it has left, and the goodbye has not gone yet
 uint8_t meetLink = MEET_LINK_LOOKING, meetE = MK_WAVE, meetN = 0, meetFails = 0, meetRadioFails = 0;
-unsigned long meetNextAt = 0, meetPollAt = 0, meetStrokeAt = 0, meetDropAt = 0;
+unsigned long meetNextAt = 0, meetPollAt = 0, meetStrokeAt = 0, meetDropAt = 0, meetSince = 0;
 unsigned long meetSignAt = 0;      // in the world: since when the balloon has been in the sky (0: it is not there)
 long meetSaid = -9;                // (for the serial line: the last outcome printed)
 void wifiOff();                    // with the rest of the internet code, further down
@@ -5944,14 +5967,14 @@ void meetNetIdle(unsigned long now) {
     fetchNow = false;
     lastFetchTry = now;
     meetHeld = false; wifiStartedAt = now; friendTriedAt = now ? now : 1;
-    netJob = 1;
+    netSelfSnap(); netJob = 1;
     return;
   }
   if (friendsOn() && !petAsleep() && (long)(now - friendNextAt) >= 0) {    // the quick visit for waves
     netFriendsOnly = true;
     friendNextAt = now + FRIEND_CHECK_S * 1000UL;
     meetHeld = false; wifiStartedAt = now; friendTriedAt = now ? now : 1;
-    netJob = 1;
+    netSelfSnap(); netJob = 1;
     return;
   }
   if ((long)(now - meetNextAt) >= 0 && meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }
@@ -5961,6 +5984,9 @@ void meetNetIdle(unsigned long now) {
 // counts is touched: a look is not a visit.
 void meetNetDone(unsigned long now) {
   if (wantMeetResults) { wantMeetResults = false; meetResults(now); }
+  // (found in review) A look on the board takes seconds, not no time at all: counted from when one starts, the next would
+  // follow almost at once and the radio would never rest. So there is always this much quiet after one comes back.
+  if (meetOpen && (long)(meetNextAt - (now + MEET_GAP_MS)) < 0) meetNextAt = now + MEET_GAP_MS;
   if (meetWantsRadio()) meetHeld = true;                 // still open (or a goodbye still owed): the radio stays up
   else wifiOff();
 }
@@ -6074,6 +6100,7 @@ void meetBegin(unsigned long now) {
   meetLink = meetCanReach() ? MEET_LINK_LOOKING : MEET_LINK_NONE;
   meetFails = 0; meetRadioFails = 0;
   meetNextAt = now;                                      // the first look as soon as the radio is up
+  meetSince = now;
   meetStrokeAt = 0; meetDropAt = 0;
   memset(meetWho, 0, sizeof(meetWho));
   for (int i = 0; i <= MEET_MAX; i++) meetWho[i].hopT = -1;
@@ -6187,7 +6214,10 @@ void updateMeet(float dt, unsigned long now) {
   // everywhere). An update that is only waiting installs once the toy has been left alone for five minutes, by
   // which time the three minutes have long sent it home.
   bool bedtime = isBedtime() && now > awakeUntil && (long)(now - (uiUntil - MEET_IDLE_MS)) > 20000L;
-  if (meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime) { leaveMeet(now); return; }
+  // (found in review) And after twenty minutes whatever happens: a finger resting on the glass, or the glass pressed in a
+  // pocket, would otherwise hold the place open, and the radio on, until the battery gave out.
+  bool longStay = now - meetSince > MEET_STAY_MS;
+  if (meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime || longStay) { leaveMeet(now); return; }
   meetWho[0].pet = (uint8_t)petKind; meetWho[0].pal = petPal; meetWho[0].hat = (uint8_t)hatNow();   // its own, as it is right now
   for (int i = 0; i <= MEET_MAX; i++) {
     MeetActor& a = meetWho[i];
@@ -6414,6 +6444,7 @@ void meetTap(float x, float y, unsigned long now) {
   meetLayout();
   int hit = targetAt(x, y), who = meetAt(x, y);
   if (hit >= 0 && who >= 0 && !meetOnTarget(hit, x, y)) hit = -1;     // under a button, but on a creature: the creature's
+  if (hit == MT_BACK && !meetOnTarget(MT_BACK, x, y)) hit = -1;       // (found in review) the way home only on the sign itself: a tap on the sun under it went home
   if (hit == MT_BACK) { leaveMeet(now); return; }
   if (hit >= MT_ACT && hit < MT_ACT + 4) { meetDo(MEET_ACTS[hit - MT_ACT], now); return; }
   if (who > 0) { meetLove(who, now, false); return; }                // somebody else's creature: a heart
@@ -7135,6 +7166,7 @@ void powerOff(const char* why) {
   gpio_hold_dis((gpio_num_t)PIN_BL);
   gpio_hold_dis((gpio_num_t)PIN_PWR_HOLD);
   if (!noSaves) {
+    if (visitOn) visitEnd(millis());      // (found in review) switched off at a friend's house: the visit, and the thing left, still go
     logLine("power off", why);
     saveCare();
     savePowerNote();
@@ -8074,11 +8106,11 @@ void friendSync() {
   if (!friendsOn() || !friendKey[0]) return;
   int sending = outboxN;
   String body = String("unit=") + unitId + "&key=" + friendKey + "&name=" + urlEncode(ownerName) +
-                "&pet=" + String(petKind) + "&pal=" + String((int)petPal) + "&pn=" + urlEncode(petName);
+                "&pet=" + String(selfPet()) + "&pal=" + String(selfPal()) + "&pn=" + urlEncode(petName);
   // How this unit is doing, so a whole set of gifts can be looked after from afar: which version it runs, its
   // battery, its level, why it last restarted, and any update it had to give up on. Nothing about its owner.
   body += String("&v=") + FW_VERSION + "&bt=" + String(batPresent ? batPct : -1) + "&ch=" + String(charging ? 1 : 0) +
-          "&lv=" + String(level) + "&up=" + String((unsigned long)(millis() / 60000UL)) +
+          "&lv=" + String(selfLevel()) + "&up=" + String((unsigned long)(millis() / 60000UL)) +
           "&rs=" + urlEncode(String(startNote[0] ? startNote : resetWhy()));
   if (otaSkip.length()) body += "&sk=" + urlEncode(otaSkip);
   body += cardFields();                                  // (v0.11.20) its house card: scene, hat, best hop score
@@ -8233,7 +8265,7 @@ void netTick(unsigned long now) {
   if (netJob == 1) return;                       // requests are in flight
   if (netJob >= 2) {                             // finished
     bool ok = (netJob == 2);
-    netJob = 0;
+    netJob = 0; netSelf.fresh = false;           // (the copy made for that request is done with)
     if (netMeetJob) { netMeetJob = false; meetNetDone(now); return; }   // the meeting place: that was a look into it, not a visit
     if (meetWantsRadio()) meetHeld = true;       // the meeting place is open: the radio stays up for its next look
     else wifiOff();
@@ -8279,7 +8311,7 @@ void netTick(unsigned long now) {
   if (meetHeld) { meetNetIdle(now); return; }    // the meeting place: the radio is up and nothing is running; whose turn is it?
   if (WiFi.status() == WL_CONNECTED) {
     if (netMeetJob && !meetHandOver(now)) { netMeetJob = false; wifiOff(); return; }   // the meeting place: left while the radio was coming up, and no goodbye is owed
-    netJob = 1;                                  // hand over to the internet task
+    netSelfSnap(); netJob = 1;                   // hand over to the internet task (with a copy of what it will say about this toy)
   } else if (now - wifiStartedAt > 20000) {
     Serial.println("WiFi did not connect; will retry.");
     wifiOff();

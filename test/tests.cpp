@@ -6962,6 +6962,7 @@ static void t_up_2() {                                       // an ordinary rest
 #include "visits_data.inc"
 #include "visits_screens.inc"
 #include "meet.inc"
+#include "visits_review.inc"
 
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
@@ -7050,6 +7051,7 @@ static std::vector<Test> tests = {
   VISITS_DATA_TESTS
   VISITS_SCREENS_TESTS
   MEET_TESTS
+  VISITS_REVIEW_TESTS
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures: v0.11", { t_pictures_v11, t_pictures_v11_battery } },
