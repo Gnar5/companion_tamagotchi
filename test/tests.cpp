@@ -6957,6 +6957,12 @@ static void t_up_2() {                                       // an ordinary rest
   CHECK(ownerName == "Sam" && petName == "Biscuit" && dDays.n >= 3 && sim::portalsShown == 0, "and everything is still there");
 }
 
+// (v0.11.20) The checks for visits and the meeting place live in three files of their own, one per part of the work.
+// Each defines its check functions and one macro listing its groups ("name", { boots }), which is placed in the list below.
+#include "visits_data.inc"
+#include "visits_screens.inc"
+#include "meet.inc"
+
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
   { "start-up: setup page", { t_boot_setup } },
@@ -7041,6 +7047,9 @@ static std::vector<Test> tests = {
   { "v0.11: setup page, name and talk box", { t_v11_setup1, t_v11_setup2, t_v11_setup3 } },
   { "v0.11: friends' names", { t_v11_names } },
   { "v0.11: update note", { t_v11_note } },
+  VISITS_DATA_TESTS
+  VISITS_SCREENS_TESTS
+  MEET_TESTS
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures: v0.11", { t_pictures_v11, t_pictures_v11_battery } },
