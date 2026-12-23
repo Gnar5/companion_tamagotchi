@@ -6,7 +6,8 @@
 the hardware evidence of section 14 (H1 to H9) is in and the owner has reviewed it.** Not implemented in the
 firmware. Three wording fixes asked for in the acceptance were made after it; they change no bytes.
 A fourth (Dec 21, asked for in the bench 3.4 review, `companion_ios` `b5b6d2c`) makes sections 2 and 5 say the same
-thing about the ATT error on a refused read or write; it changes no bytes and waits for the app engineer's word.
+thing about the ATT error on a refused read or write; it changes no bytes. Accepted by the app engineer
+(`companion_ios`, `Docs/M2-bench-3.5-review.md`, commit `d733495`).
 No production Bluetooth code is written on either side until both sides have agreed this page and its
 fixtures. The full protocol (`BLE_PROTOCOL.md`, Link 1.0) stays proposed; where the two differ, **this page
 is the contract for M2**.
