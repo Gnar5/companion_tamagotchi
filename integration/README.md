@@ -25,6 +25,7 @@ Machine-readable:
 
 - [fixtures/relay_sync_v1.json](fixtures/relay_sync_v1.json): real requests and answers, captured from the relay's code.
 - [M2_REVIEW_RESPONSE.md](M2_REVIEW_RESPONSE.md): the reply to the review of M2 revision 2, with the hash to pin.
+- [ESPRESSIF_ISSUE_DRAFT.md](ESPRESSIF_ISSUE_DRAFT.md): a draft request to Espressif to adopt the upstream H4 fix. Not posted; the owner's to send.
 - [H4_DEV1_REVIEW.md](H4_DEV1_REVIEW.md): the review of the app engineer's H4-dev1 candidate (a guard that refuses a pairing without the code before any bond). Development probe only.
 - [fixtures/ble_m2.json](fixtures/ble_m2.json): the M2 profile as byte-exact transcripts and vectors. [tools/make_m2_fixtures.py](tools/make_m2_fixtures.py) builds and checks it.
 - [fixtures/ble_v1.json](fixtures/ble_v1.json): the proposed protocol's messages, frames and signatures.
