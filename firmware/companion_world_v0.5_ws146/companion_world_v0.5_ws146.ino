@@ -2697,12 +2697,16 @@ void gameJump();                              // defined further down, with the 
 // A short press of the PWR button, the one button you can reach once it is in its case.
 // In the world it opens the menu (v0.11.5; it used to do a trick). On any other screen it goes home.
 // In the hop game it is still the jump button. Held for two seconds it switches off.
+void leaveVisit(unsigned long now);            // defined further down, with the visit's screens
+void leaveMeet(unsigned long now);             // and with the meeting place
 void pwrTap(unsigned long now) {
   bool wasAsleep = petAsleep();
   friendTrySoon(now, true);
   lastTouchAt = now;
   logTouches++;
   stayUp(now);
+  if (ui == UI_VISIT) { leaveVisit(now); return; }    // (v0.11.20) from a friend's house or the meeting place it goes home the proper way,
+  if (ui == UI_MEET) { leaveMeet(now); return; }      // so the visit is sent and the place is told it has left
   if (ui != UI_WORLD) { ui = UI_WORLD; return; }      // closes a card or the menu
   if (gameOn) { gameJump(); return; }                 // in the hop game it is a jump button
   if (wasAsleep) sfxYawn();                           // (it also wakes it, and out it comes)
@@ -2899,6 +2903,11 @@ void drawGameHud(unsigned long now) {
 // ---------- Creature behavior ----------
 void updatePet(float dt, unsigned long now) {
   bool night = isBedtime() && now > awakeUntil;      // asleep 10 pm to 6 am, unless someone is keeping it up
+  if (ui == UI_VISIT || ui == UI_MEET) {             // (v0.11.20) away at a friend's house or the meeting place: the picture shows it there and awake,
+    pet.mode = P_IDLE;                               // so at home nothing moves and it does not go to bed (asleep, the screen would dim under the visit)
+    if (now > nextBlinkAt) { blinkUntil = now + 140; nextBlinkAt = now + random(2000, 6000); }
+    return;
+  }
   if (ui == UI_HOUSE || hideState) {                 // looking into its room, or it is hiding: the room or the peek is the picture
     if (ui == UI_HOUSE) { petInside = true; doorAnim = 1; pet.x = doorX(); pet.mode = night ? P_SLEEP : P_HIDE; }
     else pet.mode = P_IDLE;
@@ -3170,7 +3179,7 @@ void endHide(unsigned long now, bool found) {
 }
 void hideTick(unsigned long now) {
   if (hideState) {
-    if (gameOn || ui == UI_HOUSE || isBedtime() || weather == W_STORM) { hideState = 0; return; }
+    if (gameOn || ui == UI_HOUSE || ui == UI_VISIT || ui == UI_MEET || isBedtime() || weather == W_STORM) { hideState = 0; return; }   // (it cannot hide at home while it is out)
     if (now > hideUntil) endHide(now, false);
     return;
   }
@@ -3240,7 +3249,14 @@ bool nearRoomPet(float x, float y, float r) {
   if (petAsleep()) return hypotf(x - 142, y - 158) < r;
   return hypotf(x - roomX, y - (ROOM_FLOOR - 26 - petLift)) < r;
 }
-bool onCreature(float x, float y, float r) { return ui == UI_HOUSE ? nearRoomPet(x, y, r) : nearPet(x, y, r); }
+bool visitNearHost(float x, float y, float r);            // defined further down, with the visit's screens
+// The creature a finger can stroke on the screen that is showing: its own, in the world or in its room; at a
+// friend's house (v0.11.20) the friend's. In the meeting place there is none here: that screen takes its own taps.
+bool onCreature(float x, float y, float r) {
+  if (ui == UI_VISIT) return visitNearHost(x, y, r);
+  if (ui == UI_MEET) return false;
+  return ui == UI_HOUSE ? nearRoomPet(x, y, r) : nearPet(x, y, r);
+}
 void roomPet(unsigned long now) {                        // one stroke, indoors
   float hx = petAsleep() ? 142 : roomX, hy = petAsleep() ? 140 : roomPetTop();
   spawnFx(FX_HEART, hx + random(-8, 9), hy, random(-8, 9), -30, 1.0f, { 236, 64, 100 });
@@ -3291,10 +3307,11 @@ void updateRoom(float dt, unsigned long now) {
   }
   if (now > roomNextAt) { roomTx = random(ROOM_WALK_MIN, 161); roomNextAt = now + random(2500, 7000); }
 }
-void drawRoom(unsigned long now) {
-  bool asleep = petAsleep();
-  bool lampOn = level >= LV_LAMP && !asleep && dayAmt < 0.5f;
-  float k = asleep ? 0.38f : fmaxf(fmaxf(dayAmt, 0.55f), lampOn ? 0.8f : 0.0f);   // how lit the room is
+// The room itself, without anyone in it: walls, window, door, furniture, bowl and buddy, for the scene, level and
+// best score that are set when it is called. (v0.11.20) Split off from drawRoom so that a friend's room can be
+// drawn with the same code: drawVisit borrows scene, level and bestScore for the length of this call and puts
+// them back. k is how lit the room is; asleep is whether its buddy sleeps; lampOn is whether the lamp is lit.
+void drawRoomShell(float k, bool asleep, bool lampOn) {
   Col wall, wall2, floor, trim;
   switch (scene) {
     case SC_NORTHWEST: wall = { 172, 118, 76 };  wall2 = { 140, 92, 58 };   floor = { 118, 84, 58 };  trim = { 96, 62, 40 };   break;
@@ -3368,6 +3385,12 @@ void drawRoom(unsigned long now) {
   for (int i = 0; i < 8; i++) fCirc(ROOM_BOWL_X - 8 + i * 2.3f, ROOM_BOWL_Y - 4 - (i % 2), 1.6f, lit({ 176, 120, 64 }, k));   // kibble
   if (roomWantsBowl) drawCookie(ROOM_BOWL_X, ROOM_BOWL_Y - 1, 3);
   if (level >= LV_BUDDY) drawBuddySprite(70, 208, 1, asleep);
+}
+void drawRoom(unsigned long now) {
+  bool asleep = petAsleep();
+  bool lampOn = level >= LV_LAMP && !asleep && dayAmt < 0.5f;
+  float k = asleep ? 0.38f : fmaxf(fmaxf(dayAmt, 0.55f), lampOn ? 0.8f : 0.0f);   // how lit the room is
+  drawRoomShell(k, asleep, lampOn);
 
   // The creature
   Pose P;
@@ -5056,7 +5079,7 @@ void drawFriendCreature(const Friend& f, float cx, float gy, float s) {
 // Three screens: a friend's page (their creature, their name, Mail and Send), the mail with that friend (large
 // cards, newest at the bottom), and the things to send. friendsLayout(screen) lists what can be tapped on the
 // one asked for; each screen draws that list and its taps are matched against it.
-enum FriendsItem { FR_PREV = 1, FR_NEXT, FR_MAIL, FR_SEND, FR_OK, FR_BACK, FR_KIND = 10 };   // FR_KIND + 0..MK_COUNT-1: the things to send
+enum FriendsItem { FR_PREV = 1, FR_NEXT, FR_MAIL, FR_SEND, FR_OK, FR_BACK, FR_HOUSE, FR_MEET, FR_KIND = 10 };   // FR_KIND + 0..MK_COUNT-1: the things to send
 #define THREAD_ROWS 3
 #define MAIL_CARD_H 32                                   // a card of mail, and the step from one to the next
 #define MAIL_CARD_STEP 35
@@ -5065,12 +5088,24 @@ void sendCell(int i, int& x, int& y) {                  // the top left corner o
   int row = i / 3, col = i % 3;
   x = row < 2 ? 48 + col * 50 : 73; y = 58 + row * 48;
 }
+// (v0.11.20) A friend's page has two more buttons, pictures both, one each side of the friend's creature: its house
+// (only when that friend has sent its house card) and the meeting place. A fingertip's square each, as far out as
+// 90% of the radius lets a square of that size go at that height. They, and the visit itself, are further down.
+bool visitOffered(const Friend& f);
+bool meetOffered();
+void drawHouseButton(const Target& t);
+void drawMeetButton(const Target& t);
+bool visitLeaving();                                    // the things to send are open at a friend's house, to leave one there
+int visitFriend();
+void visitLeave(int kind, unsigned long now);
 void friendsLayout(int screen) {                        // screen: UI_FRIENDS, UI_THREAD or UI_SEND
   targetsClear();
   if (screen == UI_FRIENDS) {
     bool some = relayUrl[0] && friendN;
     if (some && friendN > 1) { targetAdd(FR_PREV, 20, 80, 44, 44); targetAdd(FR_NEXT, 176, 80, 44, 44); }
     if (some) { targetAdd(FR_MAIL, 28, 128, 88, 44); targetAdd(FR_SEND, 124, 128, 88, 44); }
+    if (some && visitOffered(friends[friendSel % friendN])) targetAdd(FR_HOUSE, 52, 36, 44, 44);
+    if (some && meetOffered()) targetAdd(FR_MEET, 144, 36, 44, 44);
     targetAdd(FR_OK, 90, 176, 60, 44);
   } else if (screen == UI_THREAD) {
     targetAdd(FR_BACK, 66, 170, 44, 44);
@@ -5119,8 +5154,11 @@ void drawFriends(unsigned long now) {
     else { textAt("No friends here yet.", 120, 104, C_WHITE); textAt("They show up once", 120, 124, C_WHITE); textAt("they are online.", 120, 142, C_WHITE); }
   } else {
     const Friend& f = friends[friendSel % friendN];
-    fEll(120, 75, 40, 6, C_STAGE);                                    // their creature, on a little stage
-    drawFriendCreature(f, 120, 74, 1.3f);
+    const Target* hs = friendsTarget(FR_HOUSE); const Target* mt = friendsTarget(FR_MEET);
+    fEll(120, 75, hs || mt ? 23 : 40, 6, C_STAGE);                    // their creature, on a little stage (a narrower one, and
+    drawFriendCreature(f, 120, 74, hs || mt ? 1.1f : 1.3f);           // the creature a little smaller, between the two buttons)
+    if (hs) drawHouseButton(*hs);                                     // to its house, and to the meeting place (v0.11.20)
+    if (mt) drawMeetButton(*mt);
     char who[28], name[17];
     friendLabel(f.id, who, sizeof(who));
     friendShort(f.id, name, sizeof(name));
@@ -5167,6 +5205,8 @@ void friendsTap(float x, float y, unsigned long now) {
     case FR_NEXT: friendSel = (friendSel + 1) % friendN; break;
     case FR_MAIL: openThread(now); break;
     case FR_SEND: ui = UI_SEND; uiUntil = now + 60000; break;
+    case FR_HOUSE: enterVisit(now); break;
+    case FR_MEET: enterMeet(now); break;
     default: break;
   }
 }
@@ -5264,9 +5304,10 @@ void drawSend(unsigned long now) {
   if (!friendN) { if (ui == UI_SEND) ui = UI_FRIENDS; return; }
   friendsLayout(UI_SEND);
   char name[17], title[32];
-  friendShort(friends[friendSel % friendN].id, name, sizeof(name));
-  snprintf(title, sizeof(title), "Send to %s", name);
-  friendsTopLine(now, title, "Send", 44, 111, false, C_HONEY, { 140, 230, 170 });
+  bool leaving = visitLeaving() && visitFriend() >= 0;   // (v0.11.20) opened at a friend's house: the same grid, to leave one of them there
+  friendShort(friends[leaving ? visitFriend() : friendSel % friendN].id, name, sizeof(name));
+  snprintf(title, sizeof(title), leaving ? "Leave for %s" : "Send to %s", name);
+  friendsTopLine(now, title, leaving ? "Leave" : "Send", 44, 111, false, C_HONEY, { 140, 230, 170 });
   for (int k = 0; k < targetN; k++) {
     const Target& t = targets[k];
     if (t.id == FR_BACK) { drawBackPill(t); continue; }
@@ -5286,10 +5327,12 @@ void sendTap(float x, float y, unsigned long now) {
   uiUntil = now + 60000;
   friendsLayout(UI_SEND);
   int hit = targetAt(x, y);
-  if (hit == FR_BACK) { ui = UI_THREAD; return; }
+  bool leaving = visitLeaving();                          // (v0.11.20) at a friend's house: what is picked is left there, and Back goes back there
+  if (hit == FR_BACK) { if (leaving) visitLeave(-1, now); else ui = UI_THREAD; return; }
   if (hit < FR_KIND || hit >= FR_KIND + (int)MK_COUNT) return;
   int i = hit - FR_KIND;
   if (level < MSG_LEVEL[i]) { char t[32]; snprintf(t, sizeof(t), "Needs level %d", MSG_LEVEL[i]); friendNoteSet(t, 2500); return; }
+  if (leaving) { visitLeave(i, now); return; }
   queueWave(i, now);
   openThread(now);
 }
@@ -5304,11 +5347,243 @@ void drawBar(int y, Icon ic, float value, Col c) {
 }
 
 // ---- VISITS, part B (screens): begin ----
-void enterVisit(unsigned long now) { (void)now; }
-void leaveVisit(unsigned long now) { (void)now; ui = UI_WORLD; }
-void updateVisit(float dt, unsigned long now) { (void)dt; (void)now; }
-void drawVisit(unsigned long now) { (void)now; }
-void visitTap(float x, float y, unsigned long now) { (void)x; (void)y; leaveVisit(now); }
+// At a friend's house (v0.11.20). The room is the friend's own, drawn by the code that draws this unit's room, from
+// the friend's house card: its scene (walls and floor), its level (the furniture), its best hop score (the number on
+// the trophy shelf). The friend's creature is at home in its own kind, colors and hat; this unit's creature comes in
+// by the door with its own hat on. It is always a bright day there: a card says nothing of the hour or the weather.
+// There: stroke or tap the host and it hops with hearts; tap the present to open the things to send and leave one of
+// them on the floor (one a visit, with the same level locks as sending); the door, a swipe down, the PWR button or a
+// minute left alone goes home. One visit message is handed over when it leaves: queueVisit(what was left, or -1).
+// Back at the same house within ten minutes the room is shown and the host can be stroked, but nothing more is
+// sent, so nothing can be left either. If the friend's card goes while it is there, it comes home and sends nothing.
+// Nothing here needs WiFi, and nothing here is saved.
+enum VisitItem { VT_DOOR = 1, VT_GIFT, VT_HOST };
+#define VISIT_IDLE_MS   60000UL        // left alone this long at a friend's house, it goes home
+#define VISIT_AGAIN_MS  600000UL       // back at the same house sooner than this: no second message
+#define VISIT_FLOOR     196            // where the two of them stand (a little further back than in its own room, to leave the front of the floor free)
+#define VISIT_SCALE     1.5f           // a little smaller than in its own room (1.7): there are two of them
+#define VISIT_HOST_X    82
+#define VISIT_SPOT_X    160            // where the visitor stops
+#define VISIT_DOOR_X    192            // and where it comes in
+#define VISIT_GIFT_X    120            // the thing left on the floor, and before that the button to leave one
+#define VISIT_GIFT_Y    203
+bool visitOn = false;                  // a visit is under way (also while the things to leave are open over it)
+bool visitPicking = false;             // the things to send are open to choose what to leave
+bool visitRepeat = false;              // it was here less than ten minutes ago: this time nothing is sent
+bool visitGreeted = false;             // the host has said hello
+char visitWho[8] = "";                 // whose house, by id: the list can be refreshed, and its order change, during a visit
+int visitThing = -1;                    // the MsgKind left on the floor, or -1
+float visitX = VISIT_DOOR_X;           // where the visitor is
+float visitHop[2] = { -1, -1 };        // 0..1 through a hop, -1 = not hopping: the host, the visitor (their own, so the hop at home is left alone)
+struct VisitSeen { char id[8]; unsigned long at; };
+VisitSeen visitSeen[MAX_FRIENDS];      // when a visit to each house was last sent (since start-up)
+uint16_t visitQueued = 0;              // how many visits have been handed to queueVisit since start-up, and what the last one left
+int visitQueuedGift = -2;              // (nothing on the toy reads these two: they are for the desktop rig)
+
+bool visitOffered(const Friend& f) { return VISITS_ON && f.card; }
+// The meeting place is offered once the relay has shown it knows of it: a friend has sent a house card (so it is on
+// this version too and could turn up there), or the relay has said somebody is there now.
+bool meetOffered() {
+  if (!MEET_ON || !relayUrl[0]) return false;
+  if (netMeetHere > 0) return true;
+  for (int i = 0; i < friendN; i++) if (friends[i].card) return true;
+  return false;
+}
+// The friend being visited, as an index into friends[]: -1 when there is no visit, or that friend is no longer in
+// the list, or has no card any more
+int visitFriend() {
+  if (!visitOn) return -1;
+  for (int i = 0; i < friendN; i++) if (friends[i].card && strcmp(friends[i].id, visitWho) == 0) return i;
+  return -1;
+}
+bool visitLeaving() { return visitOn && visitPicking; }
+bool visitedLately(const char* id, unsigned long now) {
+  for (int i = 0; i < MAX_FRIENDS; i++)
+    if (visitSeen[i].at && strcmp(visitSeen[i].id, id) == 0) return now - visitSeen[i].at < VISIT_AGAIN_MS;
+  return false;
+}
+void visitNote(const char* id, unsigned long now) {     // a visit to this house has just been sent
+  int slot = -1;
+  for (int i = 0; i < MAX_FRIENDS && slot < 0; i++) if (visitSeen[i].at && strcmp(visitSeen[i].id, id) == 0) slot = i;   // this house's own line,
+  for (int i = 0; i < MAX_FRIENDS && slot < 0; i++) if (!visitSeen[i].at) slot = i;                                       // or an empty one,
+  if (slot < 0) { slot = 0; for (int i = 1; i < MAX_FRIENDS; i++) if (now - visitSeen[i].at > now - visitSeen[slot].at) slot = i; }   // or the oldest
+  strlcpy(visitSeen[slot].id, id, sizeof(visitSeen[slot].id));
+  visitSeen[slot].at = now ? now : 1;                   // (0 means the line is empty)
+}
+float visitLift(int who) { float t = visitHop[who]; return t < 0 ? 0 : 36 * t * (1 - t); }   // a hop 9 high, as a boop gives
+float visitHeadY(int kind, int who) { return VISIT_FLOOR - (kind == PK_SQUATCH ? 40 : 30) * VISIT_SCALE - visitLift(who); }
+bool visitNearHost(float x, float y, float r) { return hypotf(x - VISIT_HOST_X, y - (VISIT_FLOOR - 26)) < r; }
+
+void visitLayout() {                                    // what can be tapped at a friend's house
+  targetsClear();
+  targetAdd(VT_HOST, 59, 134, 46, 46);
+  if (visitThing < 0 && !visitRepeat) targetAdd(VT_GIFT, 98, 181, 44, 44);
+  targetAdd(VT_DOOR, 169, 104, 44, 66);
+}
+void enterVisit(unsigned long now) {
+  if (!VISITS_ON || !relayUrl[0] || !friendN) return;
+  const Friend& f = friends[friendSel % friendN];
+  if (!f.card) return;                                  // no card: nothing to draw its room from
+  strlcpy(visitWho, f.id, sizeof(visitWho));
+  visitOn = true; visitPicking = false; visitGreeted = false; visitThing = -1;
+  visitRepeat = visitedLately(visitWho, now);
+  visitX = VISIT_DOOR_X; visitHop[0] = visitHop[1] = -1;
+  ui = UI_VISIT; uiUntil = now + VISIT_IDLE_MS;
+  beep(523, 40); beep(659, 60);                         // the two notes of going into a house
+}
+// The visit is over, however it ended. The message goes now, unless the friend's card has gone or it was here
+// less than ten minutes ago. It is handed over once: visitOn is cleared before anything else can ask again.
+void visitEnd(unsigned long now) {
+  if (!visitOn) return;
+  int i = visitFriend();
+  bool send = i >= 0 && !visitRepeat;
+  int gift = visitThing;
+  visitOn = false; visitPicking = false; visitThing = -1;
+  if (!send) return;
+  friendSel = i;                                        // queueVisit sends to the friend selected: the one whose house this was
+  visitNote(visitWho, now);
+  visitQueued++; visitQueuedGift = gift;
+  queueVisit(gift, now);
+}
+void leaveVisit(unsigned long now) {
+  ui = UI_WORLD;
+  visitEnd(now);
+}
+// Called in every loop. It ends a visit that was not left by the door: the friend's card went (the list was
+// refreshed), or the screen changed under it (the things to leave closed by themselves, a serial key).
+void visitWatch(unsigned long now) {
+  if (!visitOn) return;
+  bool there = ui == UI_VISIT || (ui == UI_SEND && visitPicking);
+  if (visitFriend() < 0) {                              // its card has gone: home, quietly
+    if (there) ui = UI_WORLD;
+    visitEnd(now);
+  } else if (!there) visitEnd(now);
+}
+// A stroke or a tap on the host: it hops with a heart, and the visitor has the fun a boop in its own room gives
+void visitPet(unsigned long now) {
+  int i = visitFriend();
+  uiUntil = now + VISIT_IDLE_MS;
+  if (i < 0) return;
+  if (visitHop[0] < 0) visitHop[0] = 0;
+  spawnFx(FX_HEART, VISIT_HOST_X + random(-8, 9), visitHeadY(friends[i].pet % PK_COUNT, 0), random(-8, 9), -28, 0.9f, { 236, 64, 100 });
+  sfxBoop();
+  gainNeed(needFun, 1.5f);
+  gainNeed(needLove, 1.0f);
+  playXp(PLAY_OTHER, 0.5f);
+}
+// Back from the things to send: with the one picked (it is left on the floor), or with nothing (kind -1)
+void visitLeave(int kind, unsigned long now) {
+  visitPicking = false;
+  ui = UI_VISIT; uiUntil = now + VISIT_IDLE_MS;
+  if (kind < 0 || kind >= MK_COUNT || visitThing >= 0 || visitRepeat) return;
+  visitThing = kind;
+  if (visitHop[0] < 0) visitHop[0] = 0;                 // the host is pleased
+  burst(FX_STAR, VISIT_GIFT_X, VISIT_GIFT_Y - 8, 6, { 255, 226, 110 });
+  sfxCatch();
+}
+void updateVisit(float dt, unsigned long now) {
+  (void)now;
+  for (int i = 0; i < 2; i++) if (visitHop[i] >= 0) { visitHop[i] += dt / 0.36f; if (visitHop[i] >= 1) visitHop[i] = -1; }
+  float d = VISIT_SPOT_X - visitX;
+  if (fabsf(d) > 1.0f) visitX += (d > 0 ? 1 : -1) * fminf(fabsf(d), 30 * dt);   // in from the door, at the walk of its own room
+  else if (!visitGreeted) {                             // there: the host says hello
+    visitGreeted = true;
+    int i = visitFriend();
+    if (visitHop[0] < 0) visitHop[0] = 0;
+    if (i >= 0) spawnFx(FX_HEART, VISIT_HOST_X + 10, visitHeadY(friends[i].pet % PK_COUNT, 0), 6, -26, 0.9f, { 236, 64, 100 });
+  }
+}
+// One of the two creatures in the room: whichever kind and colors are set when it is called, standing at x
+void visitCreature(float x, int d, int who, bool walking, bool blink, int hat) {
+  Pose P;
+  P.cx = x; P.gy = VISIT_FLOOR - visitLift(who); P.d = d; P.sy = 1; P.t = nowS;
+  P.ph = nowS * (petKind == PK_SQUATCH ? 7.0f : 10.0f);
+  P.walking = walking; P.sleep = false; P.dance = false; P.blink = blink;
+  P.bob = walking ? fabsf(sinf(P.ph)) * 3 : sinf(nowS * 2 + who * 1.7f) * 1.2f;
+  P.f1 = walking ? fmaxf(0.0f, sinf(P.ph)) * 3 : 0;
+  P.f2 = walking ? fmaxf(0.0f, sinf(P.ph + PI)) * 3 : 0;
+  fEll(x, VISIT_FLOOR + 1, 16 - visitLift(who) * 0.4f, 3, { 40, 30, 36 });   // its shadow on the floor
+  scaleOn(P.cx, P.gy, VISIT_SCALE);
+  Anchor A = drawCreature(P);
+  drawHat(A, P.d, hat);
+  scaleOff();
+}
+void drawVisit(unsigned long now) {
+  visitLayout();
+  int fi = visitFriend();
+  if (fi < 0) { canvas.fillScreen(0); return; }         // (its card went this moment: the loop takes it home before another picture)
+  const Friend& f = friends[fi];
+  // Borrowed for this picture and put back before it ends, every one: the room's scene, level and best score, the
+  // host's kind and colors, and a plain bright day in place of this unit's own sky and weather. Nothing here asks
+  // for a random number, so the world behind goes on exactly as it would have.
+  int keepScene = scene, keepLevel = level, keepKind = petKind;
+  uint16_t keepBest = bestScore; uint8_t keepPal = petPal;
+  float keepDay = dayAmt, keepCloud = cloudAmt; Weather keepWx = weather;
+  Col keepTop = skyTop, keepBot = skyBot; bool keepBowl = roomWantsBowl;
+  scene = f.scene < SC_COUNT ? (int)f.scene : (int)SC_DESERT;     // (a scene this version does not know is drawn as the first)
+  level = f.lv < 1 ? 1 : f.lv;
+  bestScore = f.best > 9999 ? 9999 : f.best;
+  dayAmt = 1; cloudAmt = 0; weather = W_CLEAR; skyTop = { 60, 140, 235 }; skyBot = { 170, 215, 250 }; roomWantsBowl = false;
+  drawRoomShell(1.0f, false, false);
+  fTri(191, 115, 191, 129, 201, 122, { 250, 246, 236 });               // on the door, the way out: an arrow head, as on the Back buttons
+  petKind = f.pet % PK_COUNT; petPal = f.pal % PAL_COUNT;              // the host, at home, facing its visitor
+  visitCreature(VISIT_HOST_X, 1, 0, false, (now + 900) % 4300 < 140, f.hat < HAT_END ? (int)f.hat : (int)HAT_NONE);
+  petKind = keepKind; petPal = keepPal;
+  scene = keepScene; level = keepLevel; bestScore = keepBest; roomWantsBowl = keepBowl;
+  bool walking = fabsf(VISIT_SPOT_X - visitX) > 1.0f;                  // the visitor: this unit's own creature and hat
+  visitCreature(visitX, -1, 1, walking, now < blinkUntil, hatNow());
+  if (visitThing >= 0) {                                                // what was left, on the floor between them
+    fEll(VISIT_GIFT_X, VISIT_GIFT_Y + 15, 17, 3, { 40, 30, 36 });
+    scaleOn(VISIT_GIFT_X, VISIT_GIFT_Y, 2.8f); drawMsgIcon(visitThing, VISIT_GIFT_X, VISIT_GIFT_Y); scaleOff();
+  } else if (!visitRepeat) {                                           // or the button to leave something: a present on a plate
+    float x = VISIT_GIFT_X, y = VISIT_GIFT_Y, b = sinf(nowS * 3) * 1.0f;
+    fCirc(x, y + 2, 18, { 40, 30, 36 });
+    fCirc(x, y, 18, C_CREAM);
+    fRR(x - 9, y - 3 + b, 18, 13, 2, C_BERRY);                          // the box,
+    fRR(x - 11, y - 8 + b, 22, 6, 2, { 206, 44, 82 });                  // its lid,
+    fRect(x - 2, y - 8 + b, 4, 18, C_HONEY);                            // the ribbon
+    fCirc(x - 4, y - 11 + b, 3, C_HONEY); fCirc(x + 4, y - 11 + b, 3, C_HONEY);   // and its bow
+  }
+  dayAmt = keepDay; cloudAmt = keepCloud; weather = keepWx; skyTop = keepTop; skyBot = keepBot;
+}
+void visitTap(float x, float y, unsigned long now) {
+  uiUntil = now + VISIT_IDLE_MS;
+  visitLayout();
+  switch (targetAt(x, y)) {
+    case VT_DOOR: leaveVisit(now); break;
+    case VT_GIFT: visitPicking = true; friendNoteUntil = 0; ui = UI_SEND; uiUntil = now + 60000; break;
+    case VT_HOST: visitPet(now); break;
+    default:
+      if (hypotf(x - visitX, y - (VISIT_FLOOR - 26)) < 30 && visitHop[1] < 0) visitHop[1] = 0;   // its own creature: a little hop
+      break;
+  }
+}
+// The two buttons on a friend's page. To the friend's house: a little house on a cream tile.
+void drawHouseButton(const Target& t) {
+  float x = t.x + t.w / 2.0f, y = t.y + t.h / 2.0f;
+  fRR(t.x + 2, t.y + 2, t.w - 4, t.h - 4, 11, C_CREAM);
+  fRect(x + 6, y - 14, 5, 9, { 150, 96, 70 });                         // chimney
+  fTri(x - 16, y - 2, x + 16, y - 2, x, y - 16, C_BERRY);              // roof
+  fRR(x - 12, y - 3, 24, 17, 2, C_HONEY);                              // walls
+  fRR(x - 4, y + 3, 8, 11, 2, { 120, 78, 50 });                        // door
+  fRect(x + 6, y + 1, 4, 4, C_CREAM);                                  // a window
+}
+// To the meeting place: two little creatures side by side under a heart, on a mint tile, and a dot on its corner
+// while the relay says somebody is there now.
+void drawMeetButton(const Target& t) {
+  float x = t.x + t.w / 2.0f, y = t.y + t.h / 2.0f;
+  fRR(t.x + 2, t.y + 2, t.w - 4, t.h - 4, 11, C_MINT);
+  static const Col BODY[2] = { { 236, 64, 100 }, { 70, 110, 220 } };
+  for (int i = 0; i < 2; i++) {
+    float cx = x + (i ? 9 : -9), cy = y + 3;
+    fCirc(cx, cy, 8, BODY[i]);
+    fRR(cx - 8, cy, 17, 10, 3, BODY[i]);
+    fCirc(cx - 3, cy - 1, 2.4f, C_WHITE); fCirc(cx + 3, cy - 1, 2.4f, C_WHITE);       // eyes, looking at each other
+    fCirc(cx - 3 + (i ? -1 : 1), cy - 1, 1.2f, C_INK); fCirc(cx + 3 + (i ? -1 : 1), cy - 1, 1.2f, C_INK);
+  }
+  drawHeart(x, y - 13, 3.2f, C_CREAM);
+  if (netMeetHere > 0) { fCirc(t.x + t.w - 8, t.y + 8, 6, C_CREAM); fCirc(t.x + t.w - 8, t.y + 8, 4.5f, C_ALERT); }
+}
 // ---- VISITS, part B (screens): end ----
 
 // ---- MEETING PLACE, part C: begin ----
@@ -5622,6 +5897,15 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
     else leaveHouse(now);
     return;
   }
+  if (ui == UI_VISIT) {                                                // (v0.11.20) at a friend's house: down = home, as from its own room; nothing else
+    uiUntil = now + VISIT_IDLE_MS;
+    if (fabsf(dy) > fabsf(dx) && dy > 0) leaveVisit(now);
+    return;
+  }
+  if (ui == UI_MEET) {                                                 // the meeting place: down = home too (it keeps its own time for being left alone)
+    if (fabsf(dy) > fabsf(dx) && dy > 0) leaveMeet(now);
+    return;
+  }
   if (ui == UI_THREAD || ui == UI_SEND) {                              // the thread scrolls; sideways does nothing here
     uiUntil = now + 60000;
     if (ui == UI_THREAD && fabsf(dy) > fabsf(dx)) threadScrollBy(dy > 0 ? 3 : -3);   // down = older, up = newer
@@ -5648,6 +5932,8 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
 
 void onLongPress(unsigned long now) {
   if (gameOn) { endGame(now); return; }
+  if (ui == UI_VISIT) leaveVisit(now);                   // (v0.11.20) the hold opens the menu from anywhere, a friend's house and the meeting
+  else if (ui == UI_MEET) leaveMeet(now);                // place included: it goes home the proper way first, then the menu opens over the world
   ui = (ui == UI_MENU) ? UI_WORLD : UI_MENU;
   menuPage = 0;
   uiUntil = now + MENU_OPEN_MS;
@@ -5776,9 +6062,9 @@ void updateTouch(unsigned long now) {
     }
     tp.x = wx; tp.y = wy;
     // Rubbing back and forth on the creature = petting
-    if ((ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX && onCreature(wx, wy, 60) && now - tp.lastStroke > 320) {
+    if ((ui == UI_WORLD || ui == UI_HOUSE || ui == UI_VISIT) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX && onCreature(wx, wy, 60) && now - tp.lastStroke > 320) {
       tp.lastStroke = now; tp.stroked = true; tp.path = 6;
-      if (ui == UI_HOUSE) roomPet(now); else doPet(now);
+      if (ui == UI_HOUSE) roomPet(now); else if (ui == UI_VISIT) visitPet(now); else doPet(now);   // (at a friend's house it is the friend's creature that is stroked)
     }
     bool still = hypotf(wx - tp.x0, wy - tp.y0) < TAP_STILL_PX;
     if (tp.secret && !tp.longFired && !tp.stroked && now - tp.t0 > 550 && still) {
@@ -5817,7 +6103,7 @@ void updateTouch(unsigned long now) {
     // millimetres, and a slow swipe all did nothing):
     float dx = tp.x - tp.x0, dy = tp.y - tp.y0, dist = hypotf(dx, dy);
     unsigned long held = tp.lastSeen - tp.t0;
-    bool rubbed = (ui == UI_WORLD || ui == UI_HOUSE) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX;
+    bool rubbed = (ui == UI_WORLD || ui == UI_HOUSE || ui == UI_VISIT) && !gameOn && !hideState && tp.onPet && tp.path > RUB_PATH_PX;
     if (dist >= SWIPE_MIN_PX) touchTally.swipes++; else if (rubbed) touchTally.rubs++; else touchTally.taps++;
     if (touchLogOn) {
       if (dist >= SWIPE_MIN_PX) Serial.printf("a swipe of %d,%d from %d,%d\n", (int)dx, (int)dy, (int)tp.x0, (int)tp.y0);
@@ -5826,7 +6112,7 @@ void updateTouch(unsigned long now) {
     }
     if (dist >= SWIPE_MIN_PX) onSwipe(dx, dy, held, now);          // it ended somewhere else: a swipe, fast or slow
     else if (rubbed) {                                             // a quick little rub on the creature: petting, never a poke
-      if (ui == UI_HOUSE) roomPet(now); else doPet(now);
+      if (ui == UI_HOUSE) roomPet(now); else if (ui == UI_VISIT) visitPet(now); else doPet(now);
     }
     else onTap(tp.x0, tp.y0, now);                                 // it stayed put, or nearly: a tap where it landed
   }
@@ -7638,7 +7924,12 @@ void loop() {
   updatePower(now);
   otaTick(now);
   paceMark(PP_SENSE);
-  if (ui != UI_WORLD && now > uiUntil) ui = UI_WORLD;   // cards close by themselves
+  if (ui != UI_WORLD && now > uiUntil) {               // cards close by themselves
+    if (ui == UI_VISIT) leaveVisit(now);                 // (v0.11.20) left alone at a friend's house or in the meeting place: it goes home
+    else if (ui == UI_MEET) leaveMeet(now);              // the proper way (the visit is sent; the place is told it has left)
+    else ui = UI_WORLD;
+  }
+  visitWatch(now);                                       // and a visit that ended any other way (its card went, a card opened over it closed) is wound up, once
 
   if (demoMode || !timeOK) {
     if (autoWeather && now > nextWeatherAt) {
@@ -7730,6 +8021,6 @@ void loop() {
   unsigned long budget = (petAsleep() && now - lastTouchAt > 12000 && !slideAt) ? 100 : 33;
   unsigned long spent = millis() - now;
   if (paceSkip) paceSkip = false;
-  else paceNote(ui != UI_HOUSE && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);
+  else paceNote(ui != UI_HOUSE && ui != UI_VISIT && ui != UI_MEET && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);   // (those three draw no cards, so nothing slides in them)
   if (spent < budget) delay(budget - spent);
 }
