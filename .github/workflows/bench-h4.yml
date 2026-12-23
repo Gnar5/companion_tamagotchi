@@ -20,6 +20,13 @@ concurrency:
   group: bench-h4
   cancel-in-progress: true
 
+# Every step runs under bash with "pipefail": a check whose output is piped somewhere still fails the step.
+# (Without this line GitHub's default shell lets "check | tee" succeed when the check fails. The first
+# version of this workflow had exactly that fault in its link check; the app engineer found it.)
+defaults:
+  run:
+    shell: bash
+
 env:
   # The firmware's board settings and core (see firmware.yml and bench.yml). Keep the three files the same.
   FQBN: esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc
@@ -64,8 +71,8 @@ jobs:
           git checkout -q FETCH_HEAD
           git rev-parse HEAD
 
-      - name: What is installed (report only)
-        run: python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble" --report
+      - name: Confirm all source and package pins before compiling
+        run: python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble"
 
       - name: The guard's decisions, checked without a radio
         run: |
@@ -87,20 +94,37 @@ jobs:
           SIZE=$(stat -c %s "$RUNNER_TEMP/build-h4/ble_bench.ino.bin")
           echo "bench 3.5 + H4-dev1: $SIZE bytes, $((SIZE * 100 / 3145728))% of a 3 MB app slot" | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: The patched file took the place of the library's own
-        run: |
-          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp-elf-nm' | head -1)
-          echo "nm: $NM"
-          python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-h4" "$NM" | tee -a "$GITHUB_STEP_SUMMARY"
-
-      - name: The same check refuses an unpatched build
+      - name: Compile the stock control
         run: |
           arduino-cli compile --fqbn "$FQBN" --warnings default --build-path "$RUNNER_TEMP/build-stock" bench/ble_bench
-          NM=$(find ~/.arduino15/packages/esp32/tools -name 'xtensa-esp-elf-nm' | head -1)
-          if python3 -B bench/h4/verify_link.py "$RUNNER_TEMP/build-stock" "$NM"; then
-            echo "The link check passed an UNPATCHED build: it proves nothing. Stop." ; exit 1
-          fi
-          echo "Refused, as it must be." | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: The core is exactly the one the patch was made for
-        run: python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble"
+      - name: Both builds used only the pinned installation
+        run: |
+          set -euo pipefail
+          arduino-cli version
+          python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble" --build "$RUNNER_TEMP/build-h4"
+          python3 -B bench/h4/check_pins.py ~/.arduino15 "$RUNNER_TEMP/esp-nimble" --build "$RUNNER_TEMP/build-stock"
+
+      - name: Require the intended object and a valid negative control
+        run: |
+          set -euo pipefail
+          export NM="$HOME/.arduino15/packages/esp32/tools/esp-x32/2512/bin/xtensa-esp-elf-nm"
+          export PATCHED_BUILD="$RUNNER_TEMP/build-h4" STOCK_BUILD="$RUNNER_TEMP/build-stock"
+          export CANDIDATE="$RUNNER_TEMP/candidate"
+          bash bench/h4/gate.sh
+
+      - name: The gate itself stops when the two builds are swapped
+        run: |
+          set -euo pipefail
+          export NM="$HOME/.arduino15/packages/esp32/tools/esp-x32/2512/bin/xtensa-esp-elf-nm"
+          export CANDIDATE="$RUNNER_TEMP/candidate"
+          set +e
+          PATCHED_BUILD="$RUNNER_TEMP/build-stock" STOCK_BUILD="$RUNNER_TEMP/build-h4" bash bench/h4/gate.sh > "$RUNNER_TEMP/swapped.log" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/swapped.log"
+          if [[ "$code" != 1 ]] || ! grep -Fxq 'Unexpected NimBLE archive members' "$RUNNER_TEMP/swapped.log" || grep -Fq 'H4 link verified' "$RUNNER_TEMP/swapped.log"; then
+            echo "The gate did not stop for the expected reason when given an unpatched build as the patched one (exit $code). Stop." >&2
+            exit 1
+          fi
+          echo "Stopped for the expected reason, as it must."

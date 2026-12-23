@@ -57,16 +57,36 @@ what was changed.
 
 ## What the build proves on every change (workflow "Bench H4")
 
-1. The copied files are unchanged; the core, its libraries and the source are exactly the pinned ones.
+1. The copied files are unchanged. **Before anything is compiled:** the core, its library package and the
+   stack source are exactly the pinned ones, down to a digest of every file of the core (2,430 files) and of
+   the library package (6,939 files), the board configuration header the build selects, and the compiler
+   package's version.
 2. The guard's decisions without a radio: 35 cases from the app engineer and 5 from the firmware side, which
    include the exact request that got through in test 8. The real selector and result code from the pinned
    source are compiled into the test.
-3. The patched sketch compiles for the ESP32-S3.
-4. In the linked program the library's `ble_sm.c` is absent, the guard is present in the sketch's object, and
-   each of four functions is defined exactly once.
-5. The same link check **refuses** an unpatched build (so it cannot pass by accident).
+3. The patched sketch and an unpatched control both compile for the ESP32-S3, and every source file either
+   compile was given, and the Bluetooth library either link used, came from the pinned installation or the
+   build itself (nothing from a sketchbook or a cache stood in).
+4. `gate.sh`: in the patched program the library's `ble_sm.c` is absent, the guard is present in the sketch's
+   object, and each of four functions is defined exactly once; the unpatched control is refused, **for that
+   reason and no other**.
+5. The gate is then run with the two builds swapped and must stop.
 
-Any failure stops the build. Nothing is published and no built file is kept.
+Any failure stops the build. Every step runs with `pipefail`. Nothing is published and no built file is kept.
+
+**A fault this build had, for the record.** Its first version piped the link check into `tee` under GitHub's
+default shell, which reports the last command of a pipe: a failed link check would have shown as a pass. The
+results of that run were genuine (the log shows the check passing and the control refused for the right
+reason), but the gate was not. The app engineer found it, reproduced it and supplied `gate.sh`
+(`companion_ios` `ede343c`, `Docs/H4-build-gate.diff`); it is applied here unchanged, with the swap test added.
+
+**What the pins do not establish.** That the installation is the pinned one, yes; that every byte the compiler
+read was reviewed, no. The arduino-cli program and the contents of the compiler package are not pinned (only
+the compiler's version directory). The private headers of the stack come from the source checkout, and their
+match with the prebuilt library rests on the revision named in the package and its public headers matching,
+not on a comparison of the library's object code. **For a release:** pin arduino-cli and the compiler archive
+by digest too, run every check here on the toy's own build target, and record and deploy the tested image by
+its SHA-256 (two builds of the same sources differ in about 72 bytes of dates and digests).
 
 **What no build can prove:** that it works on a board. See the gates.
 
@@ -88,19 +108,29 @@ On the Mac that flashes the boards, from this repository's root, with a clean es
 pinned revision in `$NIMBLE`:
 
 ```bash
-set -eu
+set -euo pipefail
 OUT=$(mktemp -d)
+A15="$HOME/Library/Arduino15"
 CLI="/Applications/Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli"
-NM="$HOME/Library/Arduino15/packages/esp32/tools/esp-x32/2512/bin/xtensa-esp-elf-nm"
-python3 -B bench/h4/check_pins.py "$HOME/Library/Arduino15" "$NIMBLE"
-python3 -B bench/h4/check.py "$NIMBLE" && python3 -B bench/h4/more_cases.py "$NIMBLE"
+FQBN='esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc'
+export PATCHED_SM_SHA256=5c0bf5c07545b6499277f6585070eafd4c8828d7d84e72baf8f02c632e671f89
+python3 -B bench/h4/check_pins.py "$A15" "$NIMBLE"
+python3 -B bench/h4/check.py "$NIMBLE"
+python3 -B bench/h4/more_cases.py "$NIMBLE"
 python3 -B bench/h4/stage.py "$NIMBLE" bench/ble_bench/ble_bench.ino "$OUT/candidate"
 INC="-I$NIMBLE/nimble/host/src"
-"$CLI" compile --build-path "$OUT/build" \
-  --fqbn 'esp32:esp32:esp32s3:PSRAM=opi,FlashSize=16M,PartitionScheme=app3M_fat9M_16MB,CDCOnBoot=cdc,USBMode=hwcdc' \
+"$CLI" compile --build-path "$OUT/build" --fqbn "$FQBN" \
   --build-property "compiler.c.extra_flags=$INC" --build-property "compiler.cpp.extra_flags=$INC" "$OUT/candidate/ble_bench"
-python3 -B bench/h4/verify_link.py "$OUT/build" "$NM"
+"$CLI" compile --build-path "$OUT/stock" --fqbn "$FQBN" bench/ble_bench
+python3 -B bench/h4/check_pins.py "$A15" "$NIMBLE" --build "$OUT/build"
+python3 -B bench/h4/check_pins.py "$A15" "$NIMBLE" --build "$OUT/stock"
+NM="$A15/packages/esp32/tools/esp-x32/2512/bin/xtensa-esp-elf-nm" PATCHED_BUILD="$OUT/build" STOCK_BUILD="$OUT/stock" \
+  CANDIDATE="$OUT/candidate" bash bench/h4/gate.sh
+shasum -a 256 "$OUT/build/ble_bench.ino.bin"
 ```
+
+Each line stops the script if it fails. Flash `$OUT/build/ble_bench.ino.bin` and write down the SHA-256 the
+last line prints: a board is "the tested build" by that digest, not by its banner or its size.
 
 The Arduino IDE's Upload button cannot build this (it cannot be given the extra include path). The board must
 print **`bench 3.5 + H4-dev1`**; a board that prints `bench 3.5` has the unpatched sketch.
@@ -126,8 +156,14 @@ print **`bench 3.5 + H4-dev1`**; a board that prints `bench 3.5` has the unpatch
 ## Rollback
 
 - **A development board:** flash the unpatched `bench/ble_bench` (it prints `bench 3.5`), or the toy's own
-  firmware from this repository. Nothing the patch does is stored on the board.
-- **The toy, today:** nothing to roll back. No released firmware contains Bluetooth or this patch.
+  firmware from this repository. The unpatched bench sketch is a development control only, never a fallback
+  for a toy.
+- **What outlives the patch.** The patch is program code. **The owner's enrollment and the bonds are stored
+  outside it** (the settings store) and stay through a rollback, a re-upgrade and a power loss, unless erased
+  on purpose. So a rollback changes what the stack refuses, not who the owner is.
+- **The toy, today:** nothing to roll back. No released firmware contains Bluetooth or this patch. The last
+  release without Bluetooth (v0.11.19 today) and the USB recovery path are what a rollback returns to; both
+  are kept.
 - **The toy, once a release carries Bluetooth (requirements on that release, not yet built):**
   1. Bluetooth must be off unless switched on for that unit, and the toy must work fully without it, so that
      switching it off is always a safe first step.
@@ -136,12 +172,17 @@ print **`bench 3.5 + H4-dev1`**; a board that prints `bench 3.5` has the unpatch
   3. A unit that cannot update is restored over USB.
   4. If test 8 or H9 ever fails on a released build, Bluetooth is switched off on every unit first and
      investigated second.
+  5. **To be shown on a board before that release:** with Bluetooth switched off the unit neither advertises
+     nor accepts a link; after a rollback and a re-upgrade the saved owner is still the only owner, returns
+     without a code, and no one else has gained a bond.
 
 ## Where the files came from
 
 - `companion_h4.h`, `stage.py`, `check.py`, `model.h`, `cases.c`, `verify_link.py`: written by the app
-  engineer, copied **unchanged** from `companion_ios` commit `6d9a418` (`Bench/H4/`), pending that engineer's
-  agreement to their living here. Reviewed in `integration/H4_DEV1_REVIEW.md`.
+  engineer, copied **unchanged** from `companion_ios` commit `6d9a418` (`Bench/H4/`), with that engineer's
+  agreement (Dec 23, `companion_ios` `ede343c`): **this copy is the build source**; changes are reviewed and the
+  two repositories' hashes updated together. Reviewed in `integration/H4_DEV1_REVIEW.md`.
+- `gate.sh`: written by the app engineer (`companion_ios` `ede343c`, `Docs/H4-build-gate.diff`), applied unchanged.
 - `check_pins.py`, `more_cases.py`, `more_cases.c`, this file and the workflow: the firmware side.
 
 ## Internal, but in a public repository
