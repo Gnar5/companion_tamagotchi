@@ -3929,9 +3929,10 @@ void friendNoteSet(const char* text, unsigned long ms) {
   friendNoteUntil = millis() + ms;
 }
 
-void queueWave(int kind, unsigned long now) {
-  if (!friendN) return;
-  if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down!", 2500); return; }
+// One thing for the friend now selected goes in the queue and in the ledger, and the relay is called at once.
+// False: the queue is full, and it said so. (Shared by the things to send and, since v0.11.20, by visits.)
+bool outboxPut(int kind, unsigned long now) {
+  if (outboxN >= MAX_OUTBOX) { friendNoteSet("Slow down!", 2500); return false; }
   // Safe even while a request is running: that request only sends what was waiting when it began,
   // and this one goes on the next visit, straight after.
   strlcpy(outbox[outboxN].who, friends[friendSel].id, sizeof(outbox[0].who));
@@ -3941,6 +3942,11 @@ void queueWave(int kind, unsigned long now) {
   threadScroll = 0;
   friendNextAt = now;                                    // go now
   friendAskAt = now ? now : 1;
+  return true;
+}
+void queueWave(int kind, unsigned long now) {
+  if (!friendN) return;
+  if (!outboxPut(kind, now)) return;
   happened(EV_MSG_OUT, kind, friends[friendSel].id); hintDid(H_SEND);
   friendNoteSet("Sending...", 20000);
   sfxPoint();
@@ -4042,7 +4048,7 @@ unsigned long ownRemarkAt = 0, ownTryAt = 0, ownSoonAt = 0;
 bool travelNap = TRAVEL_NAP_DEFAULT;       // see "Naps"; key V
 const char* const EV_NAME[EV_KINDS] = { "", "met", "boop", "petting", "snack", "hop game", "best score", "ball", "hide and seek", "house visit",
   "dance", "dizzy", "grumpy", "trick", "message in", "message out", "woke from a nap", "morning", "bedtime", "plugged in", "level", "weather",
-  "named", "update", "birthday", "gotcha day", "holiday", "friend" };
+  "named", "update", "birthday", "gotcha day", "holiday", "friend", "went visiting", "had a visitor" };
 
 uint32_t diaryTime(bool& guess) {
   guess = !timeOK;
@@ -4342,6 +4348,17 @@ bool recentText(const Recent& r, char* out, size_t n) {
     case EV_TRICK:   strlcpy(out, "did a trick", n); break;
     case EV_MSG_IN:  friendForVoice(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "got %s from %s" : "got a %s from %s", MSG_NAME[mk], who); break;
     case EV_MSG_OUT: friendForVoice(r.who, who, sizeof(who)); snprintf(out, n, mk == MK_FLOWERS ? "sent %s %s" : "sent %s a %s", who, MSG_NAME[mk]); break;
+    // (v0.11.20) A visit, either way. Here the number is the thing that was left (a MsgKind), or -1 for nothing.
+    case EV_VISIT_OUT:
+      friendForVoice(r.who, who, sizeof(who));
+      if (r.a < 0 || r.a >= MK_COUNT) snprintf(out, n, "visited %s", who);
+      else snprintf(out, n, r.a == MK_FLOWERS ? "visited %s and left %s" : "visited %s and left a %s", who, MSG_NAME[r.a]);
+      break;
+    case EV_VISIT_IN:
+      friendForVoice(r.who, who, sizeof(who));
+      if (r.a < 0 || r.a >= MK_COUNT) snprintf(out, n, "%s came to visit", who);
+      else snprintf(out, n, r.a == MK_FLOWERS ? "%s visited and left %s" : "%s visited and left a %s", who, MSG_NAME[r.a]);
+      break;
     case EV_WOKE:    strlcpy(out, "woke up from a nap", n); break;
     case EV_MORNING: strlcpy(out, "woke up for the day", n); break;
     case EV_CHARGE:  strlcpy(out, "got plugged in to charge", n); break;
@@ -4357,7 +4374,7 @@ bool recentText(const Recent& r, char* out, size_t n) {
 bool ownRemarks(uint8_t kind) {
   return kind == EV_SNACK || kind == EV_GAME || kind == EV_BEST || kind == EV_HIDE || kind == EV_HOUSE || kind == EV_DANCE || kind == EV_DIZZY ||
          kind == EV_MSG_IN || kind == EV_MSG_OUT || kind == EV_WOKE || kind == EV_MORNING || kind == EV_CHARGE || kind == EV_LEVEL || kind == EV_TRICK ||
-         kind == EV_PET || kind == EV_BALL;
+         kind == EV_PET || kind == EV_BALL || kind == EV_VISIT_IN || kind == EV_VISIT_OUT;
 }
 
 void happened(uint8_t kind, int a, const char* who) {
@@ -4396,7 +4413,7 @@ void happened(uint8_t kind, int a, const char* who) {
     case EV_GAME:  tally = &d->plays; flag = DF_GAME; break;
     case EV_HIDE:  tally = &d->plays; flag = DF_HIDE; break;
     case EV_BALL: case EV_TRICK: tally = &d->plays; break;
-    case EV_MSG_IN: case EV_MSG_OUT: tally = &d->msgs; break;
+    case EV_MSG_IN: case EV_MSG_OUT: case EV_VISIT_IN: case EV_VISIT_OUT: tally = &d->msgs; break;   // (a visit is a message too)
     case EV_HOUSE: flag = DF_HOUSE; break;
     case EV_DANCE: flag = DF_DANCE; break;
     case EV_DIZZY: flag = DF_DIZZY; break;
@@ -4423,7 +4440,7 @@ void happened(uint8_t kind, int a, const char* who) {
     case EV_WX:                                          // the first time it sees each kind of weather
       if (a >= 0 && a < 16 && !(dCore.wxSeen & (1 << a))) { dCore.wxSeen |= (uint16_t)(1 << a); diaryNote(kind, (uint8_t)a, 0, t, guess); }
       break;
-    case EV_MSG_IN: {                                    // the first message from each friend
+    case EV_MSG_IN: case EV_VISIT_IN: {                  // the first message from each friend (a visit is one too)
       unsigned long id = who ? strtoul(who, nullptr, 16) : 0;
       if (id && !diaryHasNote(EV_FRIEND, (uint8_t)(id >> 16), (uint16_t)id)) diaryNote(EV_FRIEND, (uint8_t)(id >> 16), (uint16_t)id, t, guess);
       break;
@@ -4534,6 +4551,9 @@ const OwnLine OWN[] = {
   { OW_DAY, OD_WINTER, "Winter is cozy season." }, { OW_DAY, OD_SPRING, "Things are growing. Me too, maybe." },
   { OW_DAY, OD_SUMMER, "Long days. More time for sitting." }, { OW_DAY, OD_FALL, "The leaves are showing off." },
   { OW_DAY, OD_HEARTS, "Happy heart day. Here is a heart." }, { OW_DAY, OD_THANKS, "I am thankful for snacks. And you." }, { OW_DAY, OD_JULY4, "Happy 4th! I like the sparkly part." },
+  // (v0.11.20) after a visit, either way. New lines go here, at the end: the said-list keeps each line by its place.
+  { OW_AFTER, EV_VISIT_IN, "A visitor! I love visitors." }, { OW_AFTER, EV_VISIT_IN, "Somebody came all this way for me." },
+  { OW_AFTER, EV_VISIT_OUT, "I went visiting. I wiped my feet." }, { OW_AFTER, EV_VISIT_OUT, "What a nice house they have." },
 };
 #define OWN_N ((int)(sizeof(OWN) / sizeof(OWN[0])))
 static_assert(sizeof(OWN) / sizeof(OWN[0]) <= sizeof(ownSaid), "more lines than the said-list has room for");
@@ -4866,17 +4886,98 @@ void drawSay(unsigned long now) {
 void sfxSong() { beep(523, 120); beep(659, 120); beep(784, 120); beep(659, 120); beep(880, 240); }
 
 // ---- VISITS, part A (data): begin ----
-void queueVisit(int gift, unsigned long now) { (void)gift; (void)now; }
-void visitArrive(unsigned long now) { (void)now; }
-// ---- VISITS, part A (data): end ----
+// (v0.11.20) A visit, as the toy keeps and sends it. Nothing here draws a friend's room: that is part B.
+//  - The house card. Each sync tells the relay this unit's scene, hat and best hop score (friendSync), and the
+//    relay's answer carries a "c" line for each friend that has told it the same. A friend with a card can be
+//    visited; one without is on an older version, where a visit would show as a wave, so none is offered.
+//  - Going: queueVisit() is called once when the visitor leaves the friend's house. It is a message like any
+//    other, of kind MK_VISIT, or MK_VISIT_GIFT + the thing that was left.
+//  - One coming in: it flies in on the paper plane like any message, with a little house on it. When it lands
+//    the visitor is standing beside the house for eight seconds, there is a knock, the label says who, and the
+//    thing it left does what that thing always does.
+//  - The mail keeps a "Visit" row with the same little house, and the diary counts visits each way.
+void drawFriendCreature(const Friend& f, float cx, float gy, float s);   // (with the Friends screens, further down)
+#define VISITOR_MS 8000UL
+Friend visitor;                            // who is standing beside the house (a copy: the roster can change while it is there)
+unsigned long visitorUntil = 0;            // 0: nobody is
 
-// Something that came in, arriving on screen once the paper plane lands
-void waveArrive(unsigned long now) {
-  char who[28], msg[64];
-  friendLabel(waveNow.who, who, sizeof(who));
-  int kind = waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;   // a kind from a newer version shows as a wave
-  if (!waveNow.again) happened(EV_MSG_IN, kind, waveNow.who);   // (shown again from the envelope: it is not news twice)
-  snprintf(msg, sizeof(msg), "%s %s", who, MSG_GOT[kind]);
+// What a kind is called on a card of mail. A kind this version does not know is a wave, as it always was.
+const char* msgLabel(int kind) { return isVisit(kind) ? "Visit" : MSG_LABEL[kind >= 0 && kind < MK_COUNT ? kind : (int)MK_WAVE]; }
+// The picture for a visit: a little house with a door (the same size as the other pictures in drawMsgIcon)
+void drawVisitIcon(float x, float y) {
+  fRect(x + 3, y - 6, 2, 4, { 150, 84, 70 });                             // the chimney
+  fTri(x - 7, y, x + 7, y, x, y - 7, { 214, 96, 80 });                    // the roof
+  fRect(x - 5, y, 10, 6, { 250, 232, 190 });                              // the wall
+  fRect(x - 1, y + 2, 3, 4, { 126, 86, 60 });                             // the door
+}
+
+// A whole number from a line of the relay's answer, moving p past it. False: there is none there. (Not sscanf:
+// a number too long to hold must come out as a very large one, to be cut down to size, and never as a surprise.)
+static bool relayInt(const char*& p, long& v) {
+  while (*p == ' ') p++;
+  char* end = nullptr;
+  v = strtol(p, &end, 10);
+  if (end == p) return false;
+  p = end;
+  return true;
+}
+// "c <id> <scene> <level> <hat> <best>": the house card of a friend already in the list. Everything is cut down
+// to what this version can draw, so a card from a newer version is still a house it can show. A line that is
+// short, has letters where a number should be, or names nobody in the list changes nothing.
+bool cardLine(const char* l, Friend* list, int n) {
+  if (l[0] != 'c' || l[1] != ' ') return false;
+  const char* p = l + 2;
+  while (*p == ' ') p++;
+  char id[8]; size_t len = strcspn(p, " ");
+  if (!len || len >= sizeof(id)) return false;
+  memcpy(id, p, len); id[len] = 0;
+  p += len;
+  long v[4];
+  for (int i = 0; i < 4; i++) if (!relayInt(p, v[i]) || (*p && *p != ' ' && *p != '\r')) return false;
+  for (int i = 0; i < n; i++) {
+    if (strcmp(list[i].id, id) != 0) continue;
+    Friend& f = list[i];
+    f.scene = (uint8_t)(v[0] >= 0 && v[0] < (long)SC_COUNT ? v[0] : (long)SC_DESERT);   // a scene it has no art for: the first one
+    f.lv = (uint8_t)(v[1] < 1 ? 1 : (v[1] > 20 ? 20 : v[1]));
+    f.hat = (uint8_t)(v[2] >= 0 && v[2] < (long)HAT_END ? v[2] : (long)HAT_NONE);       // a hat it has no art for: none
+    f.best = (uint16_t)(v[3] < 0 ? 0 : (v[3] > 9999 ? 9999 : v[3]));
+    f.card = 1;
+    return true;
+  }
+  return false;
+}
+// "p <count>": how many friends are in the meeting place right now. False: not such a line, and here is untouched.
+bool hereLine(const char* l, int& here) {
+  if (l[0] != 'p' || l[1] != ' ') return false;
+  const char* p = l + 2;
+  long v = 0;
+  if (!relayInt(p, v) || (*p && *p != ' ' && *p != '\r')) return false;
+  here = (int)(v < 0 ? 0 : (v > MAX_FRIENDS ? MAX_FRIENDS : v));
+  return true;
+}
+// What this unit says of itself for its own card, added to every sync
+String cardFields() {
+  return String("&sc=") + String(scene % SC_COUNT) + "&ht=" + String(hatNow()) + "&bs=" + String((int)(bestScore > 9999 ? 9999 : bestScore));
+}
+
+// Leaving a friend's house: the visit goes to that friend as one message. gift: the thing left (a MsgKind), or -1.
+// Nothing goes to a friend without a card: its version would show it as a wave.
+void queueVisit(int gift, unsigned long now) {
+  if (!friendN || friendSel < 0 || friendSel >= friendN || !friends[friendSel].card) return;
+  int kind = visitKind(gift);
+  if (!outboxPut(kind, now)) return;
+  happened(EV_VISIT_OUT, visitGift(kind), friends[friendSel].id); hintDid(H_SEND);
+  friendNoteSet("Sending...", 20000);
+  sfxPoint();
+  playXp(PLAY_OTHER, 0.5f);                              // as for anything sent
+}
+
+// What a thing does when it gets here: its picture, its sound, and what it does for the creature's needs. Shared by
+// a message arriving and by what a visitor leaves. True: it was a song that came with a tune of its own, which has
+// been played, and title is that tune's name.
+bool msgEffect(int kind, const char* tune, char* title, size_t titleN, unsigned long now) {
+  bool written = false;
+  if (titleN) title[0] = 0;
   switch (kind) {                                        // the needs first, so a level-up label cannot hide who it is from
     case MK_HEART:
       gainNeed(needLove, 3.0f);
@@ -4906,10 +5007,9 @@ void waveArrive(unsigned long now) {
       break;
     case MK_SONG: {
       gainNeed(needFun, 2.0f);
-      char title[24] = "";
-      unsigned long ms = waveNow.tune[0] ? playTune(waveNow.tune, title, sizeof(title)) : 0;
+      unsigned long ms = tune && tune[0] ? playTune(tune, title, titleN) : 0;
       if (!ms) { sfxSong(); ms = 6000; }
-      else snprintf(msg, sizeof(msg), "%s: \"%s\"", who, title);
+      else written = true;
       danceUntil = heardUntil = now + (ms > 3000 ? ms : 3000);
       break;
     }
@@ -4919,12 +5019,85 @@ void waveArrive(unsigned long now) {
       sfxCatch();
       break;
   }
+  return written;
+}
+
+float visitorX() { return houseX() - 46; }               // beside the house, on the side the creature walks about on
+void sfxKnock() { beep(175, 45); beep(0, 110); beep(175, 45); }
+// It comes and it goes in a puff, if the world is what is on the glass (a puff must not turn up in the house or the hop game)
+void visitorPuff() {
+  if (ui == UI_WORLD && !gameOn) spawnFx(FX_PUFF, visitorX(), groundY(visitorX()) - 16, 0, -10, 0.5f, C_WHITE);
+}
+// Is the creature out in the world, free to mind its visitor?
+bool visitorSeen() { return ui == UI_WORLD && !gameOn && !hideState && !petInside && !petAsleep(); }
+// Its eight seconds are up, or another visitor takes its place: it goes
+void visitorLeave() {
+  if (!visitorUntil) return;
+  visitorUntil = 0;
+  visitorPuff();
+}
+// Every loop (from waveTick). While a visitor is there the creature, whenever it is standing still, looks at it
+// (after a fart it sulks with its back turned first, as it does to any fart).
+void visitorTick(unsigned long now) {
+  if (!visitorUntil) return;
+  if (now >= visitorUntil) { visitorLeave(); return; }
+  if (visitorSeen() && pet.mode == P_IDLE && now >= grumpyUntil) pet.dir = visitorX() >= pet.x ? 1 : -1;
+}
+// The visitor, standing beside the house. Called from the world's drawing, just before the creature itself is
+// drawn, so the creature walks in front of it. It only paints: when it comes and goes is kept by waveTick().
+void drawVisitor(unsigned long now) {
+  if (!visitorUntil || now >= visitorUntil || gameOn) return;          // (the hop game has the ground to itself)
+  float x = visitorX(), gy = groundY(x);
+  groundShadow(x, (visitor.pet % PK_COUNT == PK_SQUATCH ? 11.0f : 13.0f) * PET_SCALE, 3.0f);
+  drawFriendCreature(visitor, x, gy, PET_SCALE);
+}
+// waveNow is a visit (see waveArrive): who it was turns up beside the house, there is a knock, the label says who
+// came, and the thing it left does what that thing does when it comes as a message of its own. It is one moment
+// in the diary and one lot of XP, whatever was left; played again from the envelope it is neither.
+void visitArrive(unsigned long now) {
+  char who[28], msg[64], title[24];
+  friendLabel(waveNow.who, who, sizeof(who));
+  int gift = visitGift(waveNow.kind);
+  if (!waveNow.again) happened(EV_VISIT_IN, gift, waveNow.who);
+  snprintf(msg, sizeof(msg), "%s came to visit!", who);
+  visitorLeave();                                        // (one already standing there makes way)
+  for (int i = 0; i < friendN; i++) {                    // someone no longer in the group still came: there is just nobody to draw
+    if (strcmp(friends[i].id, waveNow.who) != 0) continue;
+    visitor = friends[i];
+    visitorUntil = now + VISITOR_MS;
+    visitorPuff();
+    // The visitor looks out over the ground the creature walks about on. If the creature is standing on that
+    // spot, or between it and the house, it walks round to the open side (as it walks to a tapped spot), so the
+    // two end up face to face and neither hides the other.
+    if (visitorSeen() && pet.x > visitorX() - 40) { gotoX = visitorX() - 46; gotoUntil = now + 5000; }
+    break;
+  }
+  sfxKnock();
+  if (gift >= 0) msgEffect(gift, "", title, sizeof(title), now);       // (a song left on a visit has no tune written for it: it plays its own)
+  else gainNeed(needLove, 2.0f);                         // nothing left: the company is the present
+  if (!waveNow.again) playXp(PLAY_OTHER, 1.0f);
+  showLabelFor(msg, 4000);
+  if (gift != MK_FART) startHop(12);
+  if (waveNow.react[0]) say(waveNow.react, 5500);
+}
+// ---- VISITS, part A (data): end ----
+
+// Something that came in, arriving on screen once the paper plane lands
+void waveArrive(unsigned long now) {
+  if (isVisit(waveNow.kind)) { visitArrive(now); return; }   // (v0.11.20) a visit is not shown as a wave: the visitor turns up
+  char who[28], msg[64], title[24];
+  friendLabel(waveNow.who, who, sizeof(who));
+  int kind = waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;   // a kind from a newer version shows as a wave
+  if (!waveNow.again) happened(EV_MSG_IN, kind, waveNow.who);   // (shown again from the envelope: it is not news twice)
+  snprintf(msg, sizeof(msg), "%s %s", who, MSG_GOT[kind]);
+  if (msgEffect(kind, waveNow.tune, title, sizeof(title), now)) snprintf(msg, sizeof(msg), "%s: \"%s\"", who, title);   // a song with a tune of its own: its name
   if (!waveNow.again) playXp(PLAY_OTHER, 1.0f);
   showLabelFor(msg, 4000);
   if (kind != MK_FART) startHop(12);
   if (waveNow.react[0]) say(waveNow.react, 5500);       // and what it thinks of it
 }
 void waveTick(float dt, unsigned long now) {
+  visitorTick(now);                                      // (v0.11.20) a visitor beside the house: its eight seconds, and the creature minding it
   if (waveT >= 0) {
     waveT += dt / 1.6f;
     if (waveT >= 1) { waveT = -1; waveArrive(now); }
@@ -4941,6 +5114,7 @@ void waveTick(float dt, unsigned long now) {
 
 // The little picture for each kind (ledger, Send grid, and riding on the paper plane)
 void drawMsgIcon(int kind, float x, float y) {
+  if (isVisit(kind)) { drawVisitIcon(x, y); return; }    // (v0.11.20) any visit, whatever it left: a little house
   switch (kind) {
     case MK_WAVE: {                                      // a waving hand
       Col skin = { 255, 206, 150 };
@@ -4980,7 +5154,9 @@ void drawWavePlane() {
   Col paper = { 250, 250, 252 }, fold = { 196, 204, 222 };
   fTri(x - 13, y - 5, x + 13, y, x - 13, y + 6, paper);              // a paper plane, nose first
   fTri(x - 13, y + 2, x + 13, y, x - 5, y + 10, fold);
-  if (waveNow.kind != MK_WAVE) drawMsgIcon(waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE, x - 21, y + 2);
+  // What rides on it: a visit's little house (v0.11.20), a thing's own picture, and nothing for a wave or a kind this version does not know
+  int rides = isVisit(waveNow.kind) || waveNow.kind < MK_COUNT ? (int)waveNow.kind : (int)MK_WAVE;
+  if (rides != MK_WAVE) drawMsgIcon(rides, x - 21, y + 2);
   for (int i = 1; i <= 4; i++) fRect(x - 16 - i * 6, y + 2 + sinf(waveT * 9 + i) * 2, 2, 2, blend(skyAt(y), C_WHITE, 0.6f));
 }
 // The envelope in the corner while something is unread. Tap it to open that thread.
@@ -5214,7 +5390,7 @@ void drawThread(unsigned long now) {
     bool mine = m.flags & MSG_MINE;
     bool waiting = mine && (m.flags & MSG_PENDING);      // not with the relay yet
     bool refused = waiting && relayRefusedLogged;        // and the relay said no
-    int kind = m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE;
+    int kind = isVisit(m.kind) || m.kind < MK_COUNT ? (int)m.kind : (int)MK_WAVE;   // (v0.11.20) a visit has a card of its own
     int y = MAIL_CARD_Y0 + (row + (total < THREAD_ROWS ? THREAD_ROWS - total : 0)) * MAIL_CARD_STEP;   // a short thread sits at the bottom
     int x = mine ? 55 : 35, mid = y + MAIL_CARD_H / 2;   // theirs to the left on cream, yours to the right on blue
     fRR(x, y, 150, MAIL_CARD_H, 12, mine ? (waiting ? Col{ 48, 60, 100 } : Col{ 64, 86, 140 }) : C_CREAM);   // darker while it waits to go
@@ -5223,7 +5399,8 @@ void drawThread(unsigned long now) {
     canvas.setFont(&fonts::FreeSansBold9pt7b);
     canvas.setTextDatum(middle_left);
     canvas.setTextColor(c565(mine ? C_WHITE : C_INK));
-    canvas.drawString(MSG_LABEL[kind], x + 38, mid + slideY);
+    canvas.drawString(msgLabel(kind), x + 38, mid + slideY);
+    if (visitGift(kind) >= 0) drawMsgIcon(visitGift(kind), x + 98, mid);   // (v0.11.20) what the visitor left, as a picture beside the word
     char age[8]; ageText(m.when, age, sizeof(age));
     if (refused) {                                       // the relay said no: a red "!" (it keeps trying)
       fCirc(x + 134, mid, 8, C_ALERT);
@@ -6924,6 +7101,7 @@ void friendSync() {
           "&lv=" + String(level) + "&up=" + String((unsigned long)(millis() / 60000UL)) +
           "&rs=" + urlEncode(String(startNote[0] ? startNote : resetWhy()));
   if (otaSkip.length()) body += "&sk=" + urlEncode(otaSkip);
+  body += cardFields();                                  // (v0.11.20) its house card: scene, hat, best hop score
   if (!voiceOn) body += "&tk=0";                         // talking is switched off on this unit: the relay writes nothing for it
   bool songOut = false;
   if (sending) {
@@ -6965,6 +7143,7 @@ void friendSync() {
   }
   relayWhy[0] = 0;
   int fN = 0, wN = 0, tiN = 0, tpN = 0, rN = 0;
+  int here = 0;                                          // (v0.11.20) friends in the meeting place: none, unless a "p" line says so
   netHum[0] = 0;
   unsigned int at = 0;
   while (at < text.length()) {                           // one line per friend ("f") and per wave ("w")
@@ -6980,6 +7159,11 @@ void friendSync() {
       f.pet = (uint8_t)(a & 15); f.pal = (uint8_t)(b & 15);
       strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
       f.pname[0] = 0;
+      f.card = f.scene = f.lv = f.hat = 0; f.best = 0;   // (v0.11.20) no house card until a "c" line brings one
+    } else if (l[0] == 'c' && l[1] == ' ') {             // a friend's house card; like "p", read whether talking is on or off
+      cardLine(l, netFriends, fN);
+    } else if (l[0] == 'p' && l[1] == ' ') {             // how many friends are in the meeting place
+      hereLine(l, here);
     } else if (l[0] == 'n' && l[1] == ' ' && sscanf(l, "n %7s %n", id, &used) >= 1 && used > 0) {   // a friend's creature's own name
       for (int i = 0; i < fN; i++) if (strcmp(netFriends[i].id, id) == 0) strlcpy(netFriends[i].pname, l + used, sizeof(netFriends[i].pname));
     } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld %n", id, &a, &age, &used) >= 2) {
@@ -7006,6 +7190,7 @@ void friendSync() {
   netIdleN = tiN; netTapN = tpN; netReactN = rN;
   netOutSent = sending;
   netFriendN = fN;
+  netMeetHere = here;                                    // (a sync that failed returned above, and leaves the last count alone)
   wantFriendResults = true;
   Serial.printf("  %d friend%s in the group, %d wave%s in, %d out.%s\n", fN, fN == 1 ? "" : "s", wN, wN == 1 ? "" : "s", sending,
                 (tiN || tpN || netHum[0]) ? " New things to say." : "");
@@ -7688,6 +7873,7 @@ void loop() {
   paceMark(PP_SCENE);
   drawObstacles();
   drawTreat();
+  drawVisitor(now);                                      // (v0.11.20, visits part A) a friend who came by, standing beside the house
   drawPet(now);
   drawBuddy();
   drawWavePlane();
