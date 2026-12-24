@@ -6700,6 +6700,11 @@ int tttCoreGot(TttGame& g, int kind, bool lower) {
     // First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
     // again). A move for a square that is already theirs, saying one or two squares fewer than are taken now
     // (modulo 4), is a move this toy already has, before or after its own answer to it: nothing changes.
+    // Which of the two it must be is known, and is asked: one fewer if they moved last, two if this toy has
+    // answered since. (Asked loosely, "one or two", two toys that start over across each other and then each
+    // take the square they took before swallow each other's moves as repeats, and each waits for the other for
+    // good: fourteen events with nothing lost and nothing sent twice, which the checks play. Asked this way those
+    // moves do not fit, and the game is called off on both toys.)
     if (g.sq[q] == TTT_THEIRS) {
       int n = tttCount(g, TTT_NONE);
       bool theyLast = (n & 1) ? g.first == TTT_THEIRS : g.first == TTT_MINE;   // (the one who moved first made the 1st, 3rd, 5th... move)

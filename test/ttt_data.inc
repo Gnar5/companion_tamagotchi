@@ -710,6 +710,14 @@ static void t_td_receive() {
     tdSync(); tdSync();
     CHECK(tttN == n0 && memcmp(&was, tdGame("BBBBBB"), sizeof(was)) == 0 && tdGame("ZZZZZZ") == nullptr && tdSideSame(s0, tdSide()) && g_relay.received.size() == got0 && tttOwedN == 0,
           "a game message from a unit that is not in the friends list is dropped (no game, no answer), and so is a number that only looks like a game kind once cut to a byte"); }
+  // the same move a second time (the friend's check-in timed out, and it sent its outbox again): ignored
+  { TttGame was = *tdGame("BBBBBB"); size_t got0 = g_relay.received.size();
+    g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(0, 4))); tdSync(); run(3000);
+    CHECK(memcmp(&was, tdGame("BBBBBB"), sizeof(was)) == 0 && g_relay.received.size() == got0 && tttOwedN == 0 && tdSideSame(s0, tdSide()), "their move arriving a second time changes nothing and calls for no VOID");
+    friendSel = 0; CHECK(tttPlay(0, millis()), "(this toy answers it)"); run(4000);
+    was = *tdGame("BBBBBB"); got0 = g_relay.received.size();
+    g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(0, 4))); tdSync(); run(3000);
+    CHECK(memcmp(&was, tdGame("BBBBBB"), sizeof(was)) == 0 && g_relay.received.size() == got0 && tttOwedN == 0, "nor when it arrives again after this toy has answered it"); }
   // a move that does not fit: VOID goes back, the game is off
   g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(3, 0))); tdSync(); run(3000);
   CHECK(tdIs("BBBBBB", ".........", TTT_NONE, TTT_PLAYING) && g_relay.received.back() == "BBBBBB:17" && tdGame("BBBBBB")->fresh == 1 && tttWaiting() == 0, "a move that does not fit: the game is cleared and VOID (17) goes back to them");
