@@ -14,7 +14,7 @@ This file is what the relay and the firmware agree on. Change it first, then the
 - The relay passes it on as a sixth number on that unit's `c` line: `c <id> <scene> <level> <hat> <best> <games>`.
   Firmware v0.11.20 and v0.11.21 read the first five and ignore the rest.
 - A toy offers the board only for a friend whose `c` line says 1 or more. So a move is never sent to a toy that
-  would not understand it.
+  would not understand it. The relay also refuses a game's message (kinds 15 to 63) for a unit whose latest `/sync` did not say `gm` of 1 or more: it is dropped, and uses up none of the sender's allowance.
 
 ## The messages
 

@@ -75,6 +75,9 @@
 // order it was sent. Two things are different for these kinds. They do not count against the 30 messages an hour:
 // they have an allowance of their own (GAMES_PER_HOUR), since a game is many small messages. And the voice is asked
 // nothing about them and says nothing about them, as for a visit.
+// A game's message is only taken for a unit that plays: one whose latest call said gm=1 or more. For any other unit
+// it is dropped as it comes in, so a toy on older firmware, which would show every one of them as a wave, is never
+// handed one, whoever sends it.
 
 const MAX_KIND = 63;
 const GAME_KIND = 15;       // kinds from this one up to MAX_KIND are a game's messages
@@ -105,6 +108,7 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS units (id TEXT PRIMARY KEY, key TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', pet INTEGER NOT NULL DEFAULT 0, pal INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, sent_at INTEGER NOT NULL DEFAULT 0, sent_n INTEGER NOT NULL DEFAULT 0, talk_day INTEGER NOT NULL DEFAULT 0, talk_n INTEGER NOT NULL DEFAULT 0)",
   "CREATE TABLE IF NOT EXISTS waves (n INTEGER PRIMARY KEY AUTOINCREMENT, dest TEXT NOT NULL, src TEXT NOT NULL, kind INTEGER NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL DEFAULT '')",
   "CREATE INDEX IF NOT EXISTS waves_dest ON waves (dest)",
+  "CREATE INDEX IF NOT EXISTS waves_at ON waves (at)",   // (added Dec 24, 2026: every check-in deletes what waited too long, by age)
   "CREATE TABLE IF NOT EXISTS lines (n INTEGER PRIMARY KEY AUTOINCREMENT, unit TEXT NOT NULL, at INTEGER NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS lines_unit ON lines (unit, n)",
   "CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL)",
@@ -605,6 +609,15 @@ export default {
     const outItems = (f.get("out") || "").split(",").filter(Boolean).slice(0, MAX_OUT);
     let sentAt = me.sent_at, sentN = me.sent_n, gameAt = me.game_at, gameN = me.game_n;
     let tookPlain = 0, tookGame = 0;                         // how many of each sort this call adds
+    // A game's message is only taken for a unit that plays (its latest call said gm=1 or more; a unit the relay has
+    // never seen does not play). Who plays is looked up once, and only when this call carries a game's message, so
+    // an ordinary check-in asks the database nothing more than it did.
+    let plays = null;
+    const isGame = (item) => { const k = /^[0-9A-Fa-f]{6}:\d{1,2}$/.test(item) ? parseInt(item.slice(7), 10) : -1; return k >= GAME_KIND && k <= MAX_KIND; };
+    if (outItems.some(isGame)) {
+      const playing = await db.prepare("SELECT id FROM units WHERE gm >= 1").all();
+      plays = new Set((playing.results || []).map((r) => r.id));
+    }
     if (outItems.length) {
       if (now - sentAt >= 3600) { sentAt = now; sentN = 0; }   // the hourly allowance starts over
       if (now - gameAt >= 3600) { gameAt = now; gameN = 0; }   // and so does the one for games, at its own time
@@ -615,6 +628,7 @@ export default {
         const game = kind >= GAME_KIND;
         if (game ? gameN >= GAMES_PER_HOUR : sentN >= MAX_PER_HOUR) continue;
         if (dest === unit || !group.includes(dest) || kind > MAX_KIND) continue;
+        if (game && !(plays && plays.has(dest))) continue;   // (dropped: it uses up none of the sender's allowance)
         outgoing.push({ dest, kind, data: "" });
         if (game) { gameN++; tookGame++; } else { sentN++; tookPlain++; }
       }

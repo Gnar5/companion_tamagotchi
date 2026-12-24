@@ -360,10 +360,14 @@ try {
 
   // Room for kinds of message that do not exist yet (up to 31 until Dec 24, 2026; up to 63 since, for games. The
   // checks for games are further down.)
+  r = await sync({ ...C, out: "BBBBBB:17,BBBBBB:31,BBBBBB:14" });
+  r = await sync(B);
+  check(JSON.stringify(wavesOf(r.text).map((l) => l.split(" ")[2])) === JSON.stringify(["14"]), "kinds from 15 up are a game's, and are not taken for a unit that has not said it plays: " + JSON.stringify(wavesOf(r.text)));
+  await sync({ ...B, gm: "1" });                                                  // (it says it plays)
   r = await sync({ ...C, out: "BBBBBB:17,BBBBBB:31,BBBBBB:32,BBBBBB:63,BBBBBB:64" });
   r = await sync(B);
   const future = r.text.split("\n").filter((l) => l.startsWith("w CCCCCC ")).map((l) => l.split(" ")[2]);
-  check(JSON.stringify(future) === JSON.stringify(["17", "31", "32", "63"]), "kinds up to 63 are passed on, and 64 is not: " + JSON.stringify(future));
+  check(JSON.stringify(future) === JSON.stringify(["17", "31", "32", "63"]), "for one that has, kinds up to 63 are passed on, and 64 is not: " + JSON.stringify(future));
 
   let last = "";
   for (let i = 0; i < 45; i++) last = (await sync({ ...B, wi: "2" })).text;
@@ -857,7 +861,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // passed on, in order; they have an hourly allowance of their own, and neither allowance touches the other; and
 // the voice has nothing to do with any of it.
 {
-  const G = clocked(NEW_RELAY, { GROUP: "BB0001,BB0002,BB0003,BB0004,BB0005,BB0006", TALK_UNITS: "BB0002,BB0003,BB0005" });
+  const G = clocked(NEW_RELAY, { GROUP: "BB0001,BB0002,BB0003,BB0004,BB0005,BB0006,BB0007", TALK_UNITS: "BB0002,BB0003,BB0005" });   // (BB0007 is in the group and never checks in)
   try {
     const db = await G.mf.getD1Database("DB");
     const U = (n, more) => ({ unit: "BB000" + n, key: "00000000000000b" + n, ...more });
@@ -953,9 +957,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     u = await rowOf("BB0004");
     check((await count("dest = 'BB0006'")) === 2 && u.gm === 0 && u.game_n === 1 && u.sent_n === 1, "the relay does not ask who is sending: a move from a unit that never said it can play is taken, and counted as a game's, all the same: " + JSON.stringify(u));
     // five a call, of every kind together
-    await G.sync({ ...jo, out: to("BB0004", [20, 21, 22, 23, 24, 25]) }, T + 30);
-    await G.sync({ ...jo, out: to("BB0004", [0, 26, 1, 27, 2, 3, 28]) }, T + 31);
-    got = (await db.prepare("SELECT kind FROM waves WHERE dest = 'BB0004' ORDER BY n").all()).results.map((x) => x.kind);
+    await G.sync({ ...jo, out: to("BB0006", [20, 21, 22, 23, 24, 25]) }, T + 30);
+    await G.sync({ ...jo, out: to("BB0006", [0, 26, 1, 27, 2, 3, 28]) }, T + 31);
+    got = (await db.prepare("SELECT kind FROM waves WHERE dest = 'BB0006' AND src = 'BB0002' ORDER BY n").all()).results.map((x) => x.kind);
     check(same(got, [20, 21, 22, 23, 24, 0, 26, 1, 27, 2]), "five messages a call are taken, a game's and others together: the sixth and seventh are not: " + got.join(" "));
     await db.prepare("DELETE FROM waves").run();
 
@@ -1000,71 +1004,116 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     ask = JSON.parse(await lastAsk());
     got = (await db.prepare("SELECT kind, data FROM waves WHERE dest = 'BB0006' ORDER BY n").all()).results.map((x) => [x.kind, x.data.split("|")[0]]);
     check(ask.want.songs === 1 && same(got, [[15, ""], [24, ""], [63, ""], [24, ""], [6, "Song 1"], [55, ""]]), "a song sent beside a move still gets its one tune, and the moves get none: " + JSON.stringify(got));
-    // A unit on older firmware should never be sent a game's message (a toy offers the board only for a friend
-    // whose c line says it plays). If it is, it is answered as it always was for a kind it does not know.
-    await G.sync({ ...otis, out: "BB0005:20,BB0005:40,BB0005:1,BB0001:17,BB0001:63" }, T + 2);
-    r = await G.sync(juni, T + 3);
-    check(same(wavesOf(r.text), ["w BB0006 20 1", "w BB0006 40 1", "w BB0006 1 1"]) && same(said(r.text), ["r BB0006 20 Ooh, a wave from a sasquatch!", "r BB0006 40 Ooh, a wave from a sasquatch!", "r BB0006 1 Ooh, a heart from a sasquatch!"]),
-          "older firmware with the voice, sent a game's message all the same: it gets the message and a line about a wave, as for any kind it does not know: " + JSON.stringify(r.text));
-    r = await G.sync(sam, T + 3);
-    check(r.text === samsAnswer + "w BB0006 17 1\nw BB0006 63 1\n", "older firmware without the voice: the message, and nothing else new: " + JSON.stringify(r.text));
+    await db.prepare("DELETE FROM waves").run();
+
+    // --- A game's message is only taken for a unit that plays ---
+    // A toy offers the board only for a friend whose c line says it plays. The relay holds to the same rule by
+    // itself: a game's message for a unit whose latest check-in did not say gm=1 or more is dropped as it comes in,
+    // whoever sends it, so a toy on older firmware (which would show it as a wave) is never handed one.
+    T += 100;
+    let before = await rowOf("BB0006");
+    r = await G.sync({ ...otis, out: "BB0005:20,BB0005:40,BB0005:1,BB0001:17,BB0001:63" }, T);   // to two units on older firmware
+    u = await rowOf("BB0006");
+    check(r.status === 200 && same((await db.prepare("SELECT dest, kind FROM waves ORDER BY n").all()).results, [{ dest: "BB0005", kind: 1 }]), "a game's messages for units on older firmware are not taken; the heart sent beside them is");
+    check(u.game_at === before.game_at && u.game_n === before.game_n && u.sent_n === before.sent_n + 1, "and they use up none of the sender's allowance for games: " + JSON.stringify([before, u]));
+    r = await G.sync(juni, T + 1);
+    check(same(wavesOf(r.text), ["w BB0006 1 1"]) && same(said(r.text), ["r BB0006 1 Ooh, a heart from a sasquatch!"]), "older firmware with the voice is handed the heart and its line, and nothing of the game: " + JSON.stringify(r.text));
+    r = await G.sync(sam, T + 1);
+    check(r.text === samsAnswer, "older firmware without the voice is handed nothing: its answer is the one it always got: " + JSON.stringify(r.text));
+    await G.sync({ ...jo, out: "BB0004:15,BB0004:24,BB0004:4,BB0007:20,BB0007:0" }, T + 2);       // to a unit on v0.11.21, and to one the relay has never seen
+    check(same((await db.prepare("SELECT dest, kind FROM waves ORDER BY n").all()).results, [{ dest: "BB0004", kind: 4 }, { dest: "BB0007", kind: 0 }]),
+          "nor are they taken for a unit with a card that does not say it plays, nor for one that has never checked in (a ball and a wave are, as ever)");
+    r = await G.sync(dex, T + 3);
+    check(same(wavesOf(r.text), ["w BB0002 4 1"]), "v0.11.21 is handed the ball and nothing of the game: " + JSON.stringify(wavesOf(r.text)));
+    for (const from of [sam, dex, juni, mari]) await G.sync({ ...from, out: "BB0001:20,BB0004:33,BB0005:55,BB0007:15,BB0001:16" }, T + 4);
+    check((await count("kind >= 15")) === 0, "whoever sends it: older firmware, v0.11.21, or a unit that plays");
+    wrong = [];
+    for (const bad of ["0", "16", "abc", ""]) {                        // what does not say "I play"
+      await G.sync({ ...otis, gm: bad }, T + 5);
+      await G.sync({ ...jo, out: "BB0006:20" }, T + 5);
+      if ((await count("kind >= 15")) !== 0) wrong.push(bad);
+    }
+    check(wrong.length === 0, "a unit that says gm=0, or a gm that is not one, does not play: " + JSON.stringify(wrong));
+    wrong = [];
+    for (const ok of ["1", "2", "15"]) {
+      await G.sync({ ...otis, gm: ok }, T + 6);
+      await db.prepare("DELETE FROM waves").run();
+      await G.sync({ ...jo, out: "BB0006:20" }, T + 6);
+      if ((await count("dest = 'BB0006' AND kind = 20")) !== 1) wrong.push(ok);
+    }
+    check(wrong.length === 0, "one that says gm=1 or more does: " + JSON.stringify(wrong));
+    await G.sync(otis, T + 7);                                          // (it takes that move, and says gm=1 again)
+    // It is the latest check-in that counts. What was already waiting when a unit stops saying it plays is left
+    // where it is and handed over as ever; nothing new is taken until it says so again.
+    await G.sync({ ...jo, out: "BB0006:15,BB0006:24" }, T + 8);
+    { const { gm: _, ...noLonger } = otis;
+      await G.sync({ ...jo, out: "BB0006:29" }, T + 9);
+      r = await G.sync(noLonger, T + 10);                               // (as if it went back to v0.11.21)
+      check(same(kindsOf(r.text), [15, 24, 29]), "a unit that stops saying it plays is still handed what was already waiting for it: " + JSON.stringify(wavesOf(r.text)));
+      await G.sync({ ...jo, out: "BB0006:33,BB0006:1" }, T + 11);
+      r = await G.sync(noLonger, T + 12);
+      check(same(kindsOf(r.text), [1]), "but nothing more of a game is taken for it: " + JSON.stringify(wavesOf(r.text))); }
+    await G.sync(otis, T + 13);
+    await G.sync({ ...jo, out: "BB0006:33" }, T + 14);
+    r = await G.sync(otis, T + 15);
+    check(same(kindsOf(r.text), [33]), "until it says it plays again: " + JSON.stringify(wavesOf(r.text)));
     await db.prepare("DELETE FROM waves").run();
 
     // --- Two allowances: 600 an hour for a game's messages, 30 an hour for the rest, and neither touches the other ---
     T += 4000;                                                           // (more than an hour on from everything above)
-    const T0 = T, was = await rowOf("BB0006");
+    const T0 = T, was = await rowOf("BB0006");                          // (everything here is sent to units that play)
     const plain = "src = 'BB0006' AND kind < 15", games = "src = 'BB0006' AND kind >= 15";
-    await G.sync({ ...otis, out: "BB0001:0" }, T0);
+    await G.sync({ ...otis, out: "BB0003:0" }, T0);
     u = await rowOf("BB0006");
-    check(u.sent_at === T0 && u.sent_n === 1 && u.game_at === was.game_at && u.game_n === was.game_n && was.game_n === 55, "a wave starts the hour of the 30, and leaves the count for games as it was: " + JSON.stringify(u));
-    await G.sync({ ...otis, out: to("BB0001", [20, 21, 22, 23, 24]) }, T0 + 100);
+    check(u.sent_at === T0 && u.sent_n === 1 && u.game_at === was.game_at && u.game_n === was.game_n && was.game_n === 51, "a wave starts the hour of the 30, and leaves the count for games as it was: " + JSON.stringify(u));
+    await G.sync({ ...otis, out: to("BB0003", [20, 21, 22, 23, 24]) }, T0 + 100);
     u = await rowOf("BB0006");
     check(u.game_at === T0 + 100 && u.game_n === 5 && u.sent_at === T0 && u.sent_n === 1, "a move starts the hour of the games, and leaves the hour and the count of the 30 as they were: " + JSON.stringify(u));
-    for (let i = 1; i < 120; i++) await G.sync({ ...otis, out: to("BB0001", [20, 29, 38, 47, 15 + (i % 49)]) }, T0 + 100 + i);
+    for (let i = 1; i < 120; i++) await G.sync({ ...otis, out: to("BB0003", [20, 29, 38, 47, 15 + (i % 49)]) }, T0 + 100 + i);
     u = await rowOf("BB0006");
     check((await count(games)) === 600 && u.game_n === 600, "600 of a game's messages in an hour are all taken: " + JSON.stringify(u));
-    r = await G.sync({ ...otis, out: "BB0001:20,BB0001:3,BB0001:55" }, T0 + 300);
+    r = await G.sync({ ...otis, out: "BB0003:20,BB0003:3,BB0003:55" }, T0 + 300);
     u = await rowOf("BB0006");
     check((await count(games)) === 600 && u.game_n === 600, "the 601st is dropped, and so is the 602nd");
     check(r.status === 200 && r.text.startsWith("ok\nf BB0001 3 1 Sam\n") && (await count(plain)) === 2 && u.sent_n === 2 && u.gm === 1, "and everything else in that call goes ahead: it is answered, and the flowers sent beside them are taken: " + JSON.stringify([r.text.slice(0, 30), u]));
-    await G.sync({ ...jo, out: "BB0001:20" }, T0 + 300);
+    await G.sync({ ...jo, out: "BB0003:20" }, T0 + 300);
     check((await count("src = 'BB0002' AND kind = 20")) === 1, "the allowance is each sender's own: another unit's move is taken");
-    for (let i = 0; i < 6; i++) await G.sync({ ...otis, out: to("BB0001", [0, 1, 2, 3, 4].slice(0, i < 5 ? 5 : 3)) }, T0 + 301 + i);
+    for (let i = 0; i < 6; i++) await G.sync({ ...otis, out: to("BB0003", [0, 1, 2, 3, 4].slice(0, i < 5 ? 5 : 3)) }, T0 + 301 + i);
     u = await rowOf("BB0006");
     check((await count(plain)) === 30 && u.sent_n === 30, "600 of a game's messages used up none of the 30: all 30 are still there to send: " + JSON.stringify(u));
-    await G.sync({ ...otis, out: "BB0001:1" }, T0 + 310);
+    await G.sync({ ...otis, out: "BB0003:1" }, T0 + 310);
     check((await count(plain)) === 30, "and a 31st is not taken, as ever");
-    await G.sync({ ...otis, out: "BB0001:0,BB0001:20" }, T0 + 3599);
+    await G.sync({ ...otis, out: "BB0003:0,BB0003:20" }, T0 + 3599);
     check((await count(plain)) === 30 && (await count(games)) === 600, "a second before the hour of the 30 is up, neither a wave nor a move is taken");
-    await G.sync({ ...otis, out: "BB0001:0,BB0001:20" }, T0 + 3600);
+    await G.sync({ ...otis, out: "BB0003:0,BB0003:20" }, T0 + 3600);
     u = await rowOf("BB0006");
     check((await count(plain)) === 31 && u.sent_at === T0 + 3600 && u.sent_n === 1, "an hour after the first wave, a wave is taken again: " + JSON.stringify(u));
     check((await count(games)) === 600 && u.game_at === T0 + 100 && u.game_n === 600, "but not the move beside it: the hour of the games began 100 seconds later: " + JSON.stringify(u));
-    await G.sync({ ...otis, out: "BB0001:20" }, T0 + 3699);
+    await G.sync({ ...otis, out: "BB0003:20" }, T0 + 3699);
     check((await count(games)) === 600, "nor a second before that hour is up");
-    await G.sync({ ...otis, out: "BB0001:20" }, T0 + 3700);
+    await G.sync({ ...otis, out: "BB0003:20" }, T0 + 3700);
     u = await rowOf("BB0006");
     check((await count(games)) === 601 && u.game_at === T0 + 3700 && u.game_n === 1 && u.sent_at === T0 + 3600 && u.sent_n === 1, "an hour after the first move, a move is taken again, and the hour of the 30 is left alone: " + JSON.stringify(u));
     // A move sent when the hour of the 30 is over does not start the next one: the next wave does
-    await G.sync({ ...otis, out: "BB0001:21" }, T0 + 7250);
+    await G.sync({ ...otis, out: "BB0003:21" }, T0 + 7250);
     u = await rowOf("BB0006");
     check(u.sent_at === T0 + 3600 && u.sent_n === 1 && u.game_n === 2, "a move sent after the hour of the 30 is over does not start the next one: " + JSON.stringify(u));
-    for (let i = 0; i < 6; i++) await G.sync({ ...otis, out: to("BB0001", [0, 1, 2, 3, 4]) }, T0 + 7300);
+    for (let i = 0; i < 6; i++) await G.sync({ ...otis, out: to("BB0003", [0, 1, 2, 3, 4]) }, T0 + 7300);
     u = await rowOf("BB0006");
     check((await count(plain)) === 61 && u.sent_at === T0 + 7300 && u.sent_n === 30, "the next wave does, and 30 are taken from then: " + JSON.stringify(u));
     check(u.game_at === T0 + 3700 && u.game_n === 2, "and those 30 leave the hour and the count of the games as they were, though that hour is just over: " + JSON.stringify(u));
-    await G.sync({ ...otis, out: "BB0001:0" }, T0 + 10850);
+    await G.sync({ ...otis, out: "BB0003:0" }, T0 + 10850);
     check((await count(plain)) === 61, "an hour after that move, but not yet an hour after that wave: a wave is not taken");
-    await G.sync({ ...otis, out: "BB0001:0" }, T0 + 10900);
+    await G.sync({ ...otis, out: "BB0003:0" }, T0 + 10900);
     check((await count(plain)) === 62, "an hour after that wave it is");
     // The 30 are the same 30 whatever is sent alongside; and with the 30 used up a game goes on
     await db.prepare("DELETE FROM waves").run();
     const T1 = T0 + 20000;
     const mine = "src = 'BB0003' AND kind < 15", moves = "src = 'BB0003' AND kind >= 15";
-    for (let i = 0; i < 10; i++) await G.sync({ ...mari, out: `BB0001:${(i * 3) % 6},BB0001:20,BB0001:${(i * 3 + 1) % 6},BB0001:24,BB0001:${(i * 3 + 2) % 6}` }, T1 + i);
+    for (let i = 0; i < 10; i++) await G.sync({ ...mari, out: `BB0006:${(i * 3) % 6},BB0006:20,BB0006:${(i * 3 + 1) % 6},BB0006:24,BB0006:${(i * 3 + 2) % 6}` }, T1 + i);
     u = await rowOf("BB0003");
     check((await count(mine)) === 30 && (await count(moves)) === 20 && u.sent_n === 30 && u.game_n === 20, "30 messages sent three at a time beside two moves each: all 30 and all 20 moves are taken: " + JSON.stringify(u));
-    await G.sync({ ...mari, out: "BB0001:0,BB0001:20,BB0001:1,BB0001:24" }, T1 + 10);
+    await G.sync({ ...mari, out: "BB0006:0,BB0006:20,BB0006:1,BB0006:24" }, T1 + 10);
     u = await rowOf("BB0003");
     check((await count(mine)) === 30 && u.sent_n === 30, "the 31st and 32nd are not taken, whatever is sent alongside: the 30 an hour are the 30 they always were");
     check((await count(moves)) === 22 && u.game_n === 22, "and with the 30 used up, the moves beside them are still taken: a game goes on: " + JSON.stringify(u));
@@ -1238,7 +1287,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // ---------- Firmware v0.11.18 to v0.11.21 gets the answers it got before games ----------
 // test/relay_before_games.js is the relay exactly as it was before games (src/index.js as deployed on Dec 23, 2026,
-// commit d2de827; the check below fails if a single byte of it changes). As in the section above, both relays are
+// commit 54b3b9e; the check below fails if a single byte of it changes). As in the section above, both relays are
 // run side by side: the old one first works alone, its database is copied to the new one as a deploy would find it
 // (with a unit standing in the meeting place at that moment), and from there every call is made to both, at the
 // same moment by the test's clock. What must hold:
@@ -1251,6 +1300,9 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 // game had never been played. Everything above must still hold, the two players' own answers must be the same but
 // for the w lines of the game, and the databases must still agree (the game's own messages aside). That is the
 // proof that a game changes nothing for anybody else, and nothing about the 30 messages an hour.
+// A unit that does not say it plays (older firmware, v0.11.20, v0.11.21) is never handed a game's message: every
+// answer compared here is also searched for one. And at the end the old relay is run on the new relay's database,
+// as a rollback would leave it.
 {
   const { createHash } = await import("node:crypto");
   const oldSource = readFileSync(new URL("./relay_before_games.js", import.meta.url));
@@ -1314,6 +1366,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     const both = async (path, fields, now, what, more) => {
       const a = await Old.call(path, fields, now, more), b = await New.call(path, fields, now, more);
       let mine = b.text;
+      if (b.text.split("\n").some(isGameLine)) differ.push([what, "a game's message was handed over outside a game", b]);
       if (path === "/sync" && hasCard(fields)) { stat.card++; sixNumbers(what, b); mine = noSixth(b.text); note("card", b.text); }
       else if (path === "/sync") { stat.plain++; note("plain", b.text); }
       else if (path === "/meet") { stat.meet++; mLines += b.text.split("\n").filter((l) => l.startsWith("m ")).length; }
@@ -1359,6 +1412,8 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     check(same((await newDb.prepare(`SELECT ${oldColumns.join(", ")} FROM units ORDER BY id`).all()).results, unitsAsLeft), "every row already there is as it was");
     const fresh = (await newDb.prepare("SELECT gm, game_at, game_n FROM units ORDER BY id").all()).results;
     check(fresh.length === 7 && fresh.every((x) => same(x, { gm: 0, game_at: 0, game_n: 0 })), "and no unit plays until it says so");
+    const indexes = async (db) => (await db.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'waves' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()).results.map((x) => x.name);
+    check(same(await indexes(oldDb), ["waves_dest"]) && same(await indexes(newDb), ["waves_at", "waves_dest"]), "and the index for the clean-up by age, at that first call: " + JSON.stringify([await indexes(oldDb), await indexes(newDb)]));
 
     // --- Nobody plays yet. Every call is the same call to both. ---
     r = await both("/meet", { ...who(remy), x: "9", e: "0", n: "0" }, T + 5, "the meeting place straight after the deploy");
@@ -1527,17 +1582,74 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     await both("/sync", { ...wren, tk: undefined, pn: "Moss" }, T + 16 * 86400 + 2, "talking switched back on");
     T += 17 * 86400;
 
-    // --- One corner: older firmware is sent a game's message all the same ---
-    // A toy offers the board only for a friend whose c line says it plays, so this should not happen. If it does:
-    // kinds 15 to 31 were passed on before games too, so here both relays are given the very same calls, and what
-    // older firmware is answered must be the same, byte for byte (the message, shown as a wave, and for a unit with
-    // the voice a line about a wave). Only the sender's allowance is counted differently, and it is not compared.
-    await Old.sync({ ...plays(remy), out: `${SAM}:20,${SAM}:17,${WREN}:24,${SAM}:1,${AVERY}:31` }, T);
-    await New.sync({ ...plays(remy), out: `${SAM}:20,${SAM}:17,${WREN}:24,${SAM}:1,${AVERY}:31` }, T);
-    r = await both("/sync", sam, T + 1, "older firmware with the voice is sent a game's messages");
-    check(same(kindsOf(r.text), [20, 17, 1]) && r.text.includes("r 0A9B8C 20 Ooh, a wave from a kitten!\n") && r.text.includes("r 0A9B8C 1 Ooh, a heart from a kitten!\n"), "(older firmware shows a game's message as a wave and is given a line about a wave, as for any kind it does not know: " + JSON.stringify(r.text) + ")");
-    await both("/sync", wren, T + 1, "older firmware, talking off, is sent a game's message");
-    await both("/sync", { ...avery, wi: "1" }, T + 1, "older firmware from before v0.11 is sent a game's message");
+    // --- A game's message for a unit that does not play ---
+    // A toy offers the board only for a friend whose c line says it plays, so this should not happen. If it does,
+    // the relay does not take the message. So here too the old relay is given the same calls without the game's
+    // messages, and what a unit that does not play is answered must be the same, byte for byte: nothing of a game
+    // reaches older firmware, v0.11.20 or v0.11.21, whoever sends it.
+    const tally = async () => (await newDb.prepare("SELECT id, game_at, game_n FROM units ORDER BY id").all()).results;
+    const tallyBefore = await tally();
+    await playing({ ...sam, out: `${AVERY}:20,${JUNI}:55,${WREN}:2,${OTIS}:15` }, T, "older firmware sends a game's messages (it cannot really)");
+    await playing({ ...plays(remy), out: `${SAM}:20,${SAM}:17,${WREN}:24,${SAM}:1,${AVERY}:31` }, T, "a player sends a game's messages to older firmware");
+    await playing({ ...plays(pia), out: `${JUNI}:20,${OTIS}:63,${JUNI}:3,${AVERY}:15,${OTIS}:24` }, T, "and to v0.11.20 and v0.11.21");
+    await playing({ ...otis, out: `${JUNI}:24,${SAM}:15,${JUNI}:4` }, T, "v0.11.21 sends a game's messages (it cannot really)");
+    check((await newDb.prepare("SELECT COUNT(*) AS n FROM waves WHERE kind >= 15").first()).n === 0 && same(await tally(), tallyBefore), "(none of them is taken on the new relay, and none is counted against its sender)");
+    r = await both("/sync", sam, T + 1, "older firmware with the voice was sent a game's messages and a heart");
+    check(same(kindsOf(r.text), [1]) && same(r.text.split("\n").filter((l) => l.startsWith("r ")), ["r 0A9B8C 1 Ooh, a heart from a kitten!"]), "(older firmware is handed the heart and its line, and nothing of the game: " + JSON.stringify(r.text) + ")");
+    r = await both("/sync", wren, T + 1, "older firmware, talking off, was sent a game's message and a fart");
+    check(same(kindsOf(r.text), [2]), "(the fart only: " + JSON.stringify(wavesOf(r.text)) + ")");
+    r = await both("/sync", { ...avery, wi: "1" }, T + 1, "older firmware from before v0.11 was sent a game's messages");
+    check(kindsOf(r.text).length === 0, "(nothing at all: " + JSON.stringify(wavesOf(r.text)) + ")");
+    r = await both("/sync", juni, T + 1, "v0.11.20 was sent a game's messages, flowers and a ball");
+    check(same(kindsOf(r.text), [3, 4]), "(v0.11.20 is handed the flowers and the ball: " + JSON.stringify(wavesOf(r.text)) + ")");
+    r = await both("/sync", otis, T + 1, "v0.11.21 was sent a game's messages");
+    check(kindsOf(r.text).length === 0, "(and v0.11.21 nothing: " + JSON.stringify(wavesOf(r.text)) + ")");
+    await sameDatabases("at the end");
+
+    // --- Going back ---
+    // npx wrangler rollback puts the relay as it was before games on the database the new relay has been using: three
+    // more columns and one more index. Run that way, beside the old relay that never left, it must give the same
+    // answers. And the new relay, started afresh on that same database, makes its tables and indexes a second time:
+    // that must change nothing either. (Calls that do not ask the stand-in model: its made-up words depend on how
+    // many times each copy has been asked.)
+    const copyOf = async (from, relay) => {
+      const X = clocked(relay, bindings), to = await X.mf.getD1Database("DB");
+      const made = (await from.prepare("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'd1_%' ORDER BY type DESC").all()).results;
+      for (const m of made) await to.prepare(m.sql).run();
+      for (const m of made.filter((x) => x.type === "table")) for (const row of (await from.prepare(`SELECT * FROM ${m.name}`).all()).results) {
+        const cols = Object.keys(row);
+        await to.prepare(`INSERT INTO ${m.name} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`).bind(...cols.map((c) => row[c])).run();
+      }
+      return { ...X, db: to };
+    };
+    const Back = await copyOf(newDb, "test/relay_before_games.js"), Again = await copyOf(newDb, NEW_RELAY);
+    try {
+      check(same(await indexes(Back.db), ["waves_at", "waves_dest"]) && (await Back.db.prepare("PRAGMA table_info(units)").all()).results.some((x) => x.name === "game_n"), "(the old relay is put back on a database with the new index and the new columns)");
+      const wrongBack = [], wrongAgain = [];
+      const three = async (path, fields, now, what) => {
+        const a = await Old.call(path, fields, now), b = await Back.call(path, fields, now), c = await Again.call(path, fields, now), d = await New.call(path, fields, now);
+        if (a.status !== b.status || a.text !== b.text) wrongBack.push([what, a, b]);
+        if (c.status !== d.status || c.text !== d.text) wrongAgain.push([what, c, d]);
+        return b;
+      };
+      T += 100;
+      await three("/meet", "unit=000000&key=0000000000000000", T, "the README's check");
+      await three("/sync", { ...wren, out: `${OTIS}:1,${REMY}:9,${OTIS}:14` }, T + 1, "older firmware, talking off, sends a heart and two visits");
+      r = await three("/sync", otis, T + 2, "v0.11.21 collects them");
+      check(same(kindsOf(r.text), [1, 14]), "(put back, the old relay passes messages on: " + JSON.stringify(wavesOf(r.text)) + ")");
+      await three("/sync", plays(remy), T + 2, "v0.11.22 checks in");
+      await three("/meet", { ...who(otis), x: "33", e: "2", n: "8" }, T + 3, "/meet");
+      r = await three("/meet", { ...who(remy), x: "44", e: "0", n: "1" }, T + 4, "/meet");
+      check(r.text === "ok\nm 0B1A2D 1 5 0 33 2 8 1\n", "(and the meeting place works: " + JSON.stringify(r.text) + ")");
+      await three("/sync", wren, T + 5, "older firmware, a friend in the meeting place");
+      await three("/sync", { ...otis, out: `${WREN}:0` }, T + 15 * 86400, "fifteen days on (the clean-up by age runs with the index there)");
+      r = await three("/sync", wren, T + 15 * 86400 + 1, "a wave arrives");
+      check(same(kindsOf(r.text), [0]), "(messages still come and go fifteen days on: " + JSON.stringify(wavesOf(r.text)) + ")");
+      check(wrongBack.length === 0, "put back on the new relay's database, the old relay answers as the old relay that never left: " + JSON.stringify(wrongBack));
+      check(wrongAgain.length === 0 && same(await indexes(Again.db), ["waves_at", "waves_dest"]), "and the new relay, making its tables and indexes a second time on a database that has them, answers as before: " + JSON.stringify(wrongAgain));
+    } finally {
+      await Back.mf.dispose(); await Again.mf.dispose();
+    }
 
     check(differ.length === 0, `firmware v0.11.18 to v0.11.21 gets the old answers (${JSON.stringify(stat)}); these differ: ` + JSON.stringify(differ));
     check(stat.plain >= 50 && ["f", "n", "w", "t", "h", "r"].every((c) => seen.plain.includes(c)) && !/[cpm]/.test(seen.plain), `(a) ${stat.plain} check-ins without a scene, byte for byte: every kind of line older firmware knows, and no other (${seen.plain})`);
