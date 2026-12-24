@@ -6626,6 +6626,13 @@ uint8_t tttSeen[9];                    // the squares as the last look had them:
 uint8_t tttSeenOver = TTT_PLAYING;     // and how the game stood
 unsigned long tttSignAt = 0;           // in the world: since when the small picture has been there (0: it is not)
 
+// (Said ahead of themselves, as everything is here that takes a game: the Arduino IDE writes its own line of this
+// kind for any function that has none, and puts it near the top of the sketch, where a TttGame is not yet known.)
+static inline int tttSq(const TttGame* g, int q);
+static inline int tttEnded(const TttGame* g);
+static inline int tttMove(const TttGame* g);
+void tttLook(const TttGame* g);
+
 // A game's squares and its end, whatever bytes are in it: anything that is not one of the values there are counts as
 // an empty square, or as a game still going
 static inline int tttSq(const TttGame* g, int q) {
@@ -6694,7 +6701,8 @@ bool tttSignShown() {
 }
 // However the board was left (a card opened over it by a serial key, anything that only changed the screen), part A
 // must stop asking the relay every few seconds. Every way out that is meant goes through leaveTtt(); this catches
-// the rest, from the world's drawing and from the taps of the screens that draw no world.
+// the rest. It is asked from the world's drawing, which every screen that can come up over the board goes through
+// (the menu and the cards are drawn over the world), and from a tap in the world.
 static inline void tttWatch() { if (tttOpen && ui != UI_TTT) tttOpen = false; }
 void drawTttSign(unsigned long now) {
   tttWatch();

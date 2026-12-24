@@ -606,6 +606,16 @@ static void t_tscr_ways_out() {
   friendsPick(FR_TTT);
   holdAt(30, 120, 1100);
   CHECK(ui == UI_MENU && !tttOpen, "a long hold: the menu, and the board is shut");
+  // each way out asked outright, and looked at before another picture is drawn (a picture of the world would shut
+  // a board left open, and hide a way out that forgot to)
+  vscrPage(0); friendsPick(FR_TTT); CHECK(ui == UI_TTT && tttOpen, "(there again)");
+  leaveTtt(millis()); CHECK(ui == UI_FRIENDS && !tttOpen, "leaveTtt itself shuts the board, there and then");
+  friendsPick(FR_TTT); tttTap(88, 192, millis()); CHECK(ui == UI_FRIENDS && !tttOpen, "so does the arrow,");
+  friendsPick(FR_TTT); pwrTap(millis()); CHECK(ui == UI_FRIENDS && !tttOpen, "the PWR button,");
+  friendsPick(FR_TTT); onSwipe(0, 80, 200, millis()); CHECK(ui == UI_FRIENDS && !tttOpen, "a swipe down,");
+  friendsPick(FR_TTT); onLongPress(millis()); CHECK(ui == UI_MENU && !tttOpen, "and a long hold");
+  vscrPage(0); friendsPick(FR_TTT); CHECK(ui == UI_TTT && tttOpen, "(there again)");
+  uiUntil = millis() - 1; leaveTtt(millis()); CHECK(ui == UI_WORLD && !tttOpen, "and its time being up");
   ui = UI_WORLD; run(200);
   // from the world's picture
   { TttGame* g = tscrFor(TSCR_A, false); g->fresh = 1; }
@@ -802,6 +812,9 @@ static void t_tscr_sign() {
   houseTapAt(); run(500); CHECK(ui == UI_HOUSE && !shown(), "not indoors"); ui = UI_WORLD; run(2500);
   parkPet(120);
   hideState = 1; CHECK(!tttSignShown(), "not during hide and seek"); hideState = 0;
+  { bool in0 = petInside; petInside = true; CHECK(!tttSignShown(), "not while the creature is in its house"); petInside = in0; }
+  { auto m0 = pet.mode; pet.mode = P_SLEEP; CHECK(petAsleep() && !petInside && !tttSignShown(), "not while it is asleep, wherever it has dropped off"); pet.mode = m0; }
+  { const char* url0 = relayUrl; relayUrl = ""; CHECK(!tttSignShown(), "not without a relay"); relayUrl = url0; }
   friends[0].games = 0; CHECK(!shown() && !tscrSignSeen(), "not when that friend can no longer play: the sky is as it was"); friends[0].games = 1;
   { int n0 = friendN; friendN = 0; CHECK(!tttSignShown(), "not when the friend is no longer in the list"); friendN = n0; }
   CHECK(shown(), "(there again)");
