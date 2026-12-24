@@ -6904,6 +6904,7 @@ void tttLoad() {
   tttN = 0; tttOwedN = 0; tttQueued = 0; tttStamp = 0;
   memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed));
   if (!TTT_ON) return;
+  if (!prefs.isKey("ttt")) return;                       // (nothing saved yet: no game has been played on this toy)
   size_t have = prefs.getBytesLength("ttt");
   uint8_t buf[TTT_SAVE_MAX];
   if (have < 3 || have > sizeof(buf) || prefs.getBytes("ttt", buf, have) != have) return;
