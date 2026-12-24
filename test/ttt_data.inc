@@ -1396,13 +1396,13 @@ static void t_td_radio_switch() {
   ui = UI_TTT; tttOpen = true; tdKeepOpen();
   tr.begin();
   bool up = true;
-  for (int i = 0; i < 200; i++) { tdKeepOpen(); tr.go(100); if (!WiFi.on) up = false; }
+  { unsigned long e = millis() + 20000; while (millis() < e) { tdKeepOpen(); tr.go(1); if (!WiFi.on || !wifiBusy) up = false; } }   // (looked at after every single loop)
   CHECK(!meetOpen && g_meet.byes == 1 && g_meet.bodies.size() == m0 + 1, "from the meeting place straight to the board: the place gets its goodbye, once, and no more looks");
   CHECK(up && tdTimes(tr.text).size() >= 4, "the radio never goes off in between, and the board's check-ins come every four seconds");
   // and straight back
   tttOpen = false; ui = UI_WORLD; enterMeet(millis());
   tr.begin(); up = true;
-  for (int i = 0; i < 200; i++) { meetKeepOpen(); tr.go(100); if (!WiFi.on) up = false; }
+  { unsigned long e = millis() + 20000; while (millis() < e) { meetKeepOpen(); tr.go(1); if (!WiFi.on || !wifiBusy) up = false; } }
   CHECK(meetOpen && up && meetCount(tr.text, 'M') >= 4 && meetCount(tr.text, 'S') <= 1, "from the board straight to the meeting place: looks every four seconds, the check-ins back to their minute, the radio up throughout");
   leaveMeet(millis());
   run(45000);
@@ -1413,7 +1413,7 @@ static void t_td_radio_switch() {
     CHECK(netJob == 1 && netMeetJob, "(a look is in the air)");
     ui = UI_TTT; tttOpen = true; tdKeepOpen(); }
   tr.begin(); up = true;
-  for (int i = 0; i < 150; i++) { tdKeepOpen(); tr.go(100); if (!WiFi.on) up = false; }
+  { unsigned long e = millis() + 15000; while (millis() < e) { tdKeepOpen(); tr.go(1); if (!WiFi.on || !wifiBusy) up = false; } }
   CHECK(up && !meetOpen && tdTimes(tr.text).size() >= 3 && wifiBusy, "the board opened while a look was in the air: that look comes back, the goodbye goes, and the board has the radio");
   tdShut(); run(45000);
   CHECK(tdRadioOff() && !meetByeOwed && !meetHeld, "and shut: off, nothing held");
