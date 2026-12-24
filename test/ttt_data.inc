@@ -639,6 +639,17 @@ static void t_td_alongside() {
     // the relay takes only what was waiting when the request began: here, both
     sim::wifiInRange = true; friendNextAt = millis(); run(30000);
     CHECK(outboxN == 0 && !(msgLog[m0].flags & MSG_PENDING) && msgLogN == m0 + 1, "a wave behind a move in the queue is marked as gone when both went"); }
+  // a wave tapped while a request that carries only a move is in the air: the relay took the move, not the wave
+  // (the answer is handed over here as the internet task hands it over, saying one thing was taken)
+  { tttArrive("BBBBBB", tdMoveKind(0, 5), millis());                       // (their move: this toy's turn again)
+    CHECK(tttPlay(6, millis()), "(a move)");
+    int m0 = msgLogN; queueWave(MK_HEART, millis());
+    memcpy(netFriends, friends, sizeof(Friend) * friendN); netFriendN = friendN; netInboxN = 0; netTttN = 0; netTttLostN = 0; netOutSent = 1;
+    friendResults(millis());
+    CHECK(msgLogN == m0 + 1 && (msgLog[m0].flags & MSG_PENDING) && outboxN == 1 && outbox[0].kind == MK_HEART && tttOwedN == 0 && tttQueued == 0,
+          "a move the relay took does not mark a wave behind it as gone: the wave is still owed, and still in the queue");
+    run(4000);
+    CHECK(!(msgLog[m0].flags & MSG_PENDING) && outboxN == 0 && g_relay.received.back() == "BBBBBB:1", "and goes with the next request"); }
   // a request that takes a move only: no Sent! for it
   { friendNoteSet("", 0); friendNote[0] = 0;
     g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(1, 3)));            // (does not fit: VOID goes back)
@@ -1015,9 +1026,10 @@ static void t_td_radio_pace() {
   run(300);
   { unsigned long t0 = millis(); while (millis() - t0 < 5000 && !tdRadioOff()) run(50);
     CHECK(tdRadioOff() && millis() - t0 <= 2500, "the board shut: the radio is off as soon as the request that was running is back"); }
+  size_t n0 = (size_t)tr.n;
   tr.go(44000);
   CHECK(tdRadioOff() && !tttWantsRadio(), "45 seconds after it shut the radio is off, with nothing left held");
-  CHECK(tr.n <= 1, "and at most the one request that was running came in that time");
+  CHECK(n0 <= 1 && (size_t)tr.n == n0, "and once the request that was running is back, no other is made in that time: the radio is not switched on again for one last four-second turn");
   tr.begin(); tr.go(200000);
   s = tdTimes(tr.text);
   bool minute = s.size() == 3 || s.size() == 4;
