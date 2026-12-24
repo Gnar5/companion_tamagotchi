@@ -57,10 +57,18 @@ one who moves first. It may send its first move straight after.
   number's stands, as above.
 - Otherwise: clear my board; they move first.
 
-**Receiving a `MOVE`.** It fits if a game with them is going, it is their turn, the square is empty, and the
-number of squares taken on my board, modulo 4, equals the move's s. If it fits, they take the square. If it does
-not fit, my board and theirs have come apart (a message was lost, or we both started at once in an unlucky
-order): I clear my game with them and send `VOID`.
+**Receiving a `MOVE`.**
+- First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
+  again). A move for a square that is already theirs, whose s is one or two less, modulo 4, than the number of
+  squares now taken on my board, is a move I already have: I ignore it and nothing changes.
+- Otherwise it fits if a game with them is going, it is their turn, the square is empty, and the number of
+  squares taken on my board, modulo 4, equals the move's s. If it fits, they take the square.
+- If it does not fit, my board and theirs have come apart (a message was lost, or we both started at once in an
+  unlucky order): I clear my game with them and send `VOID`.
+
+**What the relay does not promise.** It hands a message over once and does not wait to hear that it arrived. An
+answer lost on the way loses the messages in it; a check-in that timed out can deliver its messages twice. The
+rules above turn the first into a game called off on both toys, and make the second harmless for moves.
 
 **Receiving `VOID`.** Clear my game with them. Either of us can start a new one.
 
