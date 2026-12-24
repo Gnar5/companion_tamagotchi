@@ -121,8 +121,9 @@ npx wrangler deploy
 ```
 
 Nothing is run on the database by hand. At the first call the new relay answers it adds three columns to the
-`units` table by itself: `gm`, `game_at` and `game_n`. Every row already there is kept as it is. No setting
-changes, and the API key stays as it is.
+`units` table by itself (`gm`, `game_at` and `game_n`) and one index to the `waves` table (`waves_at`, for the
+clean-up of messages that waited too long). Every row already there is kept as it is. No setting changes, and
+the API key stays as it is.
 
 Then check, from the same Terminal:
 
@@ -134,11 +135,12 @@ npx wrangler d1 execute companion-relay --remote --command "SELECT id, name, fw,
 
 - The first says `companion relay ok` and the second `err not in the group`, as before. Neither tells the new
   relay from the old one, but the second makes the new relay add its columns there and then.
-- The third is the one that tells them apart. On the new relay it lists every unit, with `gm` and `game_n`
-  at 0 until a unit on v0.11.22 checks in. If it says `no such column: gm`, the relay that answered the
-  second command was still the old one.
+- The third is the one that tells them apart. On the new relay it lists every unit. `gm` is 0 until a unit
+  on v0.11.22 checks in, and `game_n` is 0 until that unit sends a game's message. If it says
+  `no such column: gm`, the relay that answered the second command was still the old one.
 
-To go back: `npx wrangler rollback`, as above. The three columns can stay.
+To go back: `npx wrangler rollback`, as above. The three columns and the index can stay: the old relay works
+on a database that has them (the test runs it that way).
 
 ## Visits and the meeting place (firmware v0.11.20 on)
 
@@ -232,12 +234,17 @@ message. The relay knows no rules and keeps no board: to it a move is a number, 
 A value that is missing, out of range, or not a plain whole number counts as 0, and the rest of the check-in
 goes ahead as before. Like the card, it is whatever the unit's latest check-in said. It is passed on as the
 sixth number on that unit's `c` line (0 for a friend that never said it can play), so only a unit with a card
-can be seen to play. A toy offers the board only for a friend whose `c` line says 1 or more; the relay does
-not check that itself.
+can be seen to play. A toy offers the board only for a friend whose `c` line says 1 or more, and the relay
+holds to the same rule by itself: see the first point below.
 
 **A game's messages.** Kinds 15 to 63 are kept for games (15 a new game, 16 let us start over, 17 the game is
 off, 20 to 55 a move; the rest are spare). The relay passes on kinds up to 63 and refuses anything above.
 
+- **A game's message is only taken for a unit that plays.** If the unit it is for did not say `gm` of 1 or
+  more at its latest check-in (or has never checked in), the message is dropped as it comes in, whoever sent
+  it, and uses up none of the sender's allowance; the rest of the check-in goes ahead. So a toy on older
+  firmware, which would show every one of them as a wave, is never handed one. What was already waiting for
+  a unit when it stops saying it plays is left and handed over as ever.
 - They go out in `out=` and arrive in `w` lines like any other message: oldest first, six to an answer, in the
   order they were sent, a game's messages and others in one line together. They are kept 14 days.
 - The limit of 5 messages a check-in covers every kind together.
@@ -254,8 +261,8 @@ off, 20 to 55 a move; the rest are spare). The relay passes on kinds up to 63 an
 
 **Firmware v0.11.21 and earlier is answered as before.** A check-in without `sc` gets byte for byte the answer
 it got before games. One with `sc` gets the same answer with a sixth number at the end of each `c` line.
-`/meet` and `/where` are unchanged. A unit on older firmware should never be sent a game's message; if one is,
-it is answered as for any kind it does not know (it shows a wave, and the relay gives it a line about a wave).
+`/meet` and `/where` are unchanged. And a unit that does not say it plays is never handed a game's message:
+its answers are what the relay before games gave when nobody sent one.
 
 ## Settings (changed without deploying)
 
@@ -413,7 +420,9 @@ before games (as deployed on Dec 23, 2026), kept and pinned the same way. It is 
 the other: a check-in without `sc` must get the same answer byte for byte, one with `sc` the same answer but
 for the sixth number on each `c` line, and `/meet` and `/where` the same bytes. Then two units play, and the
 old relay is given the same calls without the game's messages: everybody else's answers, and every table
-and column the old relay knows, must come out the same as if the game had never been played. The checks for
+and column the old relay knows, must come out the same as if the game had never been played. The same is done
+for a game's messages sent to units that do not play, which the new relay must not take. Last, the old relay is
+run on the new relay's database, as `npx wrangler rollback` would leave it, and must still answer as before. The checks for
 the game itself (who can play, kinds 15 to 63, the order of arrival, a lost answer, the two allowances to the
 second, and the voice) use the clock the test sets.
 
