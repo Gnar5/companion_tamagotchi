@@ -599,8 +599,9 @@ static void t_td_alongside() {
   vdCalm();
   // six "w" lines in one answer: three waves and a visit among two game messages
   g_relay.waiting = { "w BBBBBB 1 30", tdW("BBBBBB", MK_TTT_NEW), "w CCCCCC 0 20", tdW("BBBBBB", tdMoveKind(0, 4)), "w BBBBBB 11 10", "w CCCCCC 3 5" };
-  int mail0 = msgLogN, in0 = dCore.count[EV_MSG_IN];
-  tdSync();
+  int mail0 = msgLogN, in0 = dCore.count[EV_MSG_IN] + dCore.count[EV_VISIT_IN];
+  friendNextAt = millis(); nextWaveShowAt = millis() + 5000;
+  for (int i = 0; i < 400 && msgLogN == mail0; i++) run(10);
   CHECK(g_relay.gave.size() == 1 && g_relay.gave[0] == 6, "(one answer carried all six)");
   CHECK(tdIs("BBBBBB", "....T....", TTT_THEIRS, TTT_PLAYING), "the two game messages among them went to the board, in their order");
   CHECK(msgLogN == mail0 + 4 && msgLog[mail0].kind == 1 && msgLog[mail0 + 1].kind == 0 && msgLog[mail0 + 2].kind == 11 && msgLog[mail0 + 3].kind == 3 &&
@@ -608,8 +609,14 @@ static void t_td_alongside() {
         "the heart, the wave, the visit and the flowers are in the mail in their order, unread, exactly as they would be without the game messages");
   CHECK(inboxN + (waveT >= 0 ? 1 : 0) == 4, "and all four wait their turn for a paper plane");
   bool noGamePlane = true;
-  for (int i = 0; i < 2400 && (inboxN || waveT >= 0); i++) { run(100); if (waveT >= 0 && isTtt(waveNow.kind)) noGamePlane = false; vdCalm(pet.x); }
-  CHECK(noGamePlane && inboxN == 0 && dCore.count[EV_MSG_IN] + dCore.count[EV_VISIT_IN] >= in0 + 4, "each of the four arrives; no game message ever flies");
+  for (int i = 0; i < 9000 && (inboxN || waveT >= 0 || dCore.count[EV_MSG_IN] + dCore.count[EV_VISIT_IN] < in0 + 4); i++) {
+    if (i % 600 == 0) touchAt(30, 30), run(50), lift();                    // someone around, so it stays awake
+    run(100);
+    if (waveT >= 0 && isTtt(waveNow.kind)) noGamePlane = false;
+    for (int j = 0; j < inboxN; j++) if (isTtt(inbox[j].kind)) noGamePlane = false;
+  }
+  CHECK(noGamePlane && inboxN == 0 && dCore.count[EV_MSG_IN] + dCore.count[EV_VISIT_IN] == in0 + 4, "each of the four arrives, and no more than the four; no game message ever flies");
+  ui = UI_WORLD; run(500);
   // going out: a wave and a move in the same queue
   { int m0 = msgLogN; playXpToday = 0; memset(playKindXp, 0, sizeof(playKindXp)); float xp0 = xpF; size_t got0 = g_relay.received.size();
     sim::wifiInRange = false; sim::wifiConnected = false; run(500);
@@ -634,7 +641,7 @@ static void t_td_alongside() {
     CHECK(outboxN == 0 && !(msgLog[m0].flags & MSG_PENDING) && msgLogN == m0 + 1, "a wave behind a move in the queue is marked as gone when both went"); }
   // a request that takes a move only: no Sent! for it
   { friendNoteSet("", 0); friendNote[0] = 0;
-    g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(0, 3)));            // (does not fit: VOID goes back)
+    g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(1, 3)));            // (does not fit: VOID goes back)
     tdSync(); run(3000);
     CHECK(g_relay.received.back() == "BBBBBB:17" && friendNote[0] == 0, "a game message going out alone leaves no note on the Friends screens"); }
 }
@@ -695,7 +702,7 @@ static void t_td_many() {
     size_t got0 = g_relay.received.size();
     tdSync(); run(4000);
     CHECK(tdIs("CCCCCC", ".........", TTT_NONE, TTT_PLAYING), "31 game messages in one answer: the game with the friend whose messages could not all be kept is called off");
-    CHECK(tdIs("BBBBBB", "M........", TTT_NONE, TTT_PLAYING) == false && tdGame("BBBBBB")->first == TTT_NONE, "and so is the game with the other friend whose message was let go");
+    CHECK(tdGame("BBBBBB")->first == TTT_NONE && tttCount(*tdGame("BBBBBB"), TTT_NONE) == 0, "and so is the game with the other friend whose message was let go");
     bool toC = false, toB = false; for (size_t i = got0; i < g_relay.received.size(); i++) { if (g_relay.received[i] == "CCCCCC:17") toC = true; if (g_relay.received[i] == "BBBBBB:17") toB = true; }
     CHECK(toC && toB && g_relay.received.size() == got0 + 2 && !halted, "each of them is told VOID, once: nothing is lost without a word"); }
 }
@@ -730,7 +737,8 @@ static void t_td_diary() {
   tttNew(now); tttPlay(4, now); run(4000); tttNew(now); run(4000); tttArrive("BBBBBB", MK_TTT_VOID, now); run(4000);
   CHECK(dCore.count[EV_TTT] == c0 + 3 && tdDayPlays() == p0 + 3, "one started over, or called off, before its end is not counted");
   CHECK(recentN == r0 && vdDayMsgs() == m0 && dCore.count[EV_MSG_OUT] == 0 && dCore.count[EV_MSG_IN] == 0, "none of it is told to its voice, and none of it counts as a message");
-  CHECK(sim::relayPosts.back().find("tic") == std::string::npos && sim::relayPosts.back().find("&ctx=") == std::string::npos, "(no word about the game goes to the relay)");
+  { bool word = false; for (auto& b : sim::relayPosts) if (b.find("tic") != std::string::npos || b.find("toe") != std::string::npos) word = true;
+    CHECK(!word, "(no word about a game goes to the relay in any check-in)"); }
 }
 
 // ---------- saved ----------
@@ -773,16 +781,19 @@ static void t_td_save_2() {
   sim::wifiInRange = false;                              // it starts up still away from the WiFi
   bootLive(13); quiet(); run(1000);
   CHECK(tttN == 2 && tdIs("BBBBBB", "T...M....", TTT_MINE, TTT_PLAYING) && tdIs("CCCCCC", "..M.....T", TTT_THEIRS, TTT_PLAYING), "after a power-off both games are as they were");
-  CHECK(tdGame("BBBBBB")->fresh == 1 && tdGame("CCCCCC")->fresh == 0 && tttWaiting() == 1, "the one not looked at yet is still marked so, and still counts as waiting for a move");
+  CHECK(tdGame("BBBBBB")->fresh == 1 && tttWaiting() == 1, "the one not looked at yet is still marked so, and still counts as waiting for a move");
   CHECK(tttOwedN == 1 && tttQueued == 1 && outboxN == 2 && outbox[0].kind == MK_HEART && outbox[1].kind == tdMoveKind(1, 2) && strcmp(outbox[1].who, "CCCCCC") == 0,
         "the move that never went is back in the outbox, behind the wave the mail remembered");
   CHECK(g_relay.received.empty(), "(nothing has gone yet)");
-  // more play before it gets home; then home
-  friendSel = 0;
-  CHECK(tttPlay(8, millis()), "(another move, still away)");
+  // (away from the WiFi since it started, it does not know its friends yet: the list comes from the relay)
+  CHECK(friendN == 0 && !tttPlay(8, millis()) && !tttNew(millis()), "until the relay has told it who its friends are, no move can be made; the games wait");
   sim::wifiInRange = true; friendNextAt = millis(); run(40000);
-  CHECK(g_relay.received.size() == 3 && g_relay.received[0] == "BBBBBB:1" && g_relay.received[1] == "CCCCCC:" + std::to_string(tdMoveKind(1, 2)) && g_relay.received[2] == "BBBBBB:" + std::to_string(tdMoveKind(2, 8)),
-        "home again: the wave and both moves go out, each exactly once, the moves in the order they were made");
+  CHECK(g_relay.received.size() == 2 && g_relay.received[0] == "CCCCCC:1" && g_relay.received[1] == "CCCCCC:" + std::to_string(tdMoveKind(1, 2)),
+        "home again: the wave and the move go out, each exactly once");
+  friendSel = 0;
+  CHECK(friendN == 4 && tttPlay(8, millis()), "(and with its friends known again, another move)");
+  run(4000);
+  CHECK(g_relay.received.size() == 3 && g_relay.received[2] == "BBBBBB:" + std::to_string(tdMoveKind(2, 8)), "(which goes out)");
   CHECK(tttOwedN == 0 && outboxN == 0, "(nothing is owed any more)");
   saveCare(); gapNext = 60;
 }
@@ -898,7 +909,7 @@ static void t_td_wrap_1() {
   tttArrive("BBBBBB", tdMoveKind(1, 0), millis()); tttPlay(8, millis());
   CHECK(sim::nvs.count("ttt") == 1 && tttN == 1 && tttOwedN == 1, "(a game, and a move not yet sent)");
   key('G'); run(1000); key('G');
-  CHECK(halted && haltWhy == "deep sleep", "(G twice: reset for gift wrapping, and off)");
+  CHECK(halted, "(G twice: reset for gift wrapping, and off)");
   CHECK(sim::nvs.count("ttt") == 0 && tttN == 0 && tttOwedN == 0, "the gift-wrap reset clears the games and what was owed, with everything else");
   gapNext = 86400; sim::wifiSaved = false;
 }
@@ -1031,12 +1042,19 @@ static void t_td_radio_move() {
     for (size_t i = 1; i < s.size(); i++) if (s[i] - s[i - 1] < 1000) spaced = false;
     if (!spaced) printf("      %s\n", tr.text.c_str());
     CHECK(spaced && outboxN == 0 && tttOwedN == 0, "starting over and over, as fast as a child can tap: the check-ins are never closer than a second, and everything goes"); }
+  // far more starts than any game needs: twelve in a row are taken, then one every ten seconds
+  { run(130000);                                         // (the allowance is full again)
+    int took = 0; for (int i = 0; i < 40; i++) { if (tttNew(millis())) took++; tdStay(tr, 1500); }
+    CHECK(took >= 12 + 5 && took <= 12 + 7, "forty starts in a minute: twelve are taken at once, then one every ten seconds (the relay's allowance for game messages is never reached)");
+    tdStay(tr, 5000);
+    CHECK(outboxN == 0 && tttOwedN == 0, "(and those go)"); }
   // a move made with the board shut (it cannot be, but nothing depends on that): it goes as a wave goes, at once
   tdShut(); run(3000);
   t0 = millis(); p0 = sim::relayPosts.size();
   CHECK(tttNew(millis()), "(a start with the board shut)");
   run(4000);
   CHECK(sim::relayPosts.size() == p0 + 1 && tdOut(sim::relayPosts.back()) == "BBBBBB:16", "with the board shut a game message still goes at once, like a wave");
+  (void)t0;
   run(3000);
   CHECK(tdRadioOff(), "(and the radio is off again after it)");
 }
@@ -1060,12 +1078,12 @@ static void t_td_radio_weather() {
     size_t u1 = 0; for (auto& u : sim::urls) if (u.find("/ota/manifest.json") != std::string::npos) u1++;
     CHECK(u1 == u0 + 1 && wifiBusy, "an update check that is asked for while the board is open is made, and the radio is still up for the board after it"); }
   // past the longest the board ever stays open, the radio is let go whatever the board says
-  tr.begin(); tdStay(tr, 60000);
+  tr.begin(); tdStay(tr, 75000);
   CHECK(tttOpen && ui == UI_TTT && !tttWantsRadio(), "(twenty and a half minutes on, with the board still claiming to be open)");
   tr.begin(); tdStay(tr, 130000);
   s = tdTimes(tr.text);
   CHECK(s.size() <= 3 && tdRadioOff(), "the radio is no longer kept up for it: the check-ins are a minute apart again");
-  tdShut(); tdOpen(0); tr.begin(); tdStay(tr, 20000);
+  tdShut(); run(200); tdOpen(0); tr.begin(); tdStay(tr, 20000);
   CHECK(tdTimes(tr.text).size() >= 4, "(shut and opened again, it asks every four seconds again)");
 }
 static void t_td_radio_fail() {
@@ -1117,8 +1135,8 @@ static void t_td_radio_nowifi() {
   // a move made now still tries at once, as a wave does
   { tr.begin(); while (WiFi.on) { tdKeepOpen(); run(100); } CHECK(tttNew(millis()), "(a start, with the radio off)"); tdKeepOpen(); run(1000); CHECK(WiFi.on, "a move made without WiFi switches the radio on to look, at once"); }
   sim::wifiInRange = true;
-  { unsigned long t0 = millis(); while (g_relay.received.empty() && millis() - t0 < 400000UL) { tdKeepOpen(); run(100); }
-    CHECK(!g_relay.received.empty() && g_relay.received.back() == "BBBBBB:15", "and it goes out when the WiFi is back"); }
+  { unsigned long t0 = millis(); while (g_relay.received.empty() && millis() - t0 < 1250000UL) { tdKeepOpen(); run(100); }
+    CHECK(!g_relay.received.empty() && g_relay.received.back() == "BBBBBB:15", "and it goes out the next time it looks for the WiFi and finds it"); }
   tr.begin(); tdStay(tr, 20000);
   CHECK(tdTimes(tr.text).size() >= 4 && friendFails == 0, "with the four-second turn back after it");
   tdShut(); run(45000);

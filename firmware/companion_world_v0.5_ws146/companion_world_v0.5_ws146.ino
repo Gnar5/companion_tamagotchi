@@ -4007,6 +4007,7 @@ void tttSent(int n);
 bool tttFlush();
 void tttLostTrack(const char* from, unsigned long now);
 unsigned long tttNextAsk(unsigned long now);
+unsigned long tttAfterMove(unsigned long now);
 unsigned long tttRetryMs();
 
 // One thing for the friend now selected goes in the queue and in the ledger, and the relay is called at once.
@@ -4107,6 +4108,7 @@ void friendResults(unsigned long now) {
     friendFails = 0; friendAskAt = 0;
     friendNextAt = outboxN ? now : now + FRIEND_CHECK_S * 1000UL;
     if (!outboxN && tttWantsRadio()) friendNextAt = tttNextAsk(now);      // (v0.11.22) the board is open: again in a few seconds
+    else if (outboxN && !outboxWaves()) friendNextAt = tttAfterMove(now); // only game messages are waiting: at once, but a second apart
   }
   else if (tttWantsRadio()) {                            // (v0.11.22) the board is open: asked again sooner than the usual waits, but
     if (!friendFails) friendFails = 1;                   // less and less often. The usual count of failures is not run up by these, so
@@ -6727,6 +6729,13 @@ TttOwed tttOwed[TTT_OWED_MAX];
 int tttOwedN = 0, tttQueued = 0;
 uint32_t tttStamp = 0;             // goes up with everything that happens in any game; a game's own stamp is its last
 uint8_t tttFails = 0;              // askings in a row that failed while the board was open
+// A start is the one game message a child can send over and over without the friend doing anything, and the relay
+// lets a toy send 600 game messages an hour: past that it drops them without a word, and the boards come apart.
+// So starts have an allowance here, far below that: twelve in a row, and then one more every ten seconds.
+#define TTT_STARTS    12
+#define TTT_START_MS  10000UL
+uint8_t tttStarts = TTT_STARTS;    // how many starts may be made right now
+unsigned long tttStartAt = 0;      // when that count was last added to
 bool tttWanted = false;            // the radio was being kept for the board at the last look (tttWatch)
 unsigned long tttSince = 0;        // since when the board has been on the glass (0: it is not)
 
@@ -6747,6 +6756,12 @@ void tttSoon(unsigned long now) {
   unsigned long at = now + 250;
   if (wifiBusy && (long)(at - (wifiStartedAt + TTT_FAST_MS)) < 0) at = wifiStartedAt + TTT_FAST_MS;
   if ((long)(friendNextAt - at) > 0) friendNextAt = at;
+}
+// An answer has come back and game messages made meanwhile are waiting (and no wave, which goes at once as ever):
+// they go straight away, but no closer than TTT_FAST_MS to the start of the asking that has just come back.
+unsigned long tttAfterMove(unsigned long now) {
+  unsigned long at = wifiStartedAt + TTT_FAST_MS;
+  return (long)(at - now) > 0 ? at : now;
 }
 // When to ask next after an answer, with the board open: TTT_POLL_MS after that asking began, but with some quiet first
 unsigned long tttNextAsk(unsigned long now) {
@@ -7000,8 +7015,12 @@ bool tttPlay(int square, unsigned long now) {
 }
 bool tttNew(unsigned long now) {
   if (!tttOffered(friendSel) || !tttRoom()) return false;
+  unsigned long more = (now - tttStartAt) / TTT_START_MS;                  // the allowance of starts fills up again with time
+  if (more) { tttStarts = (uint8_t)(more + tttStarts > TTT_STARTS ? TTT_STARTS : more + tttStarts); tttStartAt += more * TTT_START_MS; }
+  if (!tttStarts) return false;                                            // (tapped far faster than any game is played: not this time)
   TttGame* g = tttFor(friends[friendSel].id, true);
   if (!g) return false;
+  tttStarts--;
   TttGame was = *g;
   tttSend(g->id, tttCoreStart(*g), now);
   tttChanged(*g, was);
