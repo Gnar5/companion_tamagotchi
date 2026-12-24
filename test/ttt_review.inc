@@ -20,6 +20,7 @@ static void t_trev_dots() {
   int keepOwed = tttOwedN;
   tttOwedN = 1; drawNow(); int l1 = 0, d1 = 1 << 30;
   for (int i = 0; i < 12; i++) { sim::ms += 130; drawNow(); l1 = std::max(l1, trevLit()); d1 = std::min(d1, trevDim()); }
+  dumpFrame("ttt_not_sent");
   tttOwedN = keepOwed;
   CHECK(l1 == 0 && d1 > 0, "its own move has not left yet: three dim dots, none lit");
   uint8_t keepF = tttFails; tttFails = 1; l1 = 0; d1 = 1 << 30;
