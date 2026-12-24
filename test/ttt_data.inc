@@ -606,7 +606,10 @@ static void tdOpen(int sel = 0) {
   ui = UI_TTT; tttOpen = true; uiUntil = millis() + 3600000UL; lastTouchAt = millis();
 }
 static void tdShut() { leaveTtt(millis()); tttOpen = false; if (ui == UI_TTT) ui = UI_WORLD; }
-static void tdKeepOpen() { uiUntil = millis() + 3600000UL; lastTouchAt = millis(); }       // a finger on the glass now and then
+// (Joined with part B.) A finger on the glass now and then. The board's own screen sends it home after twenty minutes
+// whatever happens; these checks are about what the radio does when a board claims to stay open, so here that clock
+// is held back as well, and the radio's own limit is what they see.
+static void tdKeepOpen() { uiUntil = millis() + 3600000UL; lastTouchAt = millis(); tttSince = millis(); }
 static bool tdRadioOff() { return !wifiBusy && !WiFi.on && netJob == 0 && !meetHeld && !netMeetJob; }
 // The mail, the queue of planes, XP, the diary's messages and the note on the Friends screens, to hold before against after
 struct TdSide { int mail, unread, inbox, msgIn, msgOut, visitIn, dayMsgs; float xp; std::string note; float wave; unsigned long visitor; };
@@ -1351,9 +1354,12 @@ static void t_td_radio_guards() {
   tttOpen = true; ui = UI_WORLD;
   tr.begin(); for (int i = 0; i < 60; i++) { lastTouchAt = millis(); tr.go(500); }
   CHECK(!tttWantsRadio() && tr.n <= 1 && tdRadioOff(), "the flag left set with the board no longer the screen: the radio is not kept, and nothing is asked faster");
+  // (Joined with part B: the board's screen up with the flag not set cannot last. Its own code either opens it properly
+  // or, with nobody on it to play with, sends it home. Either way the flag and the screen agree within one picture.)
   tttOpen = false; ui = UI_TTT; uiUntil = millis() + 3600000UL;
-  tr.begin(); for (int i = 0; i < 60; i++) { tdKeepOpen(); tr.go(500); }
-  CHECK(!tttWantsRadio() && tr.n <= 1 && tdRadioOff(), "nor with the board's screen up and the flag not set");
+  run(200);
+  CHECK(tttOpen == (ui == UI_TTT), "the board's screen put up without asking: the flag and the screen agree again at once");
+  tdShut(); run(45000);
   // a way out that only changes the screen (the cards' own clock does this to any card left alone)
   tdOpen(0); tr.begin(); tdStay(tr, 10000);
   CHECK(tttWantsRadio() && wifiBusy && tr.n >= 2, "(open, asking every four seconds)");
@@ -1393,7 +1399,7 @@ static void t_td_radio_switch() {
   CHECK(meetOpen && meetHeld && g_meet.bodies.size() >= 2, "(in the meeting place, looking every four seconds)");
   size_t m0 = g_meet.bodies.size();
   // straight to the board
-  ui = UI_TTT; tttOpen = true; tdKeepOpen();
+  friendSel = 0; enterTtt(millis()); tdKeepOpen();
   tr.begin();
   bool up = true;
   for (int i = 0; i < 200; i++) { tdKeepOpen(); tr.go(100); if (!WiFi.on) up = false; }
@@ -1411,7 +1417,7 @@ static void t_td_radio_switch() {
   enterMeet(millis()); meetStay(6000);
   { int guard = 0; while (!(netJob == 1 && netMeetJob) && guard++ < 6000) { meetKeepOpen(); loop(); if (!(netJob == 1 && netMeetJob)) netMirror(); }
     CHECK(netJob == 1 && netMeetJob, "(a look is in the air)");
-    ui = UI_TTT; tttOpen = true; tdKeepOpen(); }
+    friendSel = 0; enterTtt(millis()); tdKeepOpen(); }
   tr.begin(); up = true;
   for (int i = 0; i < 150; i++) { tdKeepOpen(); tr.go(100); if (!WiFi.on) up = false; }
   CHECK(up && !meetOpen && tdTimes(tr.text).size() >= 3 && wifiBusy, "the board opened while a look was in the air: that look comes back, the goodbye goes, and the board has the radio");
@@ -1425,7 +1431,7 @@ static void tdHourSame(const MeetTrace& tr, const char* want, const char* what) 
   bool same = tr.text == want;
   if (!same) printf("    was:  %s\n    now:  %s\n", want, tr.text.c_str());
   CHECK(same, what);
-  CHECK(!tttOpen && !tttWanted && tttSince == 0 && tttFails == 0 && !meetHeld, "(nothing of the board's radio was ever switched on)");
+  CHECK(!tttOpen && !tttWanted && tttRadioSince == 0 && tttFails == 0 && !meetHeld, "(nothing of the board's radio was ever switched on)");
 }
 static void t_td_hour_awake() {
   // friends who play, a game that a friend started waiting for this toy's move the whole hour, and never opened

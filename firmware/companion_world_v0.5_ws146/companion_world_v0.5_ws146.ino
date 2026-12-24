@@ -6765,7 +6765,7 @@ uint8_t tttFails = 0;              // askings in a row that failed while the boa
 uint8_t tttStarts = TTT_STARTS;    // how many starts may be made right now
 unsigned long tttStartAt = 0;      // when that count was last added to
 bool tttWanted = false;            // the radio was being kept for the board at the last look (tttWatch)
-unsigned long tttSince = 0;        // since when the board has been on the glass (0: it is not)
+unsigned long tttRadioSince = 0;        // since when the board has been on the glass (0: it is not)
 
 // The radio is kept up for the board, and the relay asked every few seconds, only while all of this holds. The
 // board itself is trusted for none of it: a board that forgot to say it had shut, or stayed up past its own
@@ -6774,7 +6774,7 @@ bool tttWantsRadio() {
   if (!TTT_ON || !tttOpen || ui != UI_TTT) return false;                 // the board must really be the screen that is showing
   if (!friendsOn() || !friendKey[0] || petAsleep() || meetBatteryLow()) return false;   // (asleep, nothing is asked: as for waves)
   unsigned long now = millis();
-  if (tttSince && now - tttSince > TTT_STAY_MS + TTT_GRACE_MS) return false;
+  if (tttRadioSince && now - tttRadioSince > TTT_STAY_MS + TTT_GRACE_MS) return false;
   if (now - lastTouchAt > TTT_IDLE_MS + TTT_GRACE_MS) return false;
   return true;
 }
@@ -6806,8 +6806,8 @@ unsigned long tttRetryMs() {
 // Called by netTick on every loop: has the board just opened or shut?
 void tttWatch(unsigned long now) {
   bool up = TTT_ON && tttOpen && ui == UI_TTT;
-  if (up && !tttSince) tttSince = now ? now : 1;
-  if (!up) tttSince = 0;
+  if (up && !tttRadioSince) tttRadioSince = now ? now : 1;
+  if (!up) tttRadioSince = 0;
   bool want = tttWantsRadio();
   if (want && !tttWanted) {                              // just opened: what the friend did while it was shut, at once
     tttFails = 0;
@@ -7102,32 +7102,6 @@ int tttWaiting() {
 // world when a game is waiting for this toy's move) and the ways out. The rules, the messages and what is kept are
 // part A's: nothing here changes a game except through tttPlay() and tttNew(), and through the "fresh" mark, which
 // looking at a game clears.
-#ifndef TTT_PART_A_MERGED
-// (Until the two parts are put together. The lead takes out everything from the #ifndef above to its #endif, and
-// the matching #ifdef at the end of this block.)
-// tttOpen is part A's: it is declared here only so that this part builds without it.
-bool tttOpen = false;                  // the board is open on this toy (part A's radio code asks the relay every few seconds while it is)
-#ifdef SIM_USB_HOST
-// In the desktop rig part A's functions are still placeholders that do nothing, so the board there calls the rig's
-// own small stand-in for the rules instead (test/ttt_screens.inc), and its checks can run before the merge. On a
-// board (no SIM_USB_HOST) nothing here is compiled.
-#define TTT_STAND_IN 1
-TttGame* tttStandFor(const char* id, bool make);
-int tttStandTurn(const TttGame& g);
-int tttStandLine(const TttGame& g, int out[3]);
-bool tttStandOffered(int friendIdx);
-bool tttStandPlay(int square, unsigned long now);
-bool tttStandNew(unsigned long now);
-int tttStandWaiting();
-#define tttFor     tttStandFor
-#define tttTurn    tttStandTurn
-#define tttLine    tttStandLine
-#define tttOffered tttStandOffered
-#define tttPlay    tttStandPlay
-#define tttNew     tttStandNew
-#define tttWaiting tttStandWaiting
-#endif
-#endif
 
 #define TTT_IDLE_MS   180000UL         // it goes home by itself after this long without a touch (by the cards' own clock, uiUntil)
 #define TTT_STAY_MS   (20UL * 60000UL) // and after this long whatever happens (a finger resting on the glass would hold it open, and the radio on)
@@ -7231,9 +7205,9 @@ bool tttSignShown() {
 // must stop asking the relay every few seconds. Every way out that is meant goes through leaveTtt(); this catches
 // the rest. It is asked from the world's drawing, which every screen that can come up over the board goes through
 // (the menu and the cards are drawn over the world), and from a tap in the world.
-static inline void tttWatch() { if (tttOpen && ui != UI_TTT) tttOpen = false; }
+static inline void tttShutWatch() { if (tttOpen && ui != UI_TTT) tttOpen = false; }
 void drawTttSign(unsigned long now) {
-  tttWatch();
+  tttShutWatch();
   if (!tttSignShown()) { tttSignAt = 0; return; }
   if (!tttSignAt) tttSignAt = now ? now : 1;
   if (!meetSignShown()) targetsClear();                  // (the balloon, when it is there, has listed itself just before: both are held to the round-screen rules)
@@ -7246,7 +7220,7 @@ void drawTttSign(unsigned long now) {
 // (It has to have been there to be seen for a moment, as the balloon has: the tap that wakes the creature at night
 // lands on a sky with no picture in it.)
 bool tttSignTap(float x, float y, unsigned long now) {
-  tttWatch();
+  tttShutWatch();
   if (!tttSignShown() || !tttSignAt || now - tttSignAt < 400) return false;
   if (x < TTT_SIGN_X - TARGET_GAP || x > TTT_SIGN_X + TARGET_MIN - 1 + TARGET_GAP || y < TTT_SIGN_Y - TARGET_GAP || y > TTT_SIGN_Y + TARGET_MIN - 1 + TARGET_GAP) return false;
   friendSel = tttSignFriend();
@@ -7571,15 +7545,6 @@ void tttTap(float x, float y, unsigned long now) {
   tttPopSq = (int8_t)q; tttPopAt = now ? now : 1;        // its face pops in
   sfxBoop();
 }
-#ifdef TTT_STAND_IN
-#undef tttFor
-#undef tttTurn
-#undef tttLine
-#undef tttOffered
-#undef tttPlay
-#undef tttNew
-#undef tttWaiting
-#endif
 // ---- TIC-TAC-TOE, part B (the board): end ----
 
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
