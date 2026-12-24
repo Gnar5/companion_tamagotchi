@@ -7488,7 +7488,10 @@ void drawTtt(unsigned long now) {
   // Its own piece, on the left
   tttPiece(true, petKind, petPal, myX, sideY - myUp, mySize, now < blinkUntil, 0);
   if (theirGo) {                                         // the friend is thinking: three dots over its piece, lit one after another
-    int on = (int)((now / 400UL) % 4UL);
+    // (found in review) Only when that is true. While this toy's own move has not yet left, or the relay or the WiFi is
+    // out of reach, the dots stay dim and still: "it has not got there yet" must not look like "the friend is thinking".
+    bool reached = tttOwedN == 0 && tttFails == 0 && friendFails == 0;
+    int on = reached ? (int)((now / 400UL) % 4UL) : 0;
     for (int i = 0; i < 3; i++) fCirc(theirX - 8 + i * 8, sideY - theirSize / 2.0f - 8, 2.5f, i < on ? C_CREAM : Col{ 78, 86, 134 });
   }
   if (over == TTT_LOST && show && since < 2.2f) {        // a pat on the back for the one who lost: a hand, twice
@@ -7540,7 +7543,7 @@ void tttTap(float x, float y, unsigned long now) {
     g = tttFor(tttWith, false);
     tttLook(g); tttEndAt = 0; tttPopAt = 0; tttPopSq = -1;
   } else if (tttSq(g, q) != TTT_NONE) return;            // its move, but the square is taken: nothing
-  if (!tttPlay(q, now)) return;                          // not allowed, or it could not be sent: nothing changes
+  if (!tttPlay(q, now)) { tttNoAt = now ? now : 1; return; }   // not allowed, or it could not be sent: nothing changes, and (found in review) the board shakes its head, as it does for a start that could not be sent
   tttSeen[q] = TTT_MINE;
   tttPopSq = (int8_t)q; tttPopAt = now ? now : 1;        // its face pops in
   sfxBoop();
