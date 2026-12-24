@@ -447,7 +447,7 @@ static void t_vd_relay() {
   run(9000);
   CHECK(inboxN == 0 && unreadCount(nullptr) == 0 && visitorUntil == 0, "and then it is over");
   // A visit and ordinary messages in one answer, from both friends
-  for (auto l : { "w CCCCCC 7 50", "w BBBBBB 1 40", "w CCCCCC 14 30", "w BBBBBB 20 20" }) g_relay.waiting.push_back(l);
+  for (auto l : { "w CCCCCC 7 50", "w BBBBBB 1 40", "w CCCCCC 14 30", "w BBBBBB 99 20" }) g_relay.waiting.push_back(l);
   std::set<std::string> seen;
   for (int i = 0; i < 8 * 60 * 10 && seen.size() < 4 && !halted; i++) { lastMotionAt = millis(); run(100); if (millis() < labelUntil) seen.insert(labelBuf); }
   CHECK(seen.count("An axolotl came to visit!") && seen.count("Sam's kitten sent a heart!") && seen.count("Sam's kitten waved hi!"), "visits and ordinary messages in one answer each show as what they are (a kind no version knows is still a wave)");

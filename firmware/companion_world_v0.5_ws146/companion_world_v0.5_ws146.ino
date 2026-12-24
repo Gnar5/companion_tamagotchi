@@ -258,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.21"
+#define FW_VERSION      "0.11.22"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -363,7 +363,7 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT, UI_MEET };   // (v0.11.20) UI_VISIT: at a friend's house; UI_MEET: the meeting place
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT, UI_MEET, UI_TTT };   // (v0.11.22) UI_TTT: the tic-tac-toe board;   // (v0.11.20) UI_VISIT: at a friend's house; UI_MEET: the meeting place
 struct Btn { int x, y, w, h; };
 struct Target { int16_t x, y, w, h; uint8_t id; };   // something on the screen that answers a tap: its box and which one it is
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
@@ -380,7 +380,7 @@ enum Play { PLAY_PET, PLAY_FETCH, PLAY_DANCE, PLAY_GAME, PLAY_SNACK, PLAY_KINDS,
 // (v0.11.1) Kinds of moment. They are saved in the diary by number: add new ones at the end, never reorder.
 enum { EV_NONE, EV_MET, EV_BOOP, EV_PET, EV_SNACK, EV_GAME, EV_BEST, EV_BALL, EV_HIDE, EV_HOUSE, EV_DANCE, EV_DIZZY, EV_GRUMPY, EV_TRICK,
        EV_MSG_IN, EV_MSG_OUT, EV_WOKE, EV_MORNING, EV_BED, EV_CHARGE, EV_LEVEL, EV_WX, EV_NAMED, EV_UPDATE, EV_BIRTHDAY, EV_GOTCHA,
-       EV_HOLIDAY, EV_FRIEND, EV_VISIT_OUT, EV_VISIT_IN, EV_KINDS };   // new kinds go on the end: the diary keeps them by number
+       EV_HOLIDAY, EV_FRIEND, EV_VISIT_OUT, EV_VISIT_IN, EV_TTT, EV_KINDS };   // new kinds go on the end: the diary keeps them by number
 #define DIARY_VER     1          // raise it, and carry the old blocks over, whenever a block's layout changes
 #define DIARY_KINDS   40         // room for kinds of moment that do not exist yet
 #define DIARY_DAYS    60
@@ -716,7 +716,8 @@ void enterHouse(unsigned long now);
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
 struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13];   // name: its owner's; pname: its own
                 // Its house card (v0.11.20), from the relay's "c" line: card = 1 once one has come. Without one its house cannot be visited.
-                uint8_t card, scene, lv, hat; uint16_t best; };
+                uint8_t card, scene, lv, hat; uint16_t best;
+                uint8_t games; };                      // (v0.11.22) 1: it can play tic-tac-toe (the sixth number on its "c" line)
 struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; bool again; };   // kind: see MsgKind; age: seconds since sent;
                                                                                               // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
@@ -1726,7 +1727,7 @@ void showLabelFor(const char* text, unsigned long ms) {
 void showLabel(const char* text) { showLabelFor(text, 2200); }
 
 void drawLabel(unsigned long now) {
-  if (now > labelUntil || !labelBuf[0] || ui == UI_MENU || ui == UI_STATUS || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND) return;   // no room for it over the menu or these screens
+  if (now > labelUntil || !labelBuf[0] || ui == UI_MENU || ui == UI_STATUS || ui == UI_LOOK || ui == UI_FRIENDS || ui == UI_THREAD || ui == UI_SEND || ui == UI_TTT) return;   // no room for it over the menu or these screens (nor over the game board, v0.11.22)
   canvas.setFont(&fonts::Font2);
   if (canvas.textWidth(labelBuf) > 132) canvas.setFont(&fonts::Font0);   // long line: smaller letters
   canvas.setTextDatum(middle_center);
@@ -2699,6 +2700,7 @@ void gameJump();                              // defined further down, with the 
 // In the hop game it is still the jump button. Held for two seconds it switches off.
 void leaveVisit(unsigned long now);            // defined further down, with the visit's screens
 void leaveMeet(unsigned long now);             // and with the meeting place
+void leaveTtt(unsigned long now);              // and with the game board
 void pwrTap(unsigned long now) {
   bool wasAsleep = petAsleep();
   friendTrySoon(now, true);
@@ -2707,6 +2709,7 @@ void pwrTap(unsigned long now) {
   stayUp(now);
   if (ui == UI_VISIT) { leaveVisit(now); return; }    // (v0.11.20) from a friend's house or the meeting place it goes home the proper way,
   if (ui == UI_MEET) { leaveMeet(now); return; }      // so the visit is sent and the place is told it has left
+  if (ui == UI_TTT) { leaveTtt(now); return; }        // (v0.11.22) and from the game board the way it came: to the friend's page, or the world
   if (ui != UI_WORLD) { ui = UI_WORLD; return; }      // closes a card or the menu
   if (gameOn) { gameJump(); return; }                 // in the hop game it is a jump button
   if (wasAsleep) sfxYawn();                           // (it also wakes it, and out it comes)
@@ -2903,8 +2906,9 @@ void drawGameHud(unsigned long now) {
 // ---------- Creature behavior ----------
 void updatePet(float dt, unsigned long now) {
   bool night = isBedtime() && now > awakeUntil;      // asleep 10 pm to 6 am, unless someone is keeping it up
-  if (ui == UI_VISIT || ui == UI_MEET) {             // (v0.11.20) away at a friend's house or the meeting place: the picture shows it there and awake,
+  if (ui == UI_VISIT || ui == UI_MEET || ui == UI_TTT) {   // (v0.11.20) away at a friend's house or the meeting place: the picture shows it there and awake,
     pet.mode = P_IDLE;                               // so at home nothing moves and it does not go to bed (asleep, the screen would dim under the visit)
+                                                     // (v0.11.22: the same at the game board, where it is busy playing)
     if (now > nextBlinkAt) { blinkUntil = now + 140; nextBlinkAt = now + random(2000, 6000); }
     return;
   }
@@ -3179,7 +3183,7 @@ void endHide(unsigned long now, bool found) {
 }
 void hideTick(unsigned long now) {
   if (hideState) {
-    if (gameOn || ui == UI_HOUSE || ui == UI_VISIT || ui == UI_MEET || isBedtime() || weather == W_STORM) { hideState = 0; return; }   // (it cannot hide at home while it is out)
+    if (gameOn || ui == UI_HOUSE || ui == UI_VISIT || ui == UI_MEET || ui == UI_TTT || isBedtime() || weather == W_STORM) { hideState = 0; return; }   // (it cannot hide at home while it is out, or at the game board)
     if (now > hideUntil) endHide(now, false);
     return;
   }
@@ -3254,7 +3258,7 @@ bool visitNearHost(float x, float y, float r);            // defined further dow
 // friend's house (v0.11.20) the friend's. In the meeting place there is none here: that screen takes its own taps.
 bool onCreature(float x, float y, float r) {
   if (ui == UI_VISIT) return visitNearHost(x, y, r);
-  if (ui == UI_MEET) return false;
+  if (ui == UI_MEET || ui == UI_TTT) return false;    // (v0.11.22: nor at the game board)
   return ui == UI_HOUSE ? nearRoomPet(x, y, r) : nearPet(x, y, r);
 }
 void roomPet(unsigned long now) {                        // one stroke, indoors
@@ -3850,6 +3854,44 @@ void updateMeet(float dt, unsigned long now);
 void drawMeet(unsigned long now);
 void meetTap(float x, float y, unsigned long now);
 bool meetSync();                                       // one POST /meet; runs on the internet task, WiFi already up
+
+// Tic-tac-toe (v0.11.22): a game with one friend at a time, a square per turn. A move travels as a message of its own
+// kind, so a game goes on across naps and power-offs; while the board is open the toy asks the relay every few seconds.
+// The contract is docs/tictactoe.md.
+#define TTT_ON 1                                       // 0 takes away every way to the board
+#define MK_TTT_NEW   15                                // "a new game with you, and I go first" (sent when no game with you is under way)
+#define MK_TTT_AGAIN 16                                // the same, sent when one is under way: "let us start over"
+#define MK_TTT_VOID  17                                // "I have lost track of our game: it is off" (a move arrived that does not fit my board)
+#define MK_TTT_MOVE  20                                // + 9 * (squares taken before this move, modulo 4) + the square 0..8: kinds 20..55
+inline int tttMoveKind(int taken, int square) { return MK_TTT_MOVE + 9 * (taken & 3) + square; }
+inline bool isTtt(int k) { return k >= 15 && k <= 63; }   // 15 to 63 are kept for games: one this version does not know is dropped quietly, never shown as a wave
+#define TTT_MAX 6                                      // games kept, one for each friend played with (the least recently touched makes room)
+enum TttSquare : uint8_t { TTT_NONE, TTT_MINE, TTT_THEIRS };
+enum TttOver : uint8_t { TTT_PLAYING, TTT_WON, TTT_LOST, TTT_DRAW };
+struct TttGame { char id[8];                           // the friend's unit
+                 uint8_t sq[9];                        // a TttSquare each, rows from the top, left to right
+                 uint8_t first;                        // who moved first in this game: TTT_MINE or TTT_THEIRS
+                 uint8_t over;                         // a TttOver
+                 uint8_t fresh;                        // 1: something happened in it that has not been looked at yet
+                 uint32_t stamp; };                    // a count that goes up with everything that happens in any game: the lowest makes room
+extern TttGame ttt[TTT_MAX];
+extern int tttN;
+// Part A (rules and messages)
+TttGame* tttFor(const char* id, bool make);            // the game with that friend; make: start an empty record if there is none
+int tttTurn(const TttGame& g);                         // whose move: TTT_MINE, TTT_THEIRS, or TTT_NONE once it is over or not begun
+int tttLine(const TttGame& g, int out[3]);             // 0, or who has three in a row (TTT_MINE / TTT_THEIRS) and which squares
+bool tttOffered(int friendIdx);                        // that friend can play (it has a card and says it plays)
+bool tttPlay(int square, unsigned long now);           // my move in the game with the friend now selected; false: not allowed, nothing sent
+bool tttNew(unsigned long now);                        // a new game with the friend now selected, and I go first; false: could not be sent
+void tttArrive(const char* from, int kind, unsigned long now);   // a game message came in
+int tttWaiting();                                      // how many games are waiting for my move and have not been looked at
+bool tttWantsRadio();                                  // the board is open: ask the relay every few seconds
+// Part B (the board on the glass)
+void enterTtt(unsigned long now);                      // from the friend's page, or from the world's "your move" picture
+void leaveTtt(unsigned long now);
+void updateTtt(float dt, unsigned long now);
+void drawTtt(unsigned long now);
+void tttTap(float x, float y, unsigned long now);
 const char* MSG_NAME[MK_COUNT]  = { "wave", "heart", "fart", "flowers", "ball", "snack", "song" };
 const char* MSG_LABEL[MK_COUNT] = { "Wave", "Love", "Fart", "Flowers", "Ball", "Snack", "Song" };
 const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!", "sent flowers!", "sent a ball!", "sent a snack!", "sent a song!" };
@@ -3954,6 +3996,24 @@ void friendNoteSet(const char* text, unsigned long ms) {
   friendNoteUntil = millis() + ms;
 }
 
+// (v0.11.22) Tic-tac-toe's messages share the queue below and the relay's answer. A game message is put in the
+// queue by tttSend (never by outboxPut: it has no row in the mail, earns nothing and says nothing on the screen).
+// This is what the functions here need of it; the rest is in "TIC-TAC-TOE, part A", further down.
+struct TttIn { char who[8]; uint8_t kind; };           // one game message as it came in
+#define TTT_IN_MAX 24                                  // how many are kept from one answer (the relay hands over six messages at a time)
+extern TttIn netTtt[TTT_IN_MAX];                       // handed over by the internet task, like netInbox
+extern volatile int netTttN;
+extern char netTttLost[MAX_FRIENDS][8];                // friends with a game message in that answer that there was no room to keep
+extern volatile int netTttLostN;
+int outboxWaves();
+void tttSent(int n, unsigned long now);
+bool tttFlush();
+void tttLostTrack(const char* from, unsigned long now);
+unsigned long tttNextAsk(unsigned long now);
+unsigned long tttAfterMove(unsigned long now);
+unsigned long tttRetryMs();
+extern uint8_t tttFails;
+
 // One thing for the friend now selected goes in the queue and in the ledger, and the relay is called at once.
 // False: the queue is full, and it said so. (Shared by the things to send and, since v0.11.20, by visits.)
 bool outboxPut(int kind, unsigned long now) {
@@ -4000,8 +4060,13 @@ void friendResults(unsigned long now) {
     int got = 0;
     uint32_t e = epochNow();
     bool looking = ui == UI_THREAD && friendN;           // the thread with this friend is open: it is read already
+    TttIn games[MAX_INBOX]; int gameN = 0;               // (v0.11.22) game messages are no waves: no mail, no paper plane (see below)
     for (int i = 0; i < netInboxN; i++) {
       const WaveMsg& w = netInbox[i];
+      if (isTtt(w.kind)) {                               // (the reader keeps them apart already; this is for one that was not)
+        if (gameN < MAX_INBOX) { strlcpy(games[gameN].who, w.who, sizeof(games[0].who)); games[gameN].kind = w.kind; gameN++; }
+        continue;
+      }
       bool seen = looking && strcmp(friends[friendSel].id, w.who) == 0;
       msgAdd(w.who, w.kind, seen ? 0 : MSG_UNREAD, e && e > w.age ? e - w.age : e);
       if (inboxN < MAX_INBOX) inbox[inboxN++] = w;
@@ -4017,15 +4082,27 @@ void friendResults(unsigned long now) {
     netIdleN = 0; netTapN = 0; netReactN = 0;
     if (got) { char n[16]; snprintf(n, sizeof(n), "%d", got); logLine("waves in", n); }
     if (sent > 0) {
+      int waves = 0;                                     // (v0.11.22) game messages went in the same queue, but the mail and the notes know nothing of them
+      for (int i = 0; i < sent && i < outboxN; i++) if (!isTtt(outbox[i].kind)) waves++;
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
       outboxN -= sent;
-      msgSent(sent);
-      char n[16]; snprintf(n, sizeof(n), "%d", sent); logLine("waves out", n);
-      if (!outboxN) friendNoteSet("Sent!", 2500);
+      msgSent(waves);
+      tttSent(sent - waves, now);
+      if (waves) {
+        char n[16]; snprintf(n, sizeof(n), "%d", waves); logLine("waves out", n);
+        if (!outboxWaves()) friendNoteSet("Sent!", 2500);
+      }
     }
     relayRefusedLogged = false;
+    // (v0.11.22) Tic-tac-toe. Game messages go straight to the board, in the order they came, and only now that
+    // the queue has been cleared of what the relay took: one of them may call for an answer, which needs room.
+    tttFlush();
+    for (int i = 0; i < gameN; i++) tttArrive(games[i].who, games[i].kind, now);
+    for (int i = 0; i < netTttN && i < TTT_IN_MAX; i++) tttArrive(netTtt[i].who, netTtt[i].kind, now);
+    for (int i = 0; i < netTttLostN && i < MAX_FRIENDS; i++) tttLostTrack(netTttLost[i], now);
+    netTttN = 0; netTttLostN = 0;
   } else {
-    if (outboxN) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet", 4000);
+    if (outboxWaves()) friendNoteSet(relayStatus == 403 ? "The relay said no" : "Not sent yet", 4000);
     if ((relayStatus == 403 || relayStatus == 400) && !relayRefusedLogged) { relayRefusedLogged = true; logLine("relay refused", relayWhy); }
   }
   // It worked: back to every minute (or at once, if more was tapped while that request was running).
@@ -4033,7 +4110,14 @@ void friendResults(unsigned long now) {
   if (netFriendN >= 0) {
     if (friendFails > 0 && netFriendsOnly) fetchNow = true;     // back in reach: the weather and the clock straight after
     friendFails = 0; friendAskAt = 0;
+    tttFails = 0;
     friendNextAt = outboxN ? now : now + FRIEND_CHECK_S * 1000UL;
+    if (!outboxN && tttWantsRadio()) friendNextAt = tttNextAsk(now);      // (v0.11.22) the board is open: again in a few seconds
+    else if (outboxN && !outboxWaves()) friendNextAt = tttAfterMove(now); // only game messages are waiting: at once, but a second apart
+  }
+  else if (tttWantsRadio()) {                            // (v0.11.22) the board is open: asked again sooner than the usual waits, but
+    if (!friendFails) friendFails = 1;                   // less and less often. The usual count of failures is not run up by these, so
+    friendNextAt = now + tttRetryMs();                   // that when the board shuts the usual waits begin at their beginning
   }
   else { friendFails++; friendNextAt = now + friendRetryDelay(); }
 }
@@ -4073,7 +4157,7 @@ unsigned long ownRemarkAt = 0, ownTryAt = 0, ownSoonAt = 0;
 bool travelNap = TRAVEL_NAP_DEFAULT;       // see "Naps"; key V
 const char* const EV_NAME[EV_KINDS] = { "", "met", "boop", "petting", "snack", "hop game", "best score", "ball", "hide and seek", "house visit",
   "dance", "dizzy", "grumpy", "trick", "message in", "message out", "woke from a nap", "morning", "bedtime", "plugged in", "level", "weather",
-  "named", "update", "birthday", "gotcha day", "holiday", "friend", "went visiting", "had a visitor" };
+  "named", "update", "birthday", "gotcha day", "holiday", "friend", "went visiting", "had a visitor", "tic-tac-toe" };
 
 uint32_t diaryTime(bool& guess) {
   guess = !timeOK;
@@ -4437,7 +4521,7 @@ void happened(uint8_t kind, int a, const char* who) {
     case EV_SNACK: tally = &d->snacks; break;
     case EV_GAME:  tally = &d->plays; flag = DF_GAME; break;
     case EV_HIDE:  tally = &d->plays; flag = DF_HIDE; break;
-    case EV_BALL: case EV_TRICK: tally = &d->plays; break;
+    case EV_BALL: case EV_TRICK: case EV_TTT: tally = &d->plays; break;   // (v0.11.22) a game of tic-tac-toe finished is a game played
     case EV_MSG_IN: case EV_MSG_OUT: case EV_VISIT_IN: case EV_VISIT_OUT: tally = &d->msgs; break;   // (a visit is a message too)
     case EV_HOUSE: flag = DF_HOUSE; break;
     case EV_DANCE: flag = DF_DANCE; break;
@@ -4964,6 +5048,8 @@ static bool relayInt(const char*& p, long& v) {
 // "c <id> <scene> <level> <hat> <best>": the house card of a friend already in the list. Everything is cut down
 // to what this version can draw, so a card from a newer version is still a house it can show. A line that is
 // short, has letters where a number should be, or names nobody in the list changes nothing.
+// (v0.11.22) A sixth number, if there is one, says whether that friend plays tic-tac-toe (0 to 15; 1 or more: it
+// does). No sixth number, or something there that is not a number, is 0, and the card is read as it always was.
 bool cardLine(const char* l, Friend* list, int n) {
   if (l[0] != 'c' || l[1] != ' ') return false;
   const char* p = l + 2;
@@ -4974,6 +5060,8 @@ bool cardLine(const char* l, Friend* list, int n) {
   p += len;
   long v[4];
   for (int i = 0; i < 4; i++) if (!relayInt(p, v[i]) || (*p && *p != ' ' && *p != '\r')) return false;
+  long games = 0;
+  if (!relayInt(p, games) || (*p && *p != ' ' && *p != '\r')) games = 0;
   for (int i = 0; i < n; i++) {
     if (strcmp(list[i].id, id) != 0) continue;
     Friend& f = list[i];
@@ -4982,6 +5070,7 @@ bool cardLine(const char* l, Friend* list, int n) {
     f.hat = (uint8_t)(v[2] >= 0 && v[2] < (long)HAT_END ? v[2] : (long)HAT_NONE);       // a hat it has no art for: none
     f.best = (uint16_t)(v[3] < 0 ? 0 : (v[3] > 9999 ? 9999 : v[3]));
     f.card = 1;
+    f.games = (uint8_t)(games < 0 ? 0 : (games > 15 ? 15 : games));
     return true;
   }
   return false;
@@ -5273,7 +5362,7 @@ void drawFriendCreature(const Friend& f, float cx, float gy, float s) {
 // Three screens: a friend's page (their creature, their name, Mail and Send), the mail with that friend (large
 // cards, newest at the bottom), and the things to send. friendsLayout(screen) lists what can be tapped on the
 // one asked for; each screen draws that list and its taps are matched against it.
-enum FriendsItem { FR_PREV = 1, FR_NEXT, FR_MAIL, FR_SEND, FR_OK, FR_BACK, FR_HOUSE, FR_MEET, FR_KIND = 10 };   // FR_KIND + 0..MK_COUNT-1: the things to send
+enum FriendsItem { FR_PREV = 1, FR_NEXT, FR_MAIL, FR_SEND, FR_OK, FR_BACK, FR_HOUSE, FR_MEET, FR_TTT, FR_KIND = 10 };   // FR_KIND + 0..MK_COUNT-1: the things to send
 #define THREAD_ROWS 3
 #define MAIL_CARD_H 32                                   // a card of mail, and the step from one to the next
 #define MAIL_CARD_STEP 35
@@ -5292,6 +5381,12 @@ void drawMeetButton(const Target& t);
 bool visitLeaving();                                    // the things to send are open at a friend's house, to leave one there
 int visitFriend();
 void visitLeave(int kind, unsigned long now);
+// (v0.11.22) And a third picture button for a friend who can play tic-tac-toe: a little board. The top of the page
+// is full (two fingertips and the creature are all that 90% of the radius holds at that height), so it goes in the
+// bottom row, left of OK, which gives up a little of its width and moves up two rows to make the room. With no such
+// friend the page is laid out exactly as before. The button and the board are further down, with the game.
+bool tttButtonShown();
+void drawTttButton(const Target& t);
 void friendsLayout(int screen) {                        // screen: UI_FRIENDS, UI_THREAD or UI_SEND
   targetsClear();
   if (screen == UI_FRIENDS) {
@@ -5300,7 +5395,8 @@ void friendsLayout(int screen) {                        // screen: UI_FRIENDS, U
     if (some) { targetAdd(FR_MAIL, 28, 128, 88, 44); targetAdd(FR_SEND, 124, 128, 88, 44); }
     if (some && visitOffered(friends[friendSel % friendN])) targetAdd(FR_HOUSE, 52, 36, 44, 44);
     if (some && meetOffered()) targetAdd(FR_MEET, 144, 36, 44, 44);
-    targetAdd(FR_OK, 90, 176, 60, 44);
+    if (some && tttButtonShown()) { targetAdd(FR_TTT, 74, 174, 44, 44); targetAdd(FR_OK, 122, 174, 44, 44); }   // the widest pair that fits that low
+    else targetAdd(FR_OK, 90, 176, 60, 44);
   } else if (screen == UI_THREAD) {
     targetAdd(FR_BACK, 66, 170, 44, 44);
     targetAdd(FR_SEND, 114, 170, 60, 44);
@@ -5388,6 +5484,8 @@ void drawFriends(unsigned long now) {
   fRR(ok->x, ok->y, ok->w, ok->h, 16, C_DUSK);
   canvas.setFont(&fonts::FreeSansBold9pt7b);
   textAt("OK", ok->x + ok->w / 2, ok->y + ok->h / 2, C_INK);
+  const Target* tt = friendsTarget(FR_TTT);                            // to the game board with this friend (v0.11.22)
+  if (tt) drawTttButton(*tt);
 }
 
 void friendsTap(float x, float y, unsigned long now) {
@@ -5401,6 +5499,7 @@ void friendsTap(float x, float y, unsigned long now) {
     case FR_SEND: ui = UI_SEND; uiUntil = now + 60000; break;
     case FR_HOUSE: enterVisit(now); break;
     case FR_MEET: enterMeet(now); break;
+    case FR_TTT: enterTtt(now); break;
     default: break;
   }
 }
@@ -5951,18 +6050,22 @@ void meetResults(unsigned long now) {
 // The usual visits come first whenever one has fallen due, on the schedule they always had, so that however long
 // the place stays open the weather, the clock, the update check and the waves are never kept waiting by it for
 // longer than one look takes. Then the place's own look, when that is due.
+// (v0.11.22) The tic-tac-toe board keeps the radio up in the same way, and for it too this is where the radio
+// waits between requests. The board has no request of its own: while it is open the quick visit for waves, which
+// carries the moves both ways, simply falls due every few seconds (friendResults sets when), and is made here as it
+// always was. The lines marked "the board" are all there is of it; with the board shut each of them does nothing.
 void meetNetIdle(unsigned long now) {
-  if (!meetWantsRadio()) { meetHeld = false; wifiOff(); return; }          // shut, and its goodbye said (or never owed): radio off, as after any visit
+  if (!meetWantsRadio() && !tttWantsRadio()) { meetHeld = false; wifiOff(); return; }   // shut, and its goodbye said (or never owed), and no board open: radio off, as after any visit
   if (WiFi.status() != WL_CONNECTED) {                   // the WiFi has dropped. It often comes straight back by itself, so it is
     if (!meetDropAt) meetDropAt = now ? now : 1;         // given eight seconds before the radio is switched off and looked for afresh
     if (now - meetDropAt > 8000UL) { wifiOff(); meetNoRadio(now); }
     return;
   }
   meetDropAt = 0;
-  if (!meetOpen) {                                       // it has just left: the goodbye, then off
+  if (!meetOpen && meetByeOwed) {                        // it has just left: the goodbye, then off
     if (meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }
     return;
-  }
+  }                                                      // (the board: with the place shut and nothing owed, on to the usual visits)
   if (fetchNow || now - lastFetchTry >= fetchInterval) { // the 20-minute visit: clock, weather, update check, waves
     fetchNow = false;
     lastFetchTry = now;
@@ -5977,7 +6080,7 @@ void meetNetIdle(unsigned long now) {
     netSelfSnap(); netJob = 1;
     return;
   }
-  if ((long)(now - meetNextAt) >= 0 && meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }
+  if (meetOpen && (long)(now - meetNextAt) >= 0 && meetHandOver(now)) { meetHeld = false; netMeetJob = true; netJob = 1; }   // (the board: the place has no look to make)
 }
 
 // A look into the place (or its goodbye) has come back. Called by netTick. None of the usual visits' schedules or
@@ -5987,7 +6090,7 @@ void meetNetDone(unsigned long now) {
   // (found in review) A look on the board takes seconds, not no time at all: counted from when one starts, the next would
   // follow almost at once and the radio would never rest. So there is always this much quiet after one comes back.
   if (meetOpen && (long)(meetNextAt - (now + MEET_GAP_MS)) < 0) meetNextAt = now + MEET_GAP_MS;
-  if (meetWantsRadio()) meetHeld = true;                 // still open (or a goodbye still owed): the radio stays up
+  if (meetWantsRadio() || tttWantsRadio()) meetHeld = true;   // still open (or a goodbye still owed; or the board was opened meanwhile): the radio stays up
   else wifiOff();
 }
 
@@ -6500,6 +6603,1058 @@ bool meetSignTap(float x, float y, unsigned long now) {
 }
 // ---- MEETING PLACE, part C: end ----
 
+// ---- TIC-TAC-TOE, part A (rules and messages): begin ----
+// The contract is docs/tictactoe.md. This part is the rules, the messages, what is saved and when the relay is asked.
+// Nothing here draws anything: the board on the glass is part B, which calls tttFor, tttTurn, tttLine, tttOffered,
+// tttPlay, tttNew and tttWaiting, and says with tttOpen whether the board is up.
+TttGame ttt[TTT_MAX];
+int tttN = 0;
+bool tttOpen = false;              // the board is on the glass. Set and cleared by part B; only read here (see tttWantsRadio)
+// (Every function here that takes a game is announced by hand, in the very words of its first line. The Arduino
+// build writes an announcement of its own, near the top of the sketch, for any function that has none, and up
+// there it does not yet know what a TttGame is. tttFor, tttTurn and tttLine are announced with the type itself.)
+// What a toy remembers beside a game, for telling what a move that does not fit is (in memory only; it is not saved).
+//   crossed: this toy has just ignored the friend's start because its own stands (both started at once), so the
+//            first move of the start that lost may already be on its way here.
+//   had:     the kind of the last move taken from the friend, for knowing a late copy of it (0: none).
+struct TttNote { uint8_t crossed, had; };
+int tttCount(const TttGame& g, int who);
+bool tttGoing(const TttGame& g);
+uint8_t tttJudge(const TttGame& g);
+void tttClear(TttGame& g, uint8_t first);
+int tttCoreStart(TttGame& g);
+int tttCoreStart(TttGame& g, TttNote& note);
+int tttCoreMove(TttGame& g, int square);
+int tttCoreGot(TttGame& g, int kind, bool lower);
+int tttCoreGot(TttGame& g, TttNote& note, int kind, bool lower);
+bool tttSound(const TttGame& g);
+void tttChanged(TttGame& g, const TttGame& was);
+
+// ---------- the rules (docs/tictactoe.md, "The rules both toys follow") ----------
+// Everything in this first part works on the one game handed to it and on nothing else: no clock, no dice, nothing
+// of the toy. So the checks can play two toys against each other, thousands of games, without a toy.
+const uint8_t TTT_LINES[8][3] = { { 0, 1, 2 }, { 3, 4, 5 }, { 6, 7, 8 }, { 0, 3, 6 }, { 1, 4, 7 }, { 2, 5, 8 }, { 0, 4, 8 }, { 2, 4, 6 } };
+// How many squares one side has (TTT_MINE or TTT_THEIRS), or with TTT_NONE how many are taken at all
+int tttCount(const TttGame& g, int who) {
+  int n = 0;
+  for (int i = 0; i < 9; i++) if (who == TTT_NONE ? g.sq[i] != TTT_NONE : g.sq[i] == who) n++;
+  return n;
+}
+// A game is going from its start until it is won, lost or drawn. A record that nobody has started, or that was
+// called off, has nobody moving first: that is how "no game" is kept.
+bool tttGoing(const TttGame& g) { return (g.first == TTT_MINE || g.first == TTT_THEIRS) && g.over == TTT_PLAYING; }
+int tttLine(const TttGame& g, int out[3]) {
+  for (int l = 0; l < 8; l++) {
+    uint8_t a = g.sq[TTT_LINES[l][0]];
+    if ((a == TTT_MINE || a == TTT_THEIRS) && g.sq[TTT_LINES[l][1]] == a && g.sq[TTT_LINES[l][2]] == a) {
+      if (out) for (int i = 0; i < 3; i++) out[i] = TTT_LINES[l][i];
+      return a;
+    }
+  }
+  return 0;
+}
+// With the same number of squares each, the one who moved first; otherwise the other one; nobody once it is over
+int tttTurn(const TttGame& g) {
+  if (!tttGoing(g)) return TTT_NONE;
+  if (tttCount(g, TTT_MINE) == tttCount(g, TTT_THEIRS)) return g.first;
+  return g.first == TTT_MINE ? TTT_THEIRS : TTT_MINE;
+}
+// What the board says of how it stands: three in a row for either side, or all nine taken
+uint8_t tttJudge(const TttGame& g) {
+  int who = tttLine(g, nullptr);
+  if (who) return who == TTT_MINE ? TTT_WON : TTT_LOST;
+  return tttCount(g, TTT_NONE) == 9 ? TTT_DRAW : TTT_PLAYING;
+}
+// An empty board with this one to move first (TTT_NONE: no game at all). Whose game it is, and its place in the
+// queue for room, are not rules and are left alone.
+void tttClear(TttGame& g, uint8_t first) {
+  memset(g.sq, TTT_NONE, sizeof(g.sq));
+  g.first = first; g.over = TTT_PLAYING;
+}
+// This toy starts a game and moves first. Returns the kind to send: "start over" if one was going, otherwise "new".
+int tttCoreStart(TttGame& g) {
+  int kind = tttGoing(g) ? MK_TTT_AGAIN : MK_TTT_NEW;
+  tttClear(g, TTT_MINE);
+  return kind;
+}
+// The same for a toy that keeps a note beside the game: starting again, it no longer waits for the first move of
+// a start it ignored. (What it last took from the friend it still remembers: a late copy of that can yet arrive.)
+int tttCoreStart(TttGame& g, TttNote& note) {
+  note.crossed = 0;
+  return tttCoreStart(g);
+}
+// This toy takes a square. Returns the kind to send, or 0 when it may not (no game going, not its turn, the square
+// taken, no such square), and then nothing has changed.
+int tttCoreMove(TttGame& g, int square) {
+  if (square < 0 || square > 8 || tttTurn(g) != TTT_MINE || g.sq[square] != TTT_NONE) return 0;
+  int kind = tttMoveKind(tttCount(g, TTT_NONE), square);
+  g.sq[square] = TTT_MINE;
+  g.over = tttJudge(g);
+  return kind;
+}
+// A game message from the friend. lower: this toy's unit number is the lower of the two (when both start at once
+// the lower one's start stands). Returns the kind to send back, or 0 for nothing.
+//
+// One thing here is more than the contract says. By the contract a toy that is told "it is off" only clears its
+// game. Played out by the checks (two toys, every order the messages can cross in), that alone can leave two toys
+// each waiting for the other for good, with no message lost. The shortest way there, A being the lower unit:
+// A starts and takes a square, then starts over; B gets the start and starts over itself; A gets B's "start over"
+// and, having an empty board of its own, keeps its own; B gets A's square, which no longer fits, and says "it is
+// off"; A clears; B then gets A's "start over" and takes it up. Now B waits for A's first move in a game A no
+// longer has. (And if B starts once more before that last step, each ends up waiting for the other's first move.)
+// The trouble is always an "it is off" that was sent before its sender took up a newer start, and that then wipes
+// that start on one side only. So: a toy told "it is off" while it has a game going says "it is off" back, which
+// wipes whatever the other side took up in the meantime, and both are clear. It cannot go back and forth for long:
+// an answer is only made by a toy that had a game going, and only a child's start makes one go.
+//
+// Two more things are told with the note kept beside the game, both about a move that does not fit and yet is no
+// sign that the boards have come apart:
+//  - Both tapped at once. With no game, the first tap sends the start and the first move together. This toy, the
+//    lower unit, keeps its own start and ignores the friend's; the friend's first move is already on its way, and
+//    without this it would not fit here, the game would be called off on both toys, and the two children would
+//    tap again and have the same thing happen. So after ignoring a "new", one move that does not fit and says no
+//    square was taken before it is dropped without a word. The friend, taking up this toy's start, has cleared
+//    that move off its own board, so the two are in step.
+//  - A late copy. A toy sends its last move again while it waits (see tttAgainTick), and a copy can reach a friend
+//    who has the move already and has since started a new game. A move that does not fit, and is the very move
+//    last taken from that friend, is such a copy: dropped without a word. (A copy on the board it was made for is
+//    told by the repeat test below, and one that fits a new board is taken, as any move made in an old game and
+//    landing in a new one is: the next move then puts the two in step or calls the game off.)
+int tttCoreGot(TttGame& g, TttNote& note, int kind, bool lower) {
+  if (kind == MK_TTT_NEW || kind == MK_TTT_AGAIN) {
+    // Did we both start at once? For "new": I move first, they have taken nothing, and it is still going. For
+    // "start over": I move first and my board is empty.
+    bool both = g.first == TTT_MINE && g.over == TTT_PLAYING &&
+                (kind == MK_TTT_NEW ? tttCount(g, TTT_THEIRS) == 0 : tttCount(g, TTT_NONE) == 0);
+    note.had = 0;                                        // (nothing sent before their start can still be on its way)
+    if (both && lower) {                                 // mine stands: theirs is ignored, and they will take up mine
+      // Their first move may be on its way already, and is expected, after a "new" only. A toy sends "new" when
+      // it has no game going, so it cannot have had my start yet: it will take mine up, and that move with it.
+      // "Start over" does not say as much: the friend may have had my start (an empty board) and started over on
+      // purpose, to move first, and then its move stands on its board; dropped here without a word, it would leave
+      // the friend waiting on a move this toy never took, and nothing the friend could tap would mend it.
+      note.crossed = kind == MK_TTT_NEW;
+      return 0;
+    }
+    note.crossed = 0;
+    tttClear(g, TTT_THEIRS);
+    return 0;
+  }
+  if (kind == MK_TTT_VOID) {
+    bool was = tttGoing(g);
+    note.crossed = 0; note.had = 0;
+    tttClear(g, TTT_NONE);
+    return was ? MK_TTT_VOID : 0;                        // (see above: said back once, by a toy that had a game going)
+  }
+  if (kind >= MK_TTT_MOVE && kind < MK_TTT_MOVE + 36) {
+    int s = (kind - MK_TTT_MOVE) / 9, q = (kind - MK_TTT_MOVE) % 9;
+    // First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
+    // again, and a toy that waits sends its last move again). A move for a square that is already theirs, saying
+    // one or two squares fewer than are taken now (modulo 4), is a move this toy already has, before or after its
+    // own answer to it: nothing changes.
+    // Which of the two it must be is known, and is asked: one fewer if they moved last, two if this toy has
+    // answered since. (Asked loosely, "one or two", two toys that start over across each other and then each
+    // take the square they took before swallow each other's moves as repeats, and each waits for the other for
+    // good: fourteen events with nothing lost and nothing sent twice, which the checks play. Asked this way those
+    // moves do not fit, and the game is called off on both toys.)
+    if (g.sq[q] == TTT_THEIRS) {
+      int n = tttCount(g, TTT_NONE);
+      bool theyLast = (n & 1) ? g.first == TTT_THEIRS : g.first == TTT_MINE;   // (the one who moved first made the 1st, 3rd, 5th... move)
+      if (((n - s) & 3) == (theyLast ? 1 : 2)) return 0;
+    }
+    if (tttTurn(g) == TTT_THEIRS && g.sq[q] == TTT_NONE && (tttCount(g, TTT_NONE) & 3) == s) {
+      g.sq[q] = TTT_THEIRS;
+      g.over = tttJudge(g);
+      note.crossed = 0; note.had = (uint8_t)kind;
+      return 0;
+    }
+    if (note.had == kind) return 0;                      // a late copy of the move last taken from them
+    // The first move of the start that lost: once. (Only once, and it is not remembered as a move this toy has:
+    // should that start of mine never reach the friend, the friend's toy sends its move again, that copy does not
+    // fit here, and the VOID it gets is what puts the two right.)
+    if (note.crossed && s == 0) { note.crossed = 0; return 0; }
+    note.crossed = 0; note.had = 0;
+    tttClear(g, TTT_NONE);                               // our two boards have come apart: mine is off, and they are told
+    return MK_TTT_VOID;
+  }
+  return 0;                                              // a game kind this version does not know: dropped quietly
+}
+// The rules with nothing remembered beside the game (each message judged on the board alone)
+int tttCoreGot(TttGame& g, int kind, bool lower) {
+  TttNote none = { 0, 0 };
+  return tttCoreGot(g, none, kind, lower);
+}
+// Is this a game kind this version knows what to do with?
+bool tttKnown(int kind) { return kind == MK_TTT_NEW || kind == MK_TTT_AGAIN || kind == MK_TTT_VOID || (kind >= MK_TTT_MOVE && kind < MK_TTT_MOVE + 36); }
+
+// ---------- this toy's games ----------
+// Game messages go out through the same queue as waves (the outbox), so they travel in "out=" like any message.
+// But the mail's list is what remembers a wave that has not gone yet, across a restart, and game messages are not
+// in the mail. So they are remembered here until the relay has them (tttOwed, saved with the games): a move made
+// away from WiFi and followed by a flat battery still goes out, and the friend's board does not fall behind.
+// The first tttQueued of them are in the outbox now, in this order; any others wait for room there. Only an "it
+// is off" ever waits: a move or a start for which the outbox has no room is refused instead (the square stays
+// empty), and nothing new is taken while one waits, so the order is always kept.
+#define TTT_OWED_MAX (MAX_OUTBOX + MAX_FRIENDS)
+#define TTT_SAVE_VER 1
+#define TTT_POLL_MS  4000UL        // while the board is open the relay is asked this often (counted from when the last asking began)
+#define TTT_GAP_MS   2000UL        // and never sooner than this after the last answer came back, so the radio has some quiet
+#define TTT_FAST_MS  1000UL        // after a move of its own the next asking follows this soon on the one before
+#define TTT_STAY_MS  (20UL * 60000UL)   // the board shuts itself after this long (part B's doing)...
+#define TTT_IDLE_MS  180000UL           // ...and after this long without a touch
+#define TTT_GRACE_MS 30000UL            // past either of those by this much, the radio is let go whatever the board says
+struct TttOwed { char who[7]; uint8_t kind; };
+TttOwed tttOwed[TTT_OWED_MAX];
+int tttOwedN = 0, tttQueued = 0;
+uint32_t tttStamp = 0;             // goes up with everything that happens in any game; a game's own stamp is its last
+uint8_t tttFails = 0;              // askings in a row that failed while the board was open
+// A start is the one game message a child can send over and over without the friend doing anything, and the relay
+// lets a toy send 600 game messages an hour: past that it drops them without a word, and the boards come apart.
+// So starts have an allowance here, far below that: twelve in a row, and then one more every ten seconds.
+#define TTT_STARTS    12
+#define TTT_START_MS  10000UL
+uint8_t tttStarts = TTT_STARTS;    // how many starts may be made right now
+unsigned long tttStartAt = 0;      // when that count was last added to
+// Beside each game, in memory only (a restart forgets it, which costs nothing but a move not sent again):
+//   note    what the rules remember for telling a move that does not fit (see TttNote)
+//   again   the kind of this toy's last move while it may still be sent again (0: none): see tttAgainTick
+//   sends   how many of its three turns to be sent again have come
+//   gone    the relay has taken the move itself; at: when
+struct TttSide { TttNote note; uint8_t again, sends; bool gone; unsigned long at; };
+TttSide tttSide[TTT_MAX];
+#define TTT_AGAIN_N 3
+const unsigned long TTT_AGAIN_MS[TTT_AGAIN_N] = { 15000UL, 45000UL, 120000UL };   // after the move went: a first time, a second, and a last
+bool tttWanted = false;            // the radio was being kept for the board at the last look (tttWatch)
+unsigned long tttRadioSince = 0;        // since when the board has been on the glass (0: it is not)
+
+// The radio is kept up for the board, and the relay asked every few seconds, only while all of this holds. The
+// board itself is trusted for none of it: a board that forgot to say it had shut, or stayed up past its own
+// limits, would otherwise keep the radio on until the battery was flat.
+bool tttWantsRadio() {
+  if (!TTT_ON || !tttOpen || ui != UI_TTT) return false;                 // the board must really be the screen that is showing
+  if (!friendsOn() || !friendKey[0] || petAsleep() || meetBatteryLow()) return false;   // (asleep, nothing is asked: as for waves)
+  unsigned long now = millis();
+  if (tttRadioSince && now - tttRadioSince > TTT_STAY_MS + TTT_GRACE_MS) return false;
+  if (now - lastTouchAt > TTT_IDLE_MS + TTT_GRACE_MS) return false;
+  return true;
+}
+// The next asking, brought forward: something of this toy's is waiting to go, or the board has just opened. Never
+// closer than TTT_FAST_MS to the start of the one before, however fast the squares are tapped.
+void tttSoon(unsigned long now) {
+  unsigned long at = now + 250;
+  if (wifiBusy && (long)(at - (wifiStartedAt + TTT_FAST_MS)) < 0) at = wifiStartedAt + TTT_FAST_MS;
+  if ((long)(friendNextAt - at) > 0) friendNextAt = at;
+}
+// An answer has come back and game messages made meanwhile are waiting (and no wave, which goes at once as ever):
+// they go straight away, but no closer than TTT_FAST_MS to the start of the asking that has just come back.
+unsigned long tttAfterMove(unsigned long now) {
+  unsigned long at = wifiStartedAt + TTT_FAST_MS;
+  return (long)(at - now) > 0 ? at : now;
+}
+// When to ask next after an answer, with the board open: TTT_POLL_MS after that asking began, but with some quiet first
+unsigned long tttNextAsk(unsigned long now) {
+  unsigned long at = wifiStartedAt + TTT_POLL_MS;
+  if ((long)(at - (now + TTT_GAP_MS)) < 0) at = now + TTT_GAP_MS;
+  return at;
+}
+// After an asking that failed with the board open: again after 8 seconds, then 12, then every 16 (the meeting
+// place's way), where the usual wait would be a minute and more.
+unsigned long tttRetryMs() {
+  if (tttFails < 200) tttFails++;
+  return TTT_POLL_MS * ((tttFails < 3 ? tttFails : 3) + 1UL);
+}
+void tttAgainTick(unsigned long now);
+// Called by netTick on every loop: has the board just opened or shut? (And is a move due to be sent again?)
+void tttWatch(unsigned long now) {
+  tttAgainTick(now);
+  bool up = TTT_ON && tttOpen && ui == UI_TTT;
+  if (up && !tttRadioSince) tttRadioSince = now ? now : 1;
+  if (!up) tttRadioSince = 0;
+  bool want = tttWantsRadio();
+  if (want && !tttWanted) {                              // just opened: what the friend did while it was shut, at once
+    tttFails = 0;
+    tttSoon(now);
+  } else if (!want && tttWanted) {                       // just shut: back to the usual wait, unless something is still to go
+    tttFails = 0;
+    unsigned long usual = now + (friendFails ? friendRetryDelay() : FRIEND_CHECK_S * 1000UL);
+    if (!outboxN && (long)(friendNextAt - usual) < 0) friendNextAt = usual;
+  }
+  tttWanted = want;
+}
+
+TttIn netTtt[TTT_IN_MAX];
+volatile int netTttN = 0;
+char netTttLost[MAX_FRIENDS][8];
+volatile int netTttLostN = 0;
+void tttSave();
+// A unit's name as this part will keep it and send to it: one to six letters or digits (the relay's are six)
+bool tttIdOk(const char* id) {
+  if (!id) return false;
+  int n = 0;
+  for (; id[n]; n++) if (n >= 6 || !((id[n] >= '0' && id[n] <= '9') || (id[n] >= 'A' && id[n] <= 'Z') || (id[n] >= 'a' && id[n] <= 'z'))) return false;
+  return n >= 1;
+}
+// How many things in the outbox are waves and visits (and not game messages): what the notes on the Friends screens are about
+int outboxWaves() {
+  int n = 0;
+  for (int i = 0; i < outboxN; i++) if (!isTtt(outbox[i].kind)) n++;
+  return n;
+}
+// Those that wait for room go into the outbox, oldest first, as far as there is room. True: something went in.
+bool tttFlush() {
+  bool any = false;
+  while (tttQueued < tttOwedN && outboxN < MAX_OUTBOX) {
+    // (Safe while a request is running, as in outboxPut: that request only sends what was waiting when it began.)
+    memset(&outbox[outboxN], 0, sizeof(outbox[0]));
+    strlcpy(outbox[outboxN].who, tttOwed[tttQueued].who, sizeof(outbox[0].who));
+    outbox[outboxN].kind = tttOwed[tttQueued].kind;
+    outboxN = outboxN + 1;
+    tttQueued++;
+    any = true;
+  }
+  return any;
+}
+// Can a move or a start be taken now? Only if it can go into the outbox this moment.
+bool tttRoom() { return tttQueued == tttOwedN && tttOwedN < TTT_OWED_MAX && outboxN < MAX_OUTBOX; }
+// One game message for a friend. No row in the mail, no XP, no note on the screen. The caller saves.
+void tttSend(const char* who, int kind, unsigned long now) {
+  if (tttOwedN >= TTT_OWED_MAX) return;                  // (cannot be: a move asks tttRoom first, and "it is off" is owed once a friend)
+  memset(&tttOwed[tttOwedN], 0, sizeof(tttOwed[0]));
+  strlcpy(tttOwed[tttOwedN].who, who, sizeof(tttOwed[0].who));
+  tttOwed[tttOwedN].kind = (uint8_t)kind;
+  tttOwedN++;
+  if (tttFlush()) { tttSoon(now); friendAskAt = now ? now : 1; }      // it goes within about a second, as a wave goes at once
+}
+// "It is off" for a friend. It always gets a place (it may have to wait for room in the outbox), because a toy
+// that cleared its game without saying so would leave the friend waiting. If the last thing still owed to that
+// friend is already an "it is off", a second one straight after it would say no more, and is not sent.
+void tttSendVoid(const char* who, unsigned long now) {
+  for (int i = tttOwedN - 1; i >= 0; i--) {
+    if (strncmp(tttOwed[i].who, who, sizeof(tttOwed[0].who) - 1) != 0) continue;
+    if (tttOwed[i].kind == MK_TTT_VOID) return;
+    break;
+  }
+  tttSend(who, MK_TTT_VOID, now);
+}
+// The relay has taken the first n game messages that were in the outbox: they are no longer owed. If one of them
+// is the last move of a game, the count to sending it again begins now.
+void tttSent(int n, unsigned long now) {
+  if (n > tttQueued) n = tttQueued;
+  if (n <= 0) return;
+  for (int i = 0; i < n; i++) {
+    TttGame* g = tttFor(tttOwed[i].who, false);
+    if (!g) continue;
+    TttSide& sd = tttSide[g - ttt];
+    if (sd.again && sd.again == tttOwed[i].kind && !sd.gone) { sd.gone = true; sd.at = now; }
+  }
+  for (int i = n; i < tttOwedN; i++) tttOwed[i - n] = tttOwed[i];
+  tttOwedN -= n; tttQueued -= n;
+  tttSave();
+}
+// The last move again, while the friend is waited for. An answer from the relay that is lost on its way takes the
+// messages in it with it for good, and then each toy waits for the other: this one for the friend's answer, the
+// friend for a move it never got. No child would know to start over. So when this toy's move has gone to the
+// relay and nothing has come of the friend since, the same move goes again after 15 seconds, after 45, and a last
+// time after 2 minutes. A friend that has the move ignores it (the repeat test, or a late copy); one that does
+// not takes it, and it fits, because nothing else has changed on that board. The move that ends a game is sent
+// again like any other: the friend may never have seen how it ended.
+// It rides the next ordinary visit to the relay, whenever that is: nothing is hurried and the radio is not kept
+// for it. A turn that falls when the outbox has no room, when a copy is still waiting to go, or when the friend
+// is no longer in the list, is let pass. Anything that changes the game ends it: the friend's next move, a start
+// by either, a VOID, this toy's own next move (which is then the one sent again). A move of the friend's that is
+// only a repeat changes nothing and ends nothing: the friend may be sending again because it lacks this very move.
+void tttAgainTick(unsigned long now) {
+  for (int i = 0; i < tttN; i++) {
+    TttSide& sd = tttSide[i];
+    if (!sd.again || !sd.gone || sd.sends >= TTT_AGAIN_N) continue;
+    if ((long)(now - (sd.at + TTT_AGAIN_MS[sd.sends])) < 0) continue;
+    sd.sends++;                                          // this turn has come, whether or not it can be taken
+    bool listed = false;
+    for (int f = 0; f < friendN && !listed; f++) listed = strcmp(friends[f].id, ttt[i].id) == 0 && tttOffered(f);
+    bool waiting = false;
+    for (int o = 0; o < tttOwedN && !waiting; o++) waiting = tttOwed[o].kind == sd.again && strcmp(tttOwed[o].who, ttt[i].id) == 0;
+    if (!listed || waiting || !tttRoom()) continue;
+    memset(&tttOwed[tttOwedN], 0, sizeof(tttOwed[0]));
+    strlcpy(tttOwed[tttOwedN].who, ttt[i].id, sizeof(tttOwed[0].who));
+    tttOwed[tttOwedN].kind = sd.again;
+    tttOwedN++;
+    tttFlush();                                          // (into the outbox, and no more: see above)
+    tttSave();
+  }
+}
+
+// What is saved (the settings store, key "ttt", written when a game or what is owed changes; nothing is written
+// until the first game message is sent or comes in):
+//   1 byte   TTT_SAVE_VER
+//   1 byte   how many games (0 to TTT_MAX), then for each, 24 bytes: the friend's unit (8, zero-filled after the
+//            name), nine squares, who moved first, how it stands, the not-looked-at mark, its stamp (4, low byte first)
+//   1 byte   how many game messages are still owed (0 to TTT_OWED_MAX), then for each, 8 bytes: who for (7), the kind
+// Read back at start-up, it is believed only if every byte of it makes sense (tttLoad); anything else, and the toy
+// starts with no games, which costs a game and nothing more.
+#define TTT_SAVE_GAME 24
+#define TTT_SAVE_MAX (3 + TTT_MAX * TTT_SAVE_GAME + TTT_OWED_MAX * 8)
+#define TTT_ROOM 12                // entries the settings store must have to spare before the games may be written (the block is 9 at its largest)
+void tttSave() {
+  if (noSaves) return;
+  if (prefs.freeEntries() < NVS_SPARE + TTT_ROOM) return;                  // nearly full: the games keep to memory, like the diary (the settings that matter more are not squeezed)
+  uint8_t buf[TTT_SAVE_MAX];
+  size_t n = 0;
+  buf[n++] = TTT_SAVE_VER;
+  buf[n++] = (uint8_t)tttN;
+  for (int i = 0; i < tttN; i++) {
+    const TttGame& g = ttt[i];
+    memset(buf + n, 0, 8); memcpy(buf + n, g.id, strnlen(g.id, 6)); n += 8;
+    memcpy(buf + n, g.sq, 9); n += 9;
+    buf[n++] = g.first; buf[n++] = g.over; buf[n++] = g.fresh ? 1 : 0;
+    for (int b = 0; b < 4; b++) buf[n++] = (uint8_t)(g.stamp >> (8 * b));
+  }
+  buf[n++] = (uint8_t)tttOwedN;
+  for (int i = 0; i < tttOwedN; i++) {
+    memset(buf + n, 0, 7); memcpy(buf + n, tttOwed[i].who, strnlen(tttOwed[i].who, 6)); n += 7;
+    buf[n++] = tttOwed[i].kind;
+  }
+  prefs.putBytes("ttt", buf, n);
+}
+// A unit's name as it may stand in what is saved: one to "most" letters or digits, then nothing but zeros
+static bool tttNameOk(const uint8_t* p, int room, int most) {
+  int len = 0;
+  while (len < room && p[len]) len++;
+  if (len < 1 || len > most) return false;
+  for (int i = 0; i < len; i++) if (!((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'A' && p[i] <= 'Z') || (p[i] >= 'a' && p[i] <= 'z'))) return false;
+  for (int i = len; i < room; i++) if (p[i]) return false;
+  return true;
+}
+// Is this a board that a game played by the rules could have come to? Squares are squares, the one who moved first
+// has as many as the other or one more, how it stands is what the squares say, and "no game" is an empty board.
+bool tttSound(const TttGame& g) {
+  for (int i = 0; i < 9; i++) if (g.sq[i] > TTT_THEIRS) return false;
+  if (g.first > TTT_THEIRS || g.over > TTT_DRAW || g.fresh > 1) return false;
+  int mine = tttCount(g, TTT_MINE), theirs = tttCount(g, TTT_THEIRS);
+  if (g.first == TTT_NONE) return mine + theirs == 0 && g.over == TTT_PLAYING;
+  int ahead = g.first == TTT_MINE ? mine - theirs : theirs - mine;
+  if (ahead != 0 && ahead != 1) return false;
+  if (g.over != tttJudge(g)) return false;
+  // (three in a row for both at once cannot be played; nor can a win by the side that did not move last)
+  int lines[3] = { 0, 0, 0 };
+  for (int l = 0; l < 8; l++) { uint8_t a = g.sq[TTT_LINES[l][0]]; if (a != TTT_NONE && g.sq[TTT_LINES[l][1]] == a && g.sq[TTT_LINES[l][2]] == a) lines[a]++; }
+  if (lines[TTT_MINE] && lines[TTT_THEIRS]) return false;
+  bool lastMine = (g.first == TTT_MINE) == (ahead == 1);
+  if (lines[TTT_MINE] && !lastMine) return false;
+  if (lines[TTT_THEIRS] && lastMine) return false;
+  return true;
+}
+// Start-up: the saved games, if they are there and sound, and what was still owed goes back in the queue. Called
+// after outboxFromLedger(), which has put back the waves that were owed.
+void tttLoad() {
+  tttN = 0; tttOwedN = 0; tttQueued = 0; tttStamp = 0;
+  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed)); memset(tttSide, 0, sizeof(tttSide));
+  if (!TTT_ON) return;
+  if (!prefs.isKey("ttt")) return;                       // (nothing saved yet: no game has been played on this toy)
+  size_t have = prefs.getBytesLength("ttt");
+  uint8_t buf[TTT_SAVE_MAX];
+  if (have < 3 || have > sizeof(buf) || prefs.getBytes("ttt", buf, have) != have) return;
+  if (buf[0] != TTT_SAVE_VER || buf[1] > TTT_MAX) return;
+  size_t gamesEnd = 2 + (size_t)buf[1] * TTT_SAVE_GAME;
+  if (have < gamesEnd + 1 || buf[gamesEnd] > TTT_OWED_MAX || have != gamesEnd + 1 + (size_t)buf[gamesEnd] * 8) return;
+  TttGame got[TTT_MAX]; TttOwed owed[TTT_OWED_MAX];
+  memset(got, 0, sizeof(got)); memset(owed, 0, sizeof(owed));
+  uint32_t top = 0;
+  for (int i = 0; i < buf[1]; i++) {
+    const uint8_t* p = buf + 2 + i * TTT_SAVE_GAME;
+    if (!tttNameOk(p, 8, 6)) return;
+    TttGame& g = got[i];
+    memcpy(g.id, p, 6);
+    memcpy(g.sq, p + 8, 9);
+    g.first = p[17]; g.over = p[18]; g.fresh = p[19];
+    g.stamp = (uint32_t)p[20] | ((uint32_t)p[21] << 8) | ((uint32_t)p[22] << 16) | ((uint32_t)p[23] << 24);
+    if (!tttSound(g)) return;
+    for (int j = 0; j < i; j++) if (strcmp(got[j].id, g.id) == 0) return;           // one game a friend
+    if (g.stamp > top) top = g.stamp;
+  }
+  for (int i = 0; i < buf[gamesEnd]; i++) {
+    const uint8_t* p = buf + gamesEnd + 1 + i * 8;
+    if (!tttNameOk(p, 7, 6) || !tttKnown(p[7])) return;
+    memcpy(owed[i].who, p, 6);
+    owed[i].kind = p[7];
+  }
+  tttN = buf[1]; memcpy(ttt, got, sizeof(ttt));
+  tttOwedN = buf[gamesEnd]; memcpy(tttOwed, owed, sizeof(tttOwed));
+  tttStamp = top;
+  tttFlush();                                            // (like the waves put back just before, they go with the next visit to the relay)
+}
+// The gift-wrap reset has just emptied the settings store: the games go with it
+void tttWipe() {
+  tttN = 0; tttOwedN = 0; tttQueued = 0; tttStamp = 0;
+  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed)); memset(tttSide, 0, sizeof(tttSide));
+}
+
+bool tttOffered(int friendIdx) {
+  return TTT_ON && friendIdx >= 0 && friendIdx < friendN && friends[friendIdx].card && friends[friendIdx].games >= 1;
+}
+// The game with that friend. make: if there is none, an empty record is started for it (no game yet: nobody moves
+// first). With all the places taken the one least recently played in makes room; a record nobody ever started goes
+// before any real game, and the game that is on the glass right now never goes.
+TttGame* tttFor(const char* id, bool make) {
+  if (!id || !id[0]) return nullptr;
+  for (int i = 0; i < tttN; i++) if (strcmp(ttt[i].id, id) == 0) return &ttt[i];
+  if (!make || !tttIdOk(id)) return nullptr;
+  int at = -1;
+  if (tttN < TTT_MAX) at = tttN++;
+  else {
+    const char* shown = (tttOpen && ui == UI_TTT && friendSel >= 0 && friendSel < friendN) ? friends[friendSel].id : "";
+    for (int pass = 0; pass < 2 && at < 0; pass++)       // first among the records that hold no game, then among them all
+      for (int i = 0; i < tttN; i++) {
+        if (strcmp(ttt[i].id, shown) == 0 || (pass == 0 && ttt[i].first != TTT_NONE)) continue;
+        if (at < 0 || ttt[i].stamp < ttt[at].stamp) at = i;
+      }
+    if (at < 0) return nullptr;                          // (cannot be: at most one record is the one on the glass)
+  }
+  memset(&ttt[at], 0, sizeof(ttt[0]));
+  memset(&tttSide[at], 0, sizeof(tttSide[0]));           // (what was remembered beside the game that stood here goes with it)
+  strlcpy(ttt[at].id, id, sizeof(ttt[0].id));
+  ttt[at].stamp = ++tttStamp;
+  return &ttt[at];
+}
+// When both start at once the lower unit number's start stands. Both toys must come to the same answer, so the
+// two names are compared the same way on both, whatever case the relay hands them on in.
+bool tttLower(const char* id) {
+  const char* a = unitId;
+  for (; *a && *id; a++, id++) {
+    char x = (*a >= 'a' && *a <= 'z') ? (char)(*a - 32) : *a, y = (*id >= 'a' && *id <= 'z') ? (char)(*id - 32) : *id;
+    if (x != y) return x < y;
+  }
+  return !*a && *id;                                     // (the shorter of two that begin alike; never both of two toys)
+}
+// Something has happened in a game: it is marked as not looked at yet, moved to the back of the queue for room,
+// counted in the diary if it has just ended (once: a game ends once), and saved.
+void tttChanged(TttGame& g, const TttGame& was) {
+  g.fresh = 1;
+  g.stamp = ++tttStamp;
+  tttSide[&g - ttt].again = 0;                           // whatever move was being sent again: no longer (tttPlay names the new one)
+  if (tttGoing(was) && g.first != TTT_NONE && g.over != TTT_PLAYING) happened(EV_TTT, g.over, g.id);
+  tttSave();
+}
+bool tttPlay(int square, unsigned long now) {
+  if (!tttOffered(friendSel) || !tttRoom()) return false;                 // (no room in the outbox: the move is not made)
+  TttGame* g = tttFor(friends[friendSel].id, false);
+  if (!g) return false;
+  TttGame was = *g;
+  int kind = tttCoreMove(*g, square);
+  if (!kind) return false;
+  tttSend(g->id, kind, now);
+  tttChanged(*g, was);
+  TttSide& sd = tttSide[g - ttt];
+  sd.again = (uint8_t)kind; sd.sends = 0; sd.gone = false;                 // sent again, should nothing come of the friend (tttAgainTick)
+  return true;
+}
+bool tttNew(unsigned long now) {
+  if (!tttOffered(friendSel) || !tttRoom()) return false;
+  unsigned long more = (now - tttStartAt) / TTT_START_MS;                  // the allowance of starts fills up again with time
+  if (more) { tttStarts = (uint8_t)(more + tttStarts > TTT_STARTS ? TTT_STARTS : more + tttStarts); tttStartAt += more * TTT_START_MS; }
+  if (!tttStarts) return false;                                            // (tapped far faster than any game is played: not this time)
+  TttGame* g = tttFor(friends[friendSel].id, true);
+  if (!g) return false;
+  tttStarts--;
+  TttGame was = *g;
+  tttSend(g->id, tttCoreStart(*g, tttSide[g - ttt].note), now);
+  tttChanged(*g, was);
+  return true;
+}
+// A game message has come in (friendResults hands them over in the order they arrived). One from a unit that is
+// not in the friends list, or of a kind this version does not know, is dropped.
+void tttArrive(const char* from, int kind, unsigned long now) {
+  if (!TTT_ON || !tttIdOk(from) || !tttKnown(kind)) return;
+  bool known = false;
+  for (int i = 0; i < friendN && !known; i++) known = strcmp(friends[i].id, from) == 0;
+  if (!known) return;
+  TttGame* g = tttFor(from, kind == MK_TTT_NEW || kind == MK_TTT_AGAIN);
+  if (!g) {                                              // no game with them here (never one, or it made room for another)
+    if (kind != MK_TTT_VOID) { tttSendVoid(from, now); tttSave(); }      // a move for a game this toy does not have: it does not fit
+    return;
+  }
+  TttGame was = *g;
+  int back = tttCoreGot(*g, tttSide[g - ttt].note, kind, tttLower(from));
+  if (back) tttSendVoid(from, now);
+  if (memcmp(was.sq, g->sq, sizeof(was.sq)) != 0 || was.first != g->first || was.over != g->over) tttChanged(*g, was);
+  else if (back) tttSave();
+}
+// The answer the game messages came in had more of them than there was room to keep (it would take a relay that
+// hands over everything at once, and a long absence). Rather than play on with some missing, the game with each
+// friend whose message was let go is called off, and the friend told.
+void tttLostTrack(const char* from, unsigned long now) {
+  if (!TTT_ON || !tttIdOk(from)) return;
+  bool known = false;
+  for (int i = 0; i < friendN && !known; i++) known = strcmp(friends[i].id, from) == 0;
+  if (!known) return;
+  TttGame* g = tttFor(from, false);
+  tttSendVoid(from, now);
+  if (g) memset(&tttSide[g - ttt].note, 0, sizeof(TttNote));
+  if (g && g->first != TTT_NONE) { TttGame was = *g; tttClear(*g, TTT_NONE); tttChanged(*g, was); }
+  else tttSave();
+}
+int tttWaiting() {
+  int n = 0;
+  for (int i = 0; i < tttN; i++) if (ttt[i].fresh && tttTurn(ttt[i]) == TTT_MINE) n++;
+  return n;
+}
+// ---- TIC-TAC-TOE, part A (rules and messages): end ----
+
+// (Between the two parts of tic-tac-toe. Nothing goes here: it keeps the two blocks apart, so that two people can
+// work on them at the same time.)
+
+// ---- TIC-TAC-TOE, part B (the board): begin ----
+// The board on the glass, the ways to it (a third picture button on a friend's page, and a small picture in the
+// world when a game is waiting for this toy's move) and the ways out. The rules, the messages and what is kept are
+// part A's: nothing here changes a game except through tttPlay() and tttNew(), and through the "fresh" mark, which
+// looking at a game clears.
+
+#define TTT_IDLE_MS   180000UL         // it goes home by itself after this long without a touch (by the cards' own clock, uiUntil)
+#define TTT_STAY_MS   (20UL * 60000UL) // and after this long whatever happens (a finger resting on the glass would hold it open, and the radio on)
+#define TTT_AGAIN_MS  3000UL           // "start over" during a game: the second tap has to come within this
+#define TTT_END_MS    1500UL           // a game has just ended: for this long a tap on a square starts nothing (the last move's second tap would wipe the board before it was seen)
+#define TTT_X         54               // the board: three by three squares of a fingertip each, as high up as 90% of the radius lets
+#define TTT_Y         34               // nine such squares go, which leaves the two buttons their row underneath
+#define TTT_CELL      TARGET_MIN
+#define TTT_SIGN_X    98               // in the world: the box of the small picture that says a game is waiting (44 by 44, top middle:
+#define TTT_SIGN_Y    16               // between the meeting place's balloon and the envelope, above everything that walks or stands)
+enum TttItem { TT_SQ = 1, TT_BACK = TT_SQ + 9, TT_AGAIN };   // TT_SQ + 0..8: the squares, rows from the top, left to right
+const Col TTT_BG = { 30, 34, 60 };                           // the night blue of the Friends pages
+const Col TTT_BLUE = { 70, 110, 220 }, TTT_SKY = { 206, 222, 250 };   // the friend's squares: a blue rim, a pale blue middle (its own: honey and cream)
+
+char tttWith[8] = "";                  // whose game is on the board, by id: the list can be refreshed, and its order change, while it is open
+bool tttFromPage = false;              // it was opened from that friend's page, so the way back leads there
+unsigned long tttSince = 0;            // when it was opened
+unsigned long tttPopAt = 0;            // a face is popping into a square since then (0: none)
+int8_t tttPopSq = -1;                  // and which square
+unsigned long tttNoAt = 0;             // "not yet": the board is shaking its head since then (0: it is not)
+unsigned long tttArmAt = 0;            // "start over" was tapped once during a game at this time, and waits for its second tap (0: it does not)
+unsigned long tttEndAt = 0;            // the game on the board ended, here and now, at this time: the little show runs from it (0: no show)
+uint8_t tttSeen[9];                    // the squares as the last look had them: a new face of the friend's is its move arriving
+uint8_t tttSeenOver = TTT_PLAYING;     // and how the game stood
+unsigned long tttSignAt = 0;           // in the world: since when the small picture has been there (0: it is not)
+
+// (Said ahead of themselves, as everything is here that takes a game: the Arduino IDE writes its own line of this
+// kind for any function that has none, and puts it near the top of the sketch, where a TttGame is not yet known.)
+static inline int tttSq(const TttGame* g, int q);
+static inline int tttEnded(const TttGame* g);
+static inline int tttMove(const TttGame* g);
+void tttLook(const TttGame* g);
+
+// A game's squares and its end, whatever bytes are in it: anything that is not one of the values there are counts as
+// an empty square, or as a game still going
+static inline int tttSq(const TttGame* g, int q) {
+  if (!g || q < 0 || q > 8) return TTT_NONE;
+  return g->sq[q] == TTT_MINE ? TTT_MINE : g->sq[q] == TTT_THEIRS ? TTT_THEIRS : TTT_NONE;
+}
+static inline int tttEnded(const TttGame* g) {
+  return g && (g->over == TTT_WON || g->over == TTT_LOST || g->over == TTT_DRAW) ? (int)g->over : (int)TTT_PLAYING;
+}
+static inline int tttMove(const TttGame* g) {            // whose move: TTT_MINE, TTT_THEIRS, or TTT_NONE (no game, not begun, over)
+  int t = g ? tttTurn(*g) : (int)TTT_NONE;
+  return t == TTT_MINE || t == TTT_THEIRS ? t : (int)TTT_NONE;
+}
+// The friend whose game is on the board, as an index into friends[]: -1 when that friend is no longer in the list,
+// or can no longer play
+int tttFriend() {
+  if (!TTT_ON || !relayUrl[0] || !tttWith[0]) return -1;
+  for (int i = 0; i < friendN; i++) if (strcmp(friends[i].id, tttWith) == 0) return tttOffered(i) ? i : -1;
+  return -1;
+}
+void tttLook(const TttGame* g) {                         // the board as it stands is the board that has been seen
+  for (int q = 0; q < 9; q++) tttSeen[q] = (uint8_t)tttSq(g, q);
+  tttSeenOver = (uint8_t)tttEnded(g);
+}
+
+// ---------- the ways in ----------
+// The third picture button on a friend's page: only for a friend who can play
+bool tttButtonShown() { return TTT_ON && relayUrl[0] && friendN > 0 && tttOffered(friendSel % friendN); }
+// The game with the friend whose page is showing is waiting for this toy's move
+bool tttButtonMyMove() {
+  if (!tttButtonShown()) return false;
+  return tttMove(tttFor(friends[friendSel % friendN].id, false)) == TTT_MINE;
+}
+// A little board: nine squares, a few of them taken. dotted: with the red dot that says "your move".
+void tttLittleBoard(float x, float y, float cell, float gap, bool dotted) {
+  static const uint8_t TAKEN[9] = { TTT_MINE, TTT_NONE, TTT_THEIRS, TTT_NONE, TTT_MINE, TTT_NONE, TTT_THEIRS, TTT_NONE, TTT_NONE };
+  float step = cell + gap, x0 = x - step - cell / 2.0f, y0 = y - step - cell / 2.0f;
+  for (int q = 0; q < 9; q++)
+    fRR(x0 + (q % 3) * step, y0 + (q / 3) * step, cell, cell, 2, TAKEN[q] == TTT_MINE ? C_HONEY : TAKEN[q] == TTT_THEIRS ? TTT_BLUE : Col{ 196, 190, 204 });
+  if (dotted) { float dx = x + step + cell / 2.0f + 1, dy = y - step - cell / 2.0f - 1; fCirc(dx, dy, 6, C_CREAM); fCirc(dx, dy, 4.5f, C_ALERT); }
+}
+void drawTttButton(const Target& t) {
+  float x = t.x + t.w / 2.0f, y = t.y + t.h / 2.0f;
+  bool mine = tttButtonMyMove();
+  fRR(t.x + 2, t.y + 2, t.w - 4, t.h - 4, 11, C_CREAM);
+  tttLittleBoard(x, y + (mine ? sinf(nowS * 5) * 1.5f : 0), 9, 2, mine);     // waiting for its move: the dot, and the board bobs
+}
+
+// Whose game the small picture in the world stands for, as an index into friends[]: the one most lately played in
+// of those that are waiting for this toy's move and have not been looked at. -1 for none.
+int tttSignFriend() {
+  int best = -1; uint32_t bestStamp = 0;
+  for (int i = 0; i < tttN && i < TTT_MAX; i++) {
+    const TttGame& g = ttt[i];
+    if (!g.fresh || tttMove(&g) != TTT_MINE || (best >= 0 && g.stamp < bestStamp)) continue;
+    for (int f = 0; f < friendN; f++)
+      if (strncmp(friends[f].id, g.id, sizeof(g.id)) == 0 && tttOffered(f)) { best = f; bestStamp = g.stamp; break; }
+  }
+  return best;
+}
+// A small board bobbing at the top of the sky while a game is waiting for this toy's move. Tap it to go to that
+// game. It makes no sound, and is not there during the hop game, during hide and seek, or while the creature is
+// indoors or asleep (as the meeting place's balloon is not).
+bool tttSignShown() {
+  return TTT_ON && ui == UI_WORLD && !gameOn && !hideState && !petInside && !petAsleep() && relayUrl[0] && tttWaiting() > 0 && tttSignFriend() >= 0;
+}
+// However the board was left (a card opened over it by a serial key, anything that only changed the screen), part A
+// must stop asking the relay every few seconds. Every way out that is meant goes through leaveTtt(); this catches
+// the rest. It is asked from the world's drawing, which every screen that can come up over the board goes through
+// (the menu and the cards are drawn over the world), and from a tap in the world.
+static inline void tttShutWatch() { if (tttOpen && ui != UI_TTT) tttOpen = false; }
+void drawTttSign(unsigned long now) {
+  tttShutWatch();
+  if (!tttSignShown()) { tttSignAt = 0; return; }
+  if (!tttSignAt) tttSignAt = now ? now : 1;
+  if (!meetSignShown()) targetsClear();                  // (the balloon, when it is there, has listed itself just before: both are held to the round-screen rules)
+  targetAdd(2, TTT_SIGN_X, TTT_SIGN_Y, TARGET_MIN, TARGET_MIN);
+  float x = TTT_SIGN_X + 21.5f, y = TTT_SIGN_Y + 23 + sinf(nowS * 3 + 1) * 1.2f;
+  fRR(x - 16, y - 16, 32, 32, 8, C_INK);                 // a dark rim, so that it stands out from any sky
+  fRR(x - 14.5f, y - 14.5f, 29, 29, 7, C_CREAM);
+  tttLittleBoard(x, y, 7, 2, true);
+}
+// (It has to have been there to be seen for a moment, as the balloon has: the tap that wakes the creature at night
+// lands on a sky with no picture in it.)
+bool tttSignTap(float x, float y, unsigned long now) {
+  tttShutWatch();
+  if (!tttSignShown() || !tttSignAt || now - tttSignAt < 400) return false;
+  if (x < TTT_SIGN_X - TARGET_GAP || x > TTT_SIGN_X + TARGET_MIN - 1 + TARGET_GAP || y < TTT_SIGN_Y - TARGET_GAP || y > TTT_SIGN_Y + TARGET_MIN - 1 + TARGET_GAP) return false;
+  friendSel = tttSignFriend();
+  enterTtt(now);
+  return true;
+}
+
+// ---------- coming and going ----------
+void tttBegin(unsigned long now) {
+  tttOpen = true;
+  tttSince = now;
+  tttPopAt = tttNoAt = tttArmAt = tttEndAt = 0; tttPopSq = -1;
+  tttWith[0] = 0;
+  if (relayUrl[0] && friendN > 0) strlcpy(tttWith, friends[friendSel % friendN].id, sizeof(tttWith));
+  TttGame* g = tttFor(tttWith, false);
+  tttLook(g);
+  // A game that ended while nobody was looking (the friend's last move came in) is shown ending now
+  if (g && g->fresh && tttEnded(g) != TTT_PLAYING) tttSeenOver = TTT_PLAYING;
+  if (g) g->fresh = 0;
+}
+void enterTtt(unsigned long now) {
+  if (!TTT_ON || ui == UI_TTT || gameOn || napping || meetBatteryLow()) return;
+  if (!tttButtonShown()) return;                         // nobody selected who can play
+  friendSel = friendSel % friendN;
+  tttFromPage = ui == UI_FRIENDS;
+  ui = UI_TTT; uiUntil = now + TTT_IDLE_MS;              // left alone, the cards' own clock sends it home after three minutes
+  stayUp(now);                                           // after bedtime: this keeps it up, as any touch does
+  tttBegin(now);
+  beep(659, 40); beep(784, 60);
+}
+// Away from the board, by any way out: back to the friend's page if it was opened from there, and home to the world
+// if not, or if it was left alone (a page nobody is looking at is no place to wait). The game is kept as it is.
+void leaveTtt(unsigned long now) {
+  tttOpen = false;
+  tttArmAt = 0;
+  if (ui != UI_TTT) return;
+  bool alone = (long)(now - uiUntil) > 0;
+  if (tttFromPage && !alone && tttFriend() >= 0) { ui = UI_FRIENDS; uiUntil = now + 60000; }
+  else ui = UI_WORLD;
+  tttFromPage = false;
+}
+
+// ---------- the end of a game ----------
+// All of it kind. A win: confetti, hearts and the happy tune. A loss: a small sigh, and a heart for the one who lost
+// (the picture adds a pat on the back). A draw: a shrug, and a few stars for both.
+void tttShow(int over, unsigned long now) {
+  tttEndAt = now ? now : 1;
+  if (over == TTT_WON) {
+    confetti(120, 96);
+    for (int i = 0; i < 5; i++) spawnFx(FX_HEART, 34 + random(-10, 11), 96, random(-10, 11), -32, 1.2f, { 236, 64, 100 });
+    sfxJingle();
+  } else if (over == TTT_LOST) {
+    spawnFx(FX_HEART, 34, 96, 0, -22, 1.6f, { 236, 64, 100 });
+    beep(494, 110); beep(415, 200);
+  } else {
+    burst(FX_STAR, 34, 100, 3, { 255, 226, 110 }); burst(FX_STAR, 205, 100, 3, { 255, 226, 110 });
+    beep(523, 70); beep(587, 70); beep(523, 110);
+  }
+}
+
+void updateTtt(float dt, unsigned long now) {
+  (void)dt;
+  if (!tttOpen) tttBegin(now);                           // (the screen was set without asking: open it properly all the same)
+  // Left alone, it goes home after three minutes. That is the cards' own clock (uiUntil), which enterTtt sets and
+  // every touch here sets again; whatever sends a card home when its time is up sends this one home with leaveTtt.
+  if (tp.down) uiUntil = now + TTT_IDLE_MS;
+  // It also goes home, and all the way home, when the friend is no longer in the list or can no longer play; when
+  // the battery is about to give out; for an update that has been told to go in now; at bedtime, once nobody has
+  // touched it for 20 seconds (a touch after bedtime keeps it up ten minutes, as everywhere); and after twenty
+  // minutes whatever happens.
+  int fi = tttFriend();
+  bool bedtime = isBedtime() && now > awakeUntil && (long)(now - (uiUntil - TTT_IDLE_MS)) > 20000L;
+  bool longStay = now - tttSince > TTT_STAY_MS;
+  if (fi < 0 || meetBatteryLow() || (otaState == 1 && otaInstallNow) || bedtime || longStay) { tttFromPage = false; leaveTtt(now); return; }
+  friendSel = fi;                                        // (part A plays "with the friend now selected": that is always the one on the board)
+  TttGame* g = tttFor(tttWith, false);
+  if (g) g->fresh = 0;                                   // it is being looked at
+  for (int q = 0; q < 9; q++) {                          // the friend's move has come in: its face pops into the square
+    int is = tttSq(g, q);
+    if (is == tttSeen[q]) continue;
+    if (is == TTT_THEIRS) { tttPopSq = (int8_t)q; tttPopAt = now ? now : 1; beep(660, 40); beep(880, 50); }
+    tttSeen[q] = (uint8_t)is;
+  }
+  int over = tttEnded(g);
+  if (over != tttSeenOver) {
+    tttSeenOver = (uint8_t)over;
+    if (over != TTT_PLAYING) tttShow(over, now); else tttEndAt = 0;
+  }
+  if (tttPopAt && now - tttPopAt > 320) { tttPopAt = 0; tttPopSq = -1; }
+  if (tttNoAt && now - tttNoAt > 360) tttNoAt = 0;
+  if (tttArmAt && now - tttArmAt > TTT_AGAIN_MS) tttArmAt = 0;
+}
+
+// ---------- the picture ----------
+void tttLayout() {
+  targetsClear();
+  for (int q = 0; q < 9; q++) targetAdd(TT_SQ + q, TTT_X + (q % 3) * TTT_CELL, TTT_Y + (q / 3) * TTT_CELL, TTT_CELL, TTT_CELL);
+  targetAdd(TT_BACK, 66, 170, 44, 44);                   // the lowest row two fingertips fit in side by side, clear of the board
+  targetAdd(TT_AGAIN, 130, 170, 44, 44);
+}
+
+// A creature's face, by the world's own artwork: its head, enlarged, with the middle of the face at x, y. size is the
+// side of the square it sits in. The world's creature, its colors, the daylight and the weather are borrowed for the
+// length of the drawing and put back exactly (as drawFriendCreature and meetCreature do); no random number is drawn.
+// The whole creature is drawn, facing right, so the rest of it hangs out of the square to the left and below:
+// whoever calls this paints over that afterwards (see drawTtt). Nothing of it reaches past the square to the right
+// or above.
+void tttFace(int kind, int pal, float x, float y, float size, float grow, bool shut) {
+  // Where the middle of each kind's face is from the point it stands on, and how much it is enlarged in a 40-pixel square
+  static const float FACE[PK_COUNT][3] = { { 11.0f, -21.5f, 1.7f }, { 1.5f, -22.5f, 1.4f }, { 8.5f, -14.2f, 1.05f }, { 4.5f, -23.6f, 1.3f } };
+  float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
+  dayAmt = 1; weather = W_CLEAR; petKind = (kind < 0 ? 0 : kind) % PK_COUNT; petPal = (uint8_t)((pal < 0 ? 0 : pal) % PAL_COUNT);
+  float s = FACE[petKind][2] * size / 40.0f * grow;
+  Pose P;
+  P.cx = x - FACE[petKind][0] * s; P.gy = y - FACE[petKind][1] * s; P.d = 1; P.sy = 1; P.t = nowS; P.ph = 0; P.bob = 0; P.f1 = 0; P.f2 = 0;
+  P.walking = false; P.sleep = false; P.dance = false; P.blink = shut;
+  scaleOn(P.cx, P.gy, s);
+  drawCreature(P);
+  scaleOff();
+  dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
+}
+// A tile is a little window with a rim: honey round cream for this toy's own squares, blue round pale blue for the
+// friend's, so the two can be told apart even when both creatures are of one kind and color. The rim is drawn from
+// straight strips and quarter rings (and not as one rounded box inside another), because its lower half is drawn a
+// second time, over the face: that is what cuts the rest of the creature off at the window's edge.
+static inline int tttRound(int size) { return size * 9 / 40; }       // how round a tile's corners are
+static inline int tttRimW(int size) { return size > 30 ? 3 : 2; }    // and how wide its rim
+void tttRim(int x, int y, int size, Col c, bool lowerOnly) {
+  int r = tttRound(size), in = tttRimW(size), x1 = x + size - 1, y1 = y + size - 1;
+  if (!lowerOnly) {
+    fRect(x + r, y, size - 2 * r, in, c);
+    fArc(x + r, y + r, r - in, r, 180, 270, c); fArc(x1 - r, y + r, r - in, r, 270, 360, c);
+  }
+  fRect(x, y + r, in, size - 2 * r, c); fRect(x1 - in + 1, y + r, in, size - 2 * r, c);
+  fRect(x + r, y1 - in + 1, size - 2 * r, in, c);
+  fArc(x + r, y1 - r, r - in, r, 90, 180, c); fArc(x1 - r, y1 - r, r - in, r, 0, 90, c);
+}
+// One square, or one piece waiting beside the board: its tile, size across with its top left corner at x, y, and on
+// it the face of whoever took it (who: TTT_NONE for an empty one, which is a plain tile of the color given).
+// up: how far the face has hopped; grow: 1, or how far it has popped in. After it, the two pixels round the tile
+// are the background's again on the left, on the right and underneath; what hangs out further is the caller's.
+void tttSquare(int x, int y, int size, int who, int kind, int pal, float up, float grow, bool shut, Col empty) {
+  int r = tttRound(size), in = tttRimW(size), x1 = x + size - 1, y1 = y + size - 1;
+  if (who != TTT_MINE && who != TTT_THEIRS) { fRR(x, y, size, size, r, empty); return; }
+  Col rim = who == TTT_MINE ? C_HONEY : TTT_BLUE;
+  fRR(x + in - 1, y + in - 1, size - 2 * in + 2, size - 2 * in + 2, r - in + 1, who == TTT_MINE ? C_CREAM : TTT_SKY);
+  tttRim(x, y, size, rim, false);
+  tttFace(kind, pal, x + size / 2.0f, y + size / 2.0f - up, size, grow, shut);
+  fRect(x - 2, y, 2, size + 2, TTT_BG); fRect(x1 + 1, y, 2, size + 2, TTT_BG); fRect(x - 2, y1 + 1, size + 4, 2, TTT_BG);
+  fArc(x + r, y1 - r, r, r + 4, 90, 180, TTT_BG); fArc(x1 - r, y1 - r, r, r + 4, 0, 90, TTT_BG);   // outside the two lower corners
+  tttRim(x, y, size, rim, true);
+}
+// A thick straight line from one point to another (the line through three in a row is made of these)
+void tttBar(float x0, float y0, float x1, float y1, float half, Col c) {
+  float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+  if (len < 0.5f) return;
+  float nx = -dy / len * half, ny = dx / len * half;
+  fTri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c);
+  fTri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
+}
+// A piece waiting at the side of the board: a tile with a face on it, size across, its middle at cx, cy. What hangs
+// out of it (see tttFace) is painted over from clearX to its left edge, and below it.
+void tttPiece(bool mine, int kind, int pal, float cx, float cy, int size, bool shut, float clearX) {
+  int x = ri(cx - size / 2.0f), y = ri(cy - size / 2.0f);
+  tttSquare(x, y, size, mine ? TTT_MINE : TTT_THEIRS, kind, pal, 0, 1, shut, TTT_BG);
+  fRect(clearX, y - 2, x - 2 - clearX, size + 44, TTT_BG);
+  fRect(clearX, y + size + 2, x + size + 2 - clearX, 42, TTT_BG);
+}
+void tttBackButton(const Target& t) {                    // the way back: a grey button with an arrow
+  float cx = t.x + t.w / 2.0f, cy = t.y + t.h / 2.0f;
+  fCirc(cx, cy, 19, C_DUSK);
+  fTri(cx - 11, cy, cx, cy - 9, cx, cy + 9, C_INK);
+  fRect(cx - 1, cy - 3, 11, 7, C_INK);
+}
+// Start over: an arrow going round. Tapped once during a game it turns red and bigger and its ring runs out over
+// three seconds: tap it again in that time and the game starts over. left: how much of that time there still is, 1 to 0
+// (0: it is not waiting). calling: the game is over, so it beats gently to say "again?".
+void tttAgainButton(const Target& t, float left, bool calling) {
+  float cx = t.x + t.w / 2.0f, cy = t.y + t.h / 2.0f;
+  bool armed = left > 0;
+  Col face = armed ? C_ALERT : C_CREAM, mark = armed ? C_WHITE : C_INK;
+  float r = armed ? 20 : calling ? 18.5f + sinf(nowS * 4) * 1.2f : 19;
+  if (armed) {                                           // the ring: the time left, running out clockwise from the top
+    float deg = 360 * left;                              // (in two pieces, so that no arc is asked for across the 360 mark)
+    fCirc(cx, cy, 21, { 90, 34, 48 });
+    if (deg > 90) { fArc(cx, cy, 0, 21, 270, 360, C_WHITE); fArc(cx, cy, 0, 21, 0, deg - 90, C_WHITE); }
+    else if (deg > 1) fArc(cx, cy, 0, 21, 270, 270 + deg, C_WHITE);
+  }
+  fCirc(cx, cy, armed ? 18 : r, face);
+  fArc(cx, cy, 7, 11, 0, 270, mark);                                           // the arrow goes round by the bottom and the left
+  fTri(cx - 1, cy - 16, cx - 1, cy - 2, cx + 8, cy - 9, mark);                 // to the top, where its head points on round
+}
+
+void drawTtt(unsigned long now) {
+  tttLayout();
+  int fi = tttFriend();
+  fRect(0, 0, WORLD, WORLD, TTT_BG);
+  if (fi < 0) return;                                    // (the friend went this moment: the loop takes it home before another picture)
+  const Friend& f = friends[fi];
+  const TttGame* g = tttFor(tttWith, false);
+  int turn = tttMove(g), over = tttEnded(g);
+  bool show = tttEndAt != 0;                             // the game ended here just now: the little show
+  float since = show ? (now - tttEndAt) / 1000.0f : 99.0f;
+  // Three in a row: which squares, in order along the line
+  int line[3] = { -1, -1, -1 };
+  bool lined = false;
+  if (g && (over == TTT_WON || over == TTT_LOST)) {
+    int who = tttLine(*g, line);
+    lined = who == TTT_MINE || who == TTT_THEIRS;
+    for (int i = 0; i < 3; i++) if (line[i] < 0 || line[i] > 8) lined = false;
+    if (lined) {
+      for (int i = 0; i < 2; i++) for (int j = i + 1; j < 3; j++) if (line[j] < line[i]) { int t = line[i]; line[i] = line[j]; line[j] = t; }
+      int step = line[1] - line[0];                      // 1 across, 3 down, 4 and 2 the two slanted ones: anything else is no line at all
+      bool straight = line[2] - line[1] == step && ((step == 1 && line[0] % 3 == 0) || step == 3 || (step == 4 && line[0] == 0) || (step == 2 && line[0] == 2));
+      if (!straight) lined = false;
+    }
+  }
+  // Whose move it is, without a word: that one's piece waits large at its side of the board (its own on the left,
+  // bouncing: "put me down"; the friend's on the right, with three dots that light in turn: "thinking"), and the
+  // other's is small and still. No game, or the last one over: its own bounces, since a tap starts a new one.
+  bool rested = over != TTT_PLAYING && since > 3.0f;     // the game is over and its show is too
+  bool myGo = turn == TTT_MINE || (turn == TTT_NONE && over == TTT_PLAYING) || rested;
+  bool theirGo = turn == TTT_THEIRS;
+  int mySize = 34, theirSize = 26;
+  float myUp = 0, theirUp = 0;
+  if (theirGo || (over == TTT_LOST && !rested)) { mySize = 26; theirSize = 34; }
+  if (over == TTT_DRAW && !rested) { mySize = theirSize = 30; if (since < 1.6f) { myUp = sinf(since * 8) * 2.5f; theirUp = -myUp; } }   // a shrug: one up, one down, and back
+  if (over == TTT_WON && since < 2.4f) myUp = fabsf(sinf(since * 9)) * 5;
+  else if (myGo && over != TTT_WON) myUp = fabsf(sinf(nowS * 5)) * 4;
+  unsigned long no = tttNoAt ? now - tttNoAt : 0;        // "not yet": the board shakes its head, and the friend's piece hops ("it is my go")
+  int ox = tttNoAt && no < 360 ? ri(sinf(no * 0.045f) * 3 * (1 - no / 360.0f)) : 0;
+  if (tttNoAt && no < 360) theirUp = fabsf(sinf(no * 0.0175f)) * 4;
+  const float myX = 33, theirX = 206, sideY = 112;
+  // The friend's piece first: what hangs out of it lies under the board, which is painted next
+  tttPiece(false, f.pet, f.pal, theirX, sideY - theirUp, theirSize, fmodf(nowS * 0.9f + 2.1f, 4.3f) < 0.14f, 180);
+  // The board: nine tiles. Each square is painted whole before its face, the rows from the top and each row from
+  // the right, so that what hangs out of a face (to its left and below) is painted over by the squares that follow.
+  bool inviting = myGo && over == TTT_PLAYING;
+  for (int row = 0; row < 3; row++) for (int col = 2; col >= 0; col--) {
+    int q = row * 3 + col, who = tttSq(g, q);
+    int x = TTT_X + col * TTT_CELL + ox, y = TTT_Y + row * TTT_CELL;
+    fRect(x, y, TTT_CELL, TTT_CELL, TTT_BG);
+    // An empty square is a little lighter when a tap on it would do something, and a glint runs over them in turn
+    Col empty = inviting ? ((int)(nowS * 4) % 9 == q ? Col{ 112, 122, 176 } : Col{ 78, 86, 134 }) : Col{ 58, 64, 104 };
+    float grow = 1, up = 0;
+    if (tttPopAt && tttPopSq == q && now - tttPopAt < 320) {           // popping in: from small to a little too big, and back
+      float t = (now - tttPopAt) / 320.0f;
+      grow = t < 0.6f ? 0.4f + 0.72f * (t / 0.6f) : 1.12f - 0.12f * ((t - 0.6f) / 0.4f);
+    }
+    if (lined && show && since < 2.4f)                   // the three hop, one after another
+      for (int i = 0; i < 3; i++) if (line[i] == q) up = fabsf(sinf(since * 9 - i * 0.7f)) * 5;
+    const bool mine = who == TTT_MINE;
+    tttSquare(x + 2, y + 2, TTT_CELL - 4, who, mine ? petKind : (int)f.pet, mine ? (int)petPal : (int)f.pal, up, grow, fmodf(nowS * 0.9f + q * 0.7f, 4.3f) < 0.14f, empty);
+  }
+  fRect(0, TTT_Y - 4, TTT_X + ox, 3 * TTT_CELL + 8, TTT_BG);         // what hung out of the left column,
+  fRect(0, TTT_Y + 3 * TTT_CELL, WORLD, 44, TTT_BG);                 // and under the bottom row
+  if (lined) {                                           // the line through the three: it runs behind the faces, from window to window
+    float cx[3], cy[3];
+    for (int i = 0; i < 3; i++) { cx[i] = TTT_X + (line[i] % 3) * TTT_CELL + ox + 21.5f; cy[i] = TTT_Y + (line[i] / 3) * TTT_CELL + 21.5f; }
+    float ux = (cx[2] - cx[0]) / 88.0f, uy = (cy[2] - cy[0]) / 88.0f;  // one square's worth of the way along it
+    for (int i = 0; i < 2; i++) tttBar(cx[i] + ux * 15, cy[i] + uy * 15, cx[i + 1] - ux * 15, cy[i + 1] - uy * 15, 3, C_BERRY);
+      tttBar(cx[0] - ux * 18, cy[0] - uy * 18, cx[0] - ux * 14, cy[0] - uy * 14, 3, C_BERRY);
+      tttBar(cx[2] + ux * 14, cy[2] + uy * 14, cx[2] + ux * 18, cy[2] + uy * 18, 3, C_BERRY);
+  }
+  // Its own piece, on the left
+  tttPiece(true, petKind, petPal, myX, sideY - myUp, mySize, now < blinkUntil, 0);
+  if (theirGo) {                                         // the friend is thinking: three dots over its piece, lit one after another
+    // (found in review) Only when that is true. While this toy's own move has not yet left, or the relay or the WiFi is
+    // out of reach, the dots stay dim and still: "it has not got there yet" must not look like "the friend is thinking".
+    bool reached = tttOwedN == 0 && tttFails == 0 && friendFails == 0;
+    int on = reached ? (int)((now / 400UL) % 4UL) : 0;
+    for (int i = 0; i < 3; i++) fCirc(theirX - 8 + i * 8, sideY - theirSize / 2.0f - 8, 2.5f, i < on ? C_CREAM : Col{ 78, 86, 134 });
+  }
+  if (over == TTT_LOST && show && since < 2.2f) {        // a pat on the back for the one who lost: a hand, twice
+    float py = sideY - mySize / 2.0f - 12 + fabsf(sinf(since * 6)) * 5;
+    scaleOn(myX + 4, py, 1.8f); drawMsgIcon(MK_WAVE, myX + 4, py); scaleOff();
+  }
+  if (over == TTT_WON) {                                 // the one who won wears a little crown
+    float ty = sideY - myUp - mySize / 2.0f - 3;
+    fRect(myX - 8, ty - 3, 16, 5, C_HONEY);
+    for (int i = -1; i <= 1; i++) fTri(myX + i * 6 - 3, ty - 2, myX + i * 6 + 3, ty - 2, myX + i * 6, ty - 8, C_HONEY);
+  }
+  for (int i = 0; i < targetN; i++) {
+    const Target& t = targets[i];
+    if (t.id == TT_BACK) tttBackButton(t);
+    else if (t.id == TT_AGAIN) {
+      float left = tttArmAt && now - tttArmAt < TTT_AGAIN_MS ? 1.0f - (now - tttArmAt) / (float)TTT_AGAIN_MS : 0;
+      tttAgainButton(t, left, rested);
+    }
+  }
+}
+
+void tttTap(float x, float y, unsigned long now) {
+  uiUntil = now + TTT_IDLE_MS;
+  tttLayout();
+  int hit = targetAt(x, y);
+  bool armed = tttArmAt && now - tttArmAt <= TTT_AGAIN_MS;
+  if (hit != TT_AGAIN) tttArmAt = 0;                     // a tap anywhere else, and "start over" is no longer waiting
+  if (hit == TT_BACK) { leaveTtt(now); return; }
+  int fi = tttFriend();
+  if (fi < 0) return;                                    // (the friend went this moment: the loop takes it home)
+  friendSel = fi;
+  TttGame* g = tttFor(tttWith, false);
+  int turn = tttMove(g);
+  if (hit == TT_AGAIN) {
+    // During a game the first tap only asks (the button turns red for three seconds); the second starts over. With
+    // no game going there is nothing a stray thumb could wipe, so one tap is enough.
+    if (turn != TTT_NONE && !armed) { tttArmAt = now ? now : 1; beep(440, 40); return; }
+    tttArmAt = 0;
+    if (tttNew(now)) { tttLook(tttFor(tttWith, false)); tttEndAt = 0; tttPopAt = 0; tttPopSq = -1; beep(523, 40); beep(659, 40); beep(784, 60); }
+    else tttNoAt = now ? now : 1;                        // it could not be sent: the board shakes its head and stays as it is
+    return;
+  }
+  if (hit < TT_SQ || hit >= TT_SQ + 9) return;
+  int q = hit - TT_SQ;
+  if (turn == TTT_THEIRS) { tttNoAt = now ? now : 1; return; }       // not this toy's move: "not yet", and no more
+  if (turn == TTT_NONE) {                                // no game yet, or the last one is over: a new one, and this is its first move
+    if (tttEndAt && now - tttEndAt < TTT_END_MS) return;
+    if (!tttNew(now)) { tttNoAt = now ? now : 1; return; }
+    g = tttFor(tttWith, false);
+    tttLook(g); tttEndAt = 0; tttPopAt = 0; tttPopSq = -1;
+  } else if (tttSq(g, q) != TTT_NONE) return;            // its move, but the square is taken: nothing
+  if (!tttPlay(q, now)) { tttNoAt = now ? now : 1; return; }   // not allowed, or it could not be sent: nothing changes, and (found in review) the board shakes its head, as it does for a start that could not be sent
+  tttSeen[q] = TTT_MINE;
+  tttPopSq = (int8_t)q; tttPopAt = now ? now : 1;        // its face pops in
+  sfxBoop();
+}
+// ---- TIC-TAC-TOE, part B (the board): end ----
+
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
 void savePowerNote();
 
@@ -6680,12 +7835,12 @@ void drawCards(unsigned long now) {
 // them to 30 a second). Serial key P prints the figures and starts them over. Nothing else reads them.
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
-#define PACE_SLOTS 11                  // the ten screens, and "a card moving"
+#define PACE_SLOTS 12                  // the eleven screens, and "a card moving"
 struct Pace { uint32_t n, sum, unsent, rows, nOn, sumOn; uint16_t worst; uint64_t part[PP_COUNT]; };   // (nOn, sumOn: the pictures drawn with the WiFi radio on)
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
-static const char* const SCREEN_NAME[10] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send",
-                                              "a friend's house", "the meeting place" };
+static const char* const SCREEN_NAME[11] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send",
+                                              "a friend's house", "the meeting place", "the game board" };
 // (v0.11.13) The bench's touch tally: what the touch chip said and what was made of it, counted since P was last
 // pressed; and, with serial key 3, every touch printed as it happens. These only count and print: nothing is
 // decided by them. A finished touch is exactly one of a tap, a swipe, a long press or petting.
@@ -6750,6 +7905,7 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_SEND) { sendTap(x, y, now); return; }
   if (ui == UI_VISIT) { visitTap(x, y, now); return; }
   if (ui == UI_MEET) { meetTap(x, y, now); return; }
+  if (ui == UI_TTT) { tttTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (nubShown() && y > 204 && fabsf(x - 120) < 30) {                  // the nub: the menu, without the hold
@@ -6774,6 +7930,7 @@ void onTap(float x, float y, unsigned long now) {
   }
   if (badgeTap(x, y, now)) return;                                    // the unread envelope
   if (meetSignTap(x, y, now)) return;                                 // (v0.11.20) the signpost: off to the meeting place
+  if (tttSignTap(x, y, now)) return;                                  // (v0.11.22) the little board: to the game that is waiting for its move
   if (hideState) { hideTap(x, y, now); return; }
   if (petInside && overHouse(x, y)) { enterHouse(now); return; }       // it is indoors: look in
   if (overHouse(x, y) && !nearPet(x, y, 22)) { enterHouse(now); return; }   // the house, unless it was right on the creature
@@ -6808,6 +7965,10 @@ void onSwipe(float dx, float dy, unsigned long held, unsigned long now) {
     if (fabsf(dy) > fabsf(dx) && dy > 0) leaveMeet(now);
     return;
   }
+  if (ui == UI_TTT) {                                                  // (v0.11.22) the game board: down = back; nothing else (a finger that slid over
+    if (fabsf(dy) > fabsf(dx) && dy > 0) leaveTtt(now);                // a square has not made a move)
+    return;
+  }
   if (ui == UI_THREAD || ui == UI_SEND) {                              // the thread scrolls; sideways does nothing here
     uiUntil = now + 60000;
     if (ui == UI_THREAD && fabsf(dy) > fabsf(dx)) threadScrollBy(dy > 0 ? 3 : -3);   // down = older, up = newer
@@ -6836,6 +7997,7 @@ void onLongPress(unsigned long now) {
   if (gameOn) { endGame(now); return; }
   if (ui == UI_VISIT) leaveVisit(now);                   // (v0.11.20) the hold opens the menu from anywhere, a friend's house and the meeting
   else if (ui == UI_MEET) leaveMeet(now);                // place included: it goes home the proper way first, then the menu opens over the world
+  else if (ui == UI_TTT) leaveTtt(now);                  // (v0.11.22) and from the game board
   ui = (ui == UI_MENU) ? UI_WORLD : UI_MENU;
   menuPage = 0;
   uiUntil = now + MENU_OPEN_MS;
@@ -6945,7 +8107,7 @@ void updateTouch(unsigned long now) {
     tp.lastSeen = now; lastTouchAt = now;
     if (!tp.down) {
       touchTally.downs++;
-      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
+      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 11 ? ui : 0]);
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
       tp.onPet = onCreature(wx, wy, 40);
@@ -6981,7 +8143,7 @@ void updateTouch(unsigned long now) {
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
     touchTally.quick++;
-    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
+    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 11 ? ui : 0]);
     friendTrySoon(now, true);
     lastTouchAt = now;
     if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
@@ -8134,6 +9296,7 @@ void friendSync() {
           "&rs=" + urlEncode(String(startNote[0] ? startNote : resetWhy()));
   if (otaSkip.length()) body += "&sk=" + urlEncode(otaSkip);
   body += cardFields();                                  // (v0.11.20) its house card: scene, hat, best hop score
+  if (TTT_ON) body += "&gm=1";                           // (v0.11.22) it can play tic-tac-toe
   if (!voiceOn) body += "&tk=0";                         // talking is switched off on this unit: the relay writes nothing for it
   bool songOut = false;
   if (sending) {
@@ -8175,6 +9338,7 @@ void friendSync() {
   }
   relayWhy[0] = 0;
   int fN = 0, wN = 0, tiN = 0, tpN = 0, rN = 0;
+  int gN = 0, lostN = 0;                                 // (v0.11.22) game messages, and friends whose game messages did not all fit
   int here = 0;                                          // (v0.11.20) friends in the meeting place: none, unless a "p" line says so
   netHum[0] = 0;
   unsigned int at = 0;
@@ -8192,12 +9356,25 @@ void friendSync() {
       strlcpy(f.name, used > 0 ? l + used : "", sizeof(f.name));
       f.pname[0] = 0;
       f.card = f.scene = f.lv = f.hat = 0; f.best = 0;   // (v0.11.20) no house card until a "c" line brings one
+      f.games = 0;                                       // (v0.11.22) and no word that it plays
     } else if (l[0] == 'c' && l[1] == ' ') {             // a friend's house card; like "p", read whether talking is on or off
       cardLine(l, netFriends, fN);
     } else if (l[0] == 'p' && l[1] == ' ') {             // how many friends are in the meeting place
       hereLine(l, here);
     } else if (l[0] == 'n' && l[1] == ' ' && sscanf(l, "n %7s %n", id, &used) >= 1 && used > 0) {   // a friend's creature's own name
       for (int i = 0; i < fN; i++) if (strcmp(netFriends[i].id, id) == 0) strlcpy(netFriends[i].pname, l + used, sizeof(netFriends[i].pname));
+    } else if (l[0] == 'w' && sscanf(l, "w %7s %d %ld %n", id, &a, &age, &used) >= 2 && (isTtt(a) || ((a < 0 || a > 255) && isTtt((uint8_t)a)))) {
+      // (v0.11.22) A game message. They are kept apart from the waves, with far more room: only six "w" lines of
+      // an answer are kept as waves, and a move let go unnoticed would leave two boards that differ. If even this
+      // room runs out, who it was from is kept instead, and the game with them is called off (tttLostTrack).
+      // (A number that only looks like a game kind once cut down to a byte is nobody's message: it is dropped.)
+      if (!isTtt(a)) { }
+      else if (gN < TTT_IN_MAX) { strlcpy(netTtt[gN].who, id, sizeof(netTtt[0].who)); netTtt[gN].kind = (uint8_t)a; gN++; }
+      else {
+        bool have = false;
+        for (int i = 0; i < lostN && !have; i++) have = strcmp(netTttLost[i], id) == 0;
+        if (!have && lostN < MAX_FRIENDS) strlcpy(netTttLost[lostN++], id, sizeof(netTttLost[0]));
+      }
     } else if (l[0] == 'w' && wN < MAX_INBOX && sscanf(l, "w %7s %d %ld %n", id, &a, &age, &used) >= 2) {
       WaveMsg& w = netInbox[wN++];
       strlcpy(w.who, id, sizeof(w.who));
@@ -8219,6 +9396,7 @@ void friendSync() {
     }
   }
   netInboxN = wN;
+  netTttN = gN; netTttLostN = lostN;
   netIdleN = tiN; netTapN = tpN; netReactN = rN;
   netOutSent = sending;
   netFriendN = fN;
@@ -8282,13 +9460,14 @@ void netTask(void* arg) {
 // it here; with the place shut, and its goodbye said, each of them does nothing.
 void netTick(unsigned long now) {
   meetWatch(now);                                // the meeting place: was it left by a way that did not say so?
+  tttWatch(now);                                 // the board (v0.11.22): has it just opened, or shut?
   if (!haveWifi) return;
   if (netJob == 1) return;                       // requests are in flight
   if (netJob >= 2) {                             // finished
     bool ok = (netJob == 2);
     netJob = 0; netSelf.fresh = false;           // (the copy made for that request is done with)
     if (netMeetJob) { netMeetJob = false; meetNetDone(now); return; }   // the meeting place: that was a look into it, not a visit
-    if (meetWantsRadio()) meetHeld = true;       // the meeting place is open: the radio stays up for its next look
+    if (meetWantsRadio() || tttWantsRadio()) meetHeld = true;   // the meeting place is open, or the board: the radio stays up for the next request
     else wifiOff();
     applyNetResults();
     if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
@@ -8343,7 +9522,7 @@ void netTick(unsigned long now) {
     if (netMeetJob) { netMeetJob = false; meetNoRadio(now); return; }   // the meeting place: no WiFi for its look; none of the waits below is touched
     if (netFriendsOnly) {
       netFriendsOnly = false;
-      if (outboxN) friendNoteSet("No WiFi yet", 4000);
+      if (outboxWaves()) friendNoteSet("No WiFi yet", 4000);   // (v0.11.22: a note for waves; a game message waiting is the board's to show)
       friendFails++;                             // not in range: wait longer each time (1, 2, 5, 10, 20 minutes)
       friendNextAt = now + friendRetryDelay();
       if (friendAskAt && (long)(friendAskAt - wifiStartedAt) > 0) friendNextAt = now + 500;   // sent while this try was under way: it gets its own
@@ -8540,6 +9719,7 @@ void wrapReset() {
   bool keepZoom = viewZoom;
   prefs.clear();
   diaryWipe();                             // the diary went with it; nothing of it may be written back
+  tttWipe();                               // (v0.11.22) and the games of tic-tac-toe
   prefs.putUChar("pet", keepPet);
   prefs.putUChar("pal", keepPal);
   prefs.putBool("zoom", keepZoom);
@@ -8753,6 +9933,7 @@ void setup() {
   noHat = prefs.getBool("nohat", false);
   msgLoad();
   outboxFromLedger();
+  tttLoad();                               // (v0.11.22) the games of tic-tac-toe, and any moves still owed
   soundOn = prefs.getBool("sound", false);
   bestScore = prefs.getUShort("best", 0);
   runMin = prefs.getFloat("runMin", 0);
@@ -8879,6 +10060,7 @@ void loop() {
   if (ui != UI_WORLD && now > uiUntil) {               // cards close by themselves
     if (ui == UI_VISIT) leaveVisit(now);                 // (v0.11.20) left alone at a friend's house or in the meeting place: it goes home
     else if (ui == UI_MEET) leaveMeet(now);              // the proper way (the visit is sent; the place is told it has left)
+    else if (ui == UI_TTT) leaveTtt(now);                // (v0.11.22) and from the game board, all the way home
     else ui = UI_WORLD;
   }
   visitWatch(now);                                       // and a visit that ended any other way (its card went, a card opened over it closed) is wound up, once
@@ -8907,6 +10089,7 @@ void loop() {
   if (ui == UI_HOUSE) updateRoom(dt, now);
   if (ui == UI_VISIT) updateVisit(dt, now);
   if (ui == UI_MEET) updateMeet(dt, now);
+  if (ui == UI_TTT) updateTtt(dt, now);
   waveTick(dt, now);
   talkTick(now);
   diaryTick(now);
@@ -8918,6 +10101,7 @@ void loop() {
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); paceMark(PP_SCENE); }
   else if (ui == UI_VISIT) { drawVisit(now); updateFx(dt); paceMark(PP_SCENE); }
   else if (ui == UI_MEET) { drawMeet(now); updateFx(dt); paceMark(PP_SCENE); }
+  else if (ui == UI_TTT) { drawTtt(now); updateFx(dt); paceMark(PP_SCENE); }
   else {
   hidden = hideOn && worldHidden(now);
   drawOff = hidden;                                      // then the world is worked out but not painted
@@ -8946,6 +10130,7 @@ void loop() {
   paceMark(PP_FRONT);
   drawGameHud(now);
   drawMeetSign(now);                                     // (v0.11.20) someone is in the meeting place: a little signpost in the sky
+  drawTttSign(now);                                      // (v0.11.22) a game is waiting for its move: a little board at the top of the sky
   drawCards(now);
   }
   drawLabel(now);
@@ -8975,6 +10160,6 @@ void loop() {
   unsigned long budget = (petAsleep() && now - lastTouchAt > 12000 && !slideAt) ? 100 : 33;
   unsigned long spent = millis() - now;
   if (paceSkip) paceSkip = false;
-  else paceNote(ui != UI_HOUSE && ui != UI_VISIT && ui != UI_MEET && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);   // (those three draw no cards, so nothing slides in them)
+  else paceNote(ui != UI_HOUSE && ui != UI_VISIT && ui != UI_MEET && ui != UI_TTT && slideWas ? PACE_SLOTS - 1 : (int)ui, spent);   // (those four draw no cards, so nothing slides in them)
   if (spent < budget) delay(budget - spent);
 }

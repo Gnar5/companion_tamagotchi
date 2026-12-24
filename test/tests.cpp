@@ -1561,7 +1561,7 @@ static void t_messages() {
   dumpFrame("thread_sent");
   ui = UI_WORLD;
   // Everything coming in, from Sam, plus a kind from a newer version
-  const char* in[] = { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30", "w BBBBBB 5 25", "w BBBBBB 6 20", "w BBBBBB 20 15" };   // (20: a kind no version knows yet; 9 became a visit in v0.11.20)
+  const char* in[] = { "w BBBBBB 2 40", "w BBBBBB 3 35", "w BBBBBB 4 30", "w BBBBBB 5 25", "w BBBBBB 6 20", "w BBBBBB 99 15" };   // (99: a kind no version knows; 9 became a visit in v0.11.20 and 20 a tic-tac-toe move in v0.11.22)
   for (auto l : in) g_relay.waiting.push_back(l);
   needFood = 60; needFun = 60; needLove = 60;
   int maxUnread = 0;
@@ -6963,6 +6963,9 @@ static void t_up_2() {                                       // an ordinary rest
 #include "visits_screens.inc"
 #include "meet.inc"
 #include "visits_review.inc"
+#include "ttt_data.inc"
+#include "ttt_screens.inc"
+#include "ttt_review.inc"
 
 static std::vector<Test> tests = {
   { "start-up: fresh unit", { t_boot_fresh } },
@@ -7052,6 +7055,9 @@ static std::vector<Test> tests = {
   VISITS_SCREENS_TESTS
   MEET_TESTS
   VISITS_REVIEW_TESTS
+  TTT_DATA_TESTS
+  TTT_SCREENS_TESTS
+  TTT_REVIEW_TESTS
   { "soak", { t_soak } },
   { "pictures", { t_pictures } },
   { "pictures: v0.11", { t_pictures_v11, t_pictures_v11_battery } },

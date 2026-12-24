@@ -205,6 +205,22 @@ the detail. A call without the new `sc` field is answered byte for byte as befor
 - **For the app:** nothing here is needed by the M2 profile. If the app ever shows friends, a card is the data
   for drawing a friend's room.
 
+## 1.11 Added Dec 24, 2026: tic-tac-toe (firmware v0.11.22)
+
+Additive. The contract is `docs/tictactoe.md`. A call without `sc` is answered byte for byte as before; a call
+with `sc` gains one number on each `c` line.
+
+- **`POST /sync`, one more optional field:** `gm` (0 to 15; 1 means "this toy can play tic-tac-toe").
+- **The `c` line has a sixth number:** `c <id> <scene> <level> <hat> <best> <games>`, that friend's `gm`.
+  Firmware v0.11.20 and v0.11.21 read the first five and ignore it.
+- **Message kinds now run to 63** (it was 31). Kinds 15 to 63 are game kinds: 15 a new game, 16 start over,
+  17 the game is off, 20 to 55 a move. They are delivered like any message but counted on their own allowance
+  (600 an hour per sender) and never against the 30 an hour; the voice writes nothing about them.
+- **New columns on `units`:** `gm`, `game_at`, `game_n`.
+- **Still true, and it matters more for a game:** the relay does not wait for a toy to confirm it received a
+  message. An answer lost in transit loses the messages in it (up to six). The toys notice a board that no
+  longer matches and call the game off.
+
 ---
 
 # Part 2: proposed (v2)
