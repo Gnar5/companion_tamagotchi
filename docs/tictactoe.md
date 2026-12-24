@@ -81,10 +81,29 @@ none, I say nothing (so two toys cannot go on saying it to each other). Either o
 answer is there because a `VOID` sent before its sender took up a newer start would otherwise wipe that start
 on one toy only, and leave the two waiting for each other: found by the same search.)
 
-**Sending my last move again.** After my move has gone to the relay, if it is still their turn and nothing has
-come from them, I send the same move again after 15 seconds, 45 seconds and 2 minutes, and then no more. A move
-that was lost on the way arrives after all; one that was not is ignored as a repeat. Starts and `VOID`s are not
-sent again.
+**Sending my last move again.** After my move has gone to the relay, if nothing from them has changed the game
+since, I send the same move again after 15 seconds, 45 seconds and 2 minutes, and then no more (a turn is let
+pass, not made up later, when there is no room to send or a copy is still waiting to go). A move that was lost
+on the way arrives after all; one that was not is ignored as a repeat. Only something that changes the game
+stops the copies: their own repeated move changes nothing and stops nothing. The move that ends a game is sent
+again too. Starts and `VOID`s are not.
+
+**A late copy is dropped.** I remember the last move I took from them. A move that does not fit and is exactly
+that move again is dropped, with no `VOID`: it is one of their copies arriving after I started the next game.
+Their start or their `VOID` clears what I remember. (Not saved; a restart forgets it.)
+
+**Both tapping at once.** With no game going, a tap sends `NEW` and the first move together, so when both
+children tap at the same moment the higher unit's first move is already on its way when its `NEW` is ignored.
+So: after I ignore their `NEW` because my own start stands, the next move from them that does not fit and says
+no squares were taken is dropped once, with no `VOID`. The result is one game, the lower unit's, with its first
+move in it and the higher unit to move. This is for an ignored `NEW` only, not an ignored `AGAIN`: a toy sends
+`NEW` only when it has no game, so it will take my start up; `AGAIN` proves no such thing, and dropping a move
+after it left one toy waiting on a move the other never took. (Both starting over in the middle of a game at
+the same moment still ends in the game called off on both.)
+
+What is known and left: a copy of a move can fit the friend's newer board by chance (it says one square more
+than a multiple of four was taken, and the friend has started and taken one). The boards then differ until the
+next move, which calls the game off on both toys or brings them back in step. It never leaves them stuck.
 
 **Starting, not too often.** A toy may start 12 games in a row and then one more every 10 seconds: a start is
 the one game message a child can send again and again without the friend doing anything.
