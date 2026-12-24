@@ -59,8 +59,11 @@ one who moves first. It may send its first move straight after.
 
 **Receiving a `MOVE`.**
 - First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
-  again). A move for a square that is already theirs, whose s is one or two less, modulo 4, than the number of
-  squares now taken on my board, is a move I already have: I ignore it and nothing changes.
+  again, and a toy that is waiting sends its last move again: see below). A move for a square that is already
+  theirs is a move I already have, and I ignore it, if its s is what that move's would have been: one less,
+  modulo 4, than the squares now taken when they were the last to move, and two less when I have answered since.
+  (Worked out with a search of every order of events: the looser "one or two less" let two real moves be taken
+  for repeats.)
 - Otherwise it fits if a game with them is going, it is their turn, the square is empty, and the number of
   squares taken on my board, modulo 4, equals the move's s. If it fits, they take the square.
 - If it does not fit, my board and theirs have come apart (a message was lost, or we both started at once in an
@@ -68,9 +71,23 @@ one who moves first. It may send its first move straight after.
 
 **What the relay does not promise.** It hands a message over once and does not wait to hear that it arrived. An
 answer lost on the way loses the messages in it; a check-in that timed out can deliver its messages twice. The
-rules above turn the first into a game called off on both toys, and make the second harmless for moves.
+rules above make the second harmless for moves, and sending the last move again covers a move lost on the
+way. What they cannot do is see a lost start, or a move from an old game that happens to fit the new one: then
+the two boards can differ for a moment. The next move that does not fit calls the game off on both toys, and
+starting a new game always puts them back in step.
 
-**Receiving `VOID`.** Clear my game with them. Either of us can start a new one.
+**Receiving `VOID`.** Clear my game with them. If I had a game with them going, I say `VOID` back; if I had
+none, I say nothing (so two toys cannot go on saying it to each other). Either of us can start a new one. (The
+answer is there because a `VOID` sent before its sender took up a newer start would otherwise wipe that start
+on one toy only, and leave the two waiting for each other: found by the same search.)
+
+**Sending my last move again.** After my move has gone to the relay, if it is still their turn and nothing has
+come from them, I send the same move again after 15 seconds, 45 seconds and 2 minutes, and then no more. A move
+that was lost on the way arrives after all; one that was not is ignored as a repeat. Starts and `VOID`s are not
+sent again.
+
+**Starting, not too often.** A toy may start 12 games in a row and then one more every 10 seconds: a start is
+the one game message a child can send again and again without the friend doing anything.
 
 **Ending.** Three in a row for either side, or nine squares taken: both toys work that out for themselves from the
 same board. No message says who won.
