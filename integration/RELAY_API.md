@@ -183,6 +183,28 @@ queries.
 10. **2,000 characters a request.** Enough for a check-in. Not enough for a backup.
 11. **It runs on one Cloudflare account** with a custom domain, so it can move without a firmware change.
 
+## 1.10 Added Dec 23, 2026: house cards, visits, the meeting place (firmware v0.11.20)
+
+Additive, and live on the relay since Dec 23. The full contract is `docs/visits.md`; the relay's own README has
+the detail. A call without the new `sc` field is answered byte for byte as before.
+
+- **`POST /sync`, three more optional fields:** `sc` (the scene the toy's world is in, 0 to 15), `ht` (the hat it
+  has on, 0 to 63), `bs` (its best hop score, 0 to 9999). A unit that sends a valid `sc` has a "house card".
+- **Two more reply lines,** only to a caller that sent `sc`: `c <id> <scene> <level> <hat> <best>` after a
+  friend's `f` and `n` lines (that friend's card), and `p <count>` (how many other units of the group are in
+  the meeting place now).
+- **Message kinds 7 to 14:** 7 is a visit, 8 + g is a visit that left thing g (g is one of kinds 0 to 6).
+  Delivered like any message. Firmware before v0.11.20 shows them as a wave.
+- **`POST /meet`:** fields `unit`, `key`, `x`, `e`, `n`, `bye`. Same checks as `/sync`, but it never enrols a
+  unit. Answers `ok` and up to six `m <id> <pet> <pal> <hat> <x> <e> <n> <age>` lines for the group's units heard
+  from in the last 20 seconds. It calls no AI model and logs nothing.
+- **New columns on `units`:** `sc`, `ht`, `bs`, `meet_at`, `meet_x`, `meet_e`, `meet_n`, `meet_w`.
+- **What the friends group newly sees of a unit:** its scene, level, hat and best score; and, while it has the
+  meeting place open, that it does, where its creature stands and the last thing it did. The scene can hint at
+  a part of the country. There is no per-owner switch for any of this yet.
+- **For the app:** nothing here is needed by the M2 profile. If the app ever shows friends, a card is the data
+  for drawing a friend's room.
+
 ---
 
 # Part 2: proposed (v2)
