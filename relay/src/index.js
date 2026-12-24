@@ -12,6 +12,7 @@
 //                             scene its world is in (0 to 15), the hat it has on (0 to 63) and its best hop score
 //                             (0 to 9999). A unit that sends sc has a card. One that is missing or out of range is
 //                             treated as not sent, and the rest of the call goes ahead as before.
+//   (from firmware v0.11.22) &gm=1   it can play tic-tac-toe with a friend (0 to 15; missing or out of range is 0)
 //   (optional) &wi=3&wp=2&wh=1&ctx=pet:kitten;pep:Steady;fav:rain;mood:happy;wx:clear;hour:14;scene:desert;lv:5
 //              ctx may also carry ev:<thing>~<thing>~... (what just happened to it, newest first) and day:<days it has been around>
 // The relay checks the unit, saves its name and creature, stores what it sends, and answers in plain lines
@@ -19,8 +20,10 @@
 //   ok
 //   f <unit> <pet> <pal> <name>              one line per friend in the group (never the caller itself)
 //   n <unit> <creature's name>               after that friend's f line, if its creature has been named
-//   c <unit> <scene> <level> <hat> <best>    after those, that friend's house card, if it has one. Only a caller
-//                                             that sent sc itself is told (so answers to older firmware do not grow)
+//   c <unit> <scene> <level> <hat> <best> <games>   after those, that friend's house card, if it has one. Only a
+//                                             caller that sent sc itself is told (so answers to older firmware do not
+//                                             grow). The sixth number is the gm that friend last sent (0: it cannot
+//                                             play); firmware v0.11.20 and v0.11.21 read the first five and stop
 //   p <count>                                 how many other units of the group are in the meeting place right now
 //                                             (heard from there in the last 60 seconds). Only for a caller that sent
 //                                             sc, and only when it is more than none
@@ -66,10 +69,18 @@
 // by and left a wave, a heart, a fart, flowers, a ball, a snack or a song (8 plus that thing's own number). They are
 // passed on like any other, under the same limits. The voice has no names for them: it says nothing about a visit,
 // and a visit that leaves a song carries no written tune (the toy plays its own).
+// From firmware v0.11.22 two friends can play tic-tac-toe, and kinds 15 to 63 are kept for games: 15 a new game,
+// 16 let us start over, 17 the game is off, and 20 to 55 a move (which square, and how many were taken before it).
+// The relay does not know the rules and keeps no board: to it a move is a number passed on like any other, in the
+// order it was sent. Two things are different for these kinds. They do not count against the 30 messages an hour:
+// they have an allowance of their own (GAMES_PER_HOUR), since a game is many small messages. And the voice is asked
+// nothing about them and says nothing about them, as for a visit.
 
-const MAX_KIND = 31;
-const MAX_OUT = 5;          // messages accepted per sync
-const MAX_PER_HOUR = 30;    // messages a unit may send in an hour
+const MAX_KIND = 63;
+const GAME_KIND = 15;       // kinds from this one up to MAX_KIND are a game's messages
+const MAX_OUT = 5;          // messages accepted per sync, of every kind together
+const MAX_PER_HOUR = 30;    // messages a unit may send in an hour (kinds below GAME_KIND)
+const GAMES_PER_HOUR = 600; // a game's messages a unit may send in an hour, counted apart from those
 const MAX_DELIVER = 6;      // messages handed to a unit in one answer. Every firmware so far reads at most six "w" lines
                             // from an answer and ignores the rest, so six is all an answer may carry. The rest stay
                             // waiting, oldest first, for the unit's next calls. (Until Dec 21, 2026 an answer carried up
@@ -121,6 +132,10 @@ const UNIT_COLUMNS = [
   ["meet_e", "INTEGER NOT NULL DEFAULT 0"],   // the last thing it did there, as a message kind
   ["meet_n", "INTEGER NOT NULL DEFAULT 0"],   // a counter that goes up with each new thing it does
   ["meet_w", "INTEGER NOT NULL DEFAULT 0"],   // when the relay last wrote the four above (to keep to one write in 2 seconds)
+  // Added Dec 24, 2026, for firmware v0.11.22 (tic-tac-toe):
+  ["gm", "INTEGER NOT NULL DEFAULT 0"],       // what it said it can play (0 = nothing: older firmware; 1 = tic-tac-toe)
+  ["game_at", "INTEGER NOT NULL DEFAULT 0"],  // a game's messages have an hourly allowance of their own, kept as sent_at
+  ["game_n", "INTEGER NOT NULL DEFAULT 0"],   // and sent_n keep the other: when its hour started, and how many since
 ];
 
 function reply(text, status = 200) {
@@ -566,32 +581,42 @@ export default {
     // goes back to older firmware stops having one.
     const sc = whole(f.get("sc"), 0, 15), ht = Math.max(0, whole(f.get("ht"), 0, 63)), bs = Math.max(0, whole(f.get("bs"), 0, 9999));
     const card = sc >= 0;                                  // this caller knows the lines added with v0.11.20
+    // What it can play (firmware v0.11.22 on). Like the card, it is whatever its latest call said: a unit that stops
+    // sending gm stops being offered a game by its friends.
+    const gm = Math.max(0, whole(f.get("gm"), 0, 15));
 
     // Trust on first use: the first key seen for a unit ID is the only one accepted from then on.
     // The insert is a no-op if the unit already has a row, so two first calls at once cannot both win.
     await db.prepare("INSERT OR IGNORE INTO units (id, key, name, pet, pal, seen) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(unit, key, name, pet, pal, now).run();
-    const me = await db.prepare("SELECT key, sent_at, sent_n, talk_day, talk_n, fw, fw_at, talk, meet_w FROM units WHERE id = ?").bind(unit).first();
+    const me = await db.prepare("SELECT key, sent_at, sent_n, game_at, game_n, talk_day, talk_n, fw, fw_at, talk, meet_w FROM units WHERE id = ?").bind(unit).first();
     if (!me || me.key !== key) return reply("err wrong key\n", 403);
     // Its owner has just switched talking off: the lines written for it and kept here (to avoid repeats, and the
     // ones turned down) are deleted. Nothing on the toy is touched: what it already holds is its own.
     if (!wantsTalk && me.talk !== 0) await db.prepare("DELETE FROM lines WHERE unit = ?").bind(unit).run();
-    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ?, sc = ?, ht = ?, bs = ? WHERE id = ?")
-      .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, sc, ht, bs, unit).run();
+    await db.prepare("UPDATE units SET name = ?, pet = ?, pal = ?, seen = ?, pname = ?, talk = ?, fw = ?, fw_at = ?, bat = ?, chg = ?, lv = ?, up = ?, rs = ?, skip = ?, sc = ?, ht = ?, bs = ?, gm = ? WHERE id = ?")
+      .bind(name, pet, pal, now, pname, wantsTalk, fw, fw === me.fw ? me.fw_at : now, bat, chg, lv, up, rs, skip, sc, ht, bs, gm, unit).run();
 
-    // What goes out (checked now, stored below once any song has its tune)
+    // What goes out (checked now, stored below once any song has its tune). There are two hourly allowances, each
+    // with its own hour and its own count: one for a game's messages, and one for everything else, which is kept
+    // exactly as it was before there were games. Neither is touched by a message of the other sort. A message over
+    // its allowance is dropped, and the rest of the call goes ahead.
     const outgoing = [];
     const outItems = (f.get("out") || "").split(",").filter(Boolean).slice(0, MAX_OUT);
-    let sentAt = me.sent_at, sentN = me.sent_n;
+    let sentAt = me.sent_at, sentN = me.sent_n, gameAt = me.game_at, gameN = me.game_n;
+    let tookPlain = 0, tookGame = 0;                         // how many of each sort this call adds
     if (outItems.length) {
       if (now - sentAt >= 3600) { sentAt = now; sentN = 0; }   // the hourly allowance starts over
+      if (now - gameAt >= 3600) { gameAt = now; gameN = 0; }   // and so does the one for games, at its own time
       for (const item of outItems) {
         const m = /^([0-9A-Fa-f]{6}):(\d{1,2})$/.exec(item);
-        if (!m || sentN >= MAX_PER_HOUR) continue;
+        if (!m) continue;
         const dest = m[1].toUpperCase(), kind = parseInt(m[2], 10);
+        const game = kind >= GAME_KIND;
+        if (game ? gameN >= GAMES_PER_HOUR : sentN >= MAX_PER_HOUR) continue;
         if (dest === unit || !group.includes(dest) || kind > MAX_KIND) continue;
         outgoing.push({ dest, kind, data: "" });
-        sentN++;
+        if (game) { gameN++; tookGame++; } else { sentN++; tookPlain++; }
       }
     }
 
@@ -601,12 +626,13 @@ export default {
     await db.prepare("DELETE FROM waves WHERE at < ?").bind(now - KEEP_DAYS * 86400).run();
     const inbox = await db.prepare("SELECT n, src, kind, at, data FROM waves WHERE dest = ? ORDER BY n ASC LIMIT ?").bind(unit, MAX_DELIVER).all();
     const rows = inbox.results || [];
-    const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk, lv, sc, ht, bs, meet_at, meet_w FROM units WHERE id != ? ORDER BY id").bind(unit).all();
+    const friends = await db.prepare("SELECT id, name, pet, pal, pname, talk, lv, sc, ht, bs, gm, meet_at, meet_w FROM units WHERE id != ? ORDER BY id").bind(unit).all();
     const roster = (friends.results || []).filter((r) => group.includes(r.id));
     try { await forgetLeft(db, [me, ...(friends.results || [])], now); } catch (e) { /* tidying up after the meeting place must never fail a check-in */ }
     // What its creature may say something about: the last four arrivals. A caller on firmware v0.11.20 (it sent sc)
-    // can be handed visits, kinds the voice has no name for, and nothing is said about those. For older firmware
-    // nothing changes: it shows a kind it does not know as a wave, and is still given a line about a wave.
+    // can be handed visits and a game's messages, kinds the voice has no name for, and nothing is said about those
+    // (so a game costs no call to the AI service at all). For older firmware nothing changes: it shows a kind it
+    // does not know as a wave, and is still given a line about a wave.
     const reacted = (card ? rows.filter((r) => r.kind >= 0 && r.kind < KINDS.length) : rows).slice(-4);
     // How a friend is described to the model (Dec 21, 2026): by its creature, "Biscuit the kitten" or "a kitten", and
     // NEVER by its owner's name: a person's name is not sent to the AI service on somebody else's account. A friend
@@ -693,7 +719,9 @@ export default {
         if (o.kind === KIND_SONG) o.data = songs[s++] || "";
         return db.prepare("INSERT INTO waves (dest, src, kind, at, data) VALUES (?, ?, ?, ?, ?)").bind(o.dest, unit, o.kind, now, o.data);
       });
-      adds.push(db.prepare("UPDATE units SET sent_at = ?, sent_n = ? WHERE id = ?").bind(sentAt, sentN, unit));
+      // Each allowance is written only when this call used some of it, so a game never moves the other one's hour
+      if (tookPlain) adds.push(db.prepare("UPDATE units SET sent_at = ?, sent_n = ? WHERE id = ?").bind(sentAt, sentN, unit));
+      if (tookGame) adds.push(db.prepare("UPDATE units SET game_at = ?, game_n = ? WHERE id = ?").bind(gameAt, gameN, unit));
       await db.batch(adds);
     }
     // Only the ones in this answer are deleted (they are the oldest, so: everything up to the last of them)
@@ -703,7 +731,7 @@ export default {
     for (const r of roster) {
       text += `f ${r.id} ${r.pet} ${r.pal} ${r.name}\n`;
       if (r.pname) text += `n ${r.id} ${r.pname}\n`;
-      if (card && r.sc >= 0) text += `c ${r.id} ${r.sc} ${r.lv} ${r.ht} ${r.bs}\n`;
+      if (card && r.sc >= 0) text += `c ${r.id} ${r.sc} ${r.lv} ${r.ht} ${r.bs} ${r.gm}\n`;
     }
     // Who is in the meeting place (never the caller itself)
     const inPlace = roster.filter((r) => r.meet_at > 0 && now - r.meet_at <= MEET_COUNTED).length;
