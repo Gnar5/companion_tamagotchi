@@ -765,6 +765,24 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
     r = await V.sync({ ...jo, tk: "0" }, T + 10);
     check(r.text.includes("w AA0004 1 10\n"), "(the heart was still waiting for an ordinary check-in)");
 
+    // --- The meeting place: whose call does the forgetting ---
+    // (Two holes an independent review found in these checks on Dec 23. The relay was right, but no check failed if
+    // /meet stopped tidying up, or if a check-in stopped tidying up after the very unit that made it.)
+    T += 1000;
+    await V.sync(sam, T);                                              // (any call at all: whatever was held from earlier is forgotten here)
+    const held = async () => (await db.prepare("SELECT id FROM units WHERE meet_at != 0 OR meet_w != 0 ORDER BY id").all()).results.map((x) => x.id);
+    check(same(await held(), []), "(nothing is held about anyone's time in the place: " + JSON.stringify(await held()) + ")");
+    await V.meet({ ...who(jo), x: "11", e: "1", n: "1" }, T + 1);
+    await V.meet({ ...who(dex), x: "22", e: "0", n: "0" }, T + 61);
+    check(same(await place("AA0002"), [T + 1, 11, 1, 1]), "60 seconds on, another unit's call to the place leaves what is held: " + JSON.stringify(await place("AA0002")));
+    r = await V.meet({ ...who(dex), x: "22", e: "0", n: "0" }, T + 62);  // (no check-in in between: only /meet has been called)
+    check(r.text === "ok\n" && same(await held(), ["AA0004"]), "after 61, a call to /meet does the forgetting by itself, with no check-in from anyone: " + JSON.stringify(await held()));
+    await V.sync(dex, T + 121);                                         // (Dexter's unit was last written down at T + 61; nobody else is held, and nobody has called since)
+    check(same(await held(), ["AA0004"]), "a unit's own check-in, 60 seconds after it was last in the place, leaves what is held about it");
+    r = await V.sync(dex, T + 122);
+    check(same(await held(), []) && !r.text.includes("\np "), "after 61, its own check-in forgets it, though no other unit's time there was due: " + JSON.stringify(await held()));
+    T += 200;
+
     // --- A visit is a message: kinds 7 to 14 ---
     T += 4000;                                                         // (more than an hour on, so the hour's 30 start afresh)
     const wavesOf = (text) => text.split("\n").filter((l) => l.startsWith("w "));
