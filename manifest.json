@@ -1,8 +1,8 @@
 {
-  "version": "0.11.20",
-  "bin": "firmware-0.11.20.bin",
-  "size": 1712464,
-  "md5": "66ff1619f52b1465cbdeaf845ab98a10",
+  "version": "0.11.21",
+  "bin": "firmware-0.11.21.bin",
+  "size": 1712720,
+  "md5": "64b2efcec418ae12dc59a735b87539a5",
   "units": "D0B854,773EF4",
-  "notes": "I can visit friends and meet up now!"
+  "notes": "I find the real time of day faster now."
 }
