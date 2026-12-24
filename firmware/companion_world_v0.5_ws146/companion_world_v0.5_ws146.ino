@@ -6697,6 +6697,14 @@ int tttCoreGot(TttGame& g, int kind, bool lower) {
   }
   if (kind >= MK_TTT_MOVE && kind < MK_TTT_MOVE + 36) {
     int s = (kind - MK_TTT_MOVE) / 9, q = (kind - MK_TTT_MOVE) % 9;
+    // First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
+    // again). A move for a square that is already theirs, saying one or two squares fewer than are taken now
+    // (modulo 4), is a move this toy already has, before or after its own answer to it: nothing changes.
+    if (g.sq[q] == TTT_THEIRS) {
+      int n = tttCount(g, TTT_NONE);
+      bool theyLast = (n & 1) ? g.first == TTT_THEIRS : g.first == TTT_MINE;   // (the one who moved first made the 1st, 3rd, 5th... move)
+      if (((n - s) & 3) == (theyLast ? 1 : 2)) return 0;
+    }
     if (tttTurn(g) == TTT_THEIRS && g.sq[q] == TTT_NONE && (tttCount(g, TTT_NONE) & 3) == s) {
       g.sq[q] = TTT_THEIRS;
       g.over = tttJudge(g);

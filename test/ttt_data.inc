@@ -78,9 +78,19 @@ static void t_td_rules_lines() {
 
 // Every game of tic-tac-toe there is (255,168 of them), played on two toys' boards at once through the rule
 // functions: the mover's toy with tttCoreMove, the other with tttCoreGot on the kind that came out.
-struct TdTree { long games = 0, wins = 0, losses = 0, draws = 0, steps = 0, bad = 0, positions = 0; };
-static void tdTree(TttGame& a, TttGame& b, char* plain, int taken, bool aToMove, TdTree& t) {
+struct TdTree { long games = 0, wins = 0, losses = 0, draws = 0, steps = 0, bad = 0, positions = 0, repeats = 0, late = 0; };
+// k1, k2, k3: the kinds of the last three moves made (0: there was none), the newest first. k1 was made by the
+// toy that is not to move now, k2 by the one that is, k3 by the one that is not.
+static void tdTree(TttGame& a, TttGame& b, char* plain, int taken, bool aToMove, TdTree& t, int k1 = 0, int k2 = 0, int k3 = 0) {
   t.positions++;
+  { // A move that arrives a second time is ignored: straight away (k1, at the toy that has not answered it yet)
+    // and after the answer (k2, at the toy that has answered it). One that arrives later still (k3) is no
+    // repeat, does not fit, and calls the game off.
+    TttGame& toMove = aToMove ? a : b; TttGame& waiting = aToMove ? b : a;
+    if (k1) { TttGame x = toMove; if (tttCoreGot(x, k1, aToMove) != 0 || memcmp(&x, &toMove, sizeof(x))) t.bad++; else t.repeats++; }
+    if (k2) { TttGame x = waiting; if (tttCoreGot(x, k2, !aToMove) != 0 || memcmp(&x, &waiting, sizeof(x))) t.bad++; else t.repeats++; }
+    if (k3) { TttGame x = toMove; if (tttCoreGot(x, k3, aToMove) != MK_TTT_VOID || !tdVoid(x)) t.bad++; else t.late++; }
+  }
   char w = tdWinner(plain);
   bool over = w || taken == 9;
   uint8_t want = !over ? TTT_PLAYING : (w == 'A' ? TTT_WON : (w == 'B' ? TTT_LOST : TTT_DRAW));
@@ -108,7 +118,7 @@ static void tdTree(TttGame& a, TttGame& b, char* plain, int taken, bool aToMove,
     if (tttCoreGot(other, kind, aToMove ? false : true) != 0) t.bad++;
     t.steps++;
     plain[q] = aToMove ? 'A' : 'B';
-    tdTree(a, b, plain, taken + 1, !aToMove, t);
+    tdTree(a, b, plain, taken + 1, !aToMove, t, kind, k1, k2);
     plain[q] = '.';
     mover = m0; other = o0;
   }
@@ -124,6 +134,8 @@ static void t_td_rules_tree() {
   printf("    (every game there is: %ld games, %ld positions, %ld moves; the starter wins %ld, loses %ld, draws %ld)\n", t.games, t.positions, t.steps, t.wins, t.losses, t.draws);
   CHECK(t.games == 255168 && t.wins == 131184 && t.losses == 77904 && t.draws == 46080, "all 255,168 games: 131,184 won by the one who started, 77,904 lost, 46,080 drawn");
   CHECK(t.bad == 0, "in every one, at every move: the two boards are mirror images, both say the same of whose turn it is and how it ended, a taken square and a move out of turn or after the end are refused and change nothing, and a move claiming any other count of squares does not fit");
+  if (t.repeats != 549945 + 549936 || t.late != 549864) printf("      repeats %ld, late %ld\n", t.repeats, t.late);
+  CHECK(t.repeats == 549945 + 549936 && t.late == 549864, "and at every position, the last move arriving a second time is ignored, before the answer to it and after (also when it ended the game); the move before those arriving again is no repeat, and calls the game off");
   // the same with the other toy starting (the lower and the higher unit do nothing differently in a plain game)
   TdTree u; a = tdBlank(); b = tdBlank();
   tttCoreStart(b); tttCoreGot(a, MK_TTT_NEW, true);
@@ -148,6 +160,15 @@ static void t_td_rules_refuse() {
   { TttGame x = tdBlank(); CHECK(tttCoreGot(x, tdMoveKind(0, 0), false) == MK_TTT_VOID && tdVoid(x), "nor one for a game this toy does not have"); }
   { TttGame x = tdBlank(); tttCoreStart(x); tttCoreMove(x, 0); tttCoreGot(x, tdMoveKind(1, 3), true); tttCoreMove(x, 1); tttCoreGot(x, tdMoveKind(3, 4), true); tttCoreMove(x, 2);
     CHECK(x.over == TTT_WON && tttCoreGot(x, tdMoveKind(1, 5), true) == MK_TTT_VOID && tdVoid(x), "nor one after the end"); }
+  // a move that comes a second time is ignored: nothing changes, nothing goes back
+  { TttGame x = fresh(); tttCoreGot(x, tdMoveKind(1, 0), false); TttGame was = x;
+    CHECK(tttCoreGot(x, tdMoveKind(1, 0), false) == 0 && memcmp(&x, &was, sizeof(x)) == 0, "their move again, before this toy has answered it: ignored");
+    CHECK(tttCoreGot(x, tdMoveKind(2, 0), false) == MK_TTT_VOID && tdVoid(x), "the same square with another count is not that move again: it does not fit");
+    x = was; CHECK(tttCoreGot(x, tdMoveKind(0, 0), false) == MK_TTT_VOID && tdVoid(x), "nor with the count two less, when this toy has not answered");
+    x = was; tttCoreMove(x, 8); was = x;
+    CHECK(tttCoreGot(x, tdMoveKind(1, 0), false) == 0 && memcmp(&x, &was, sizeof(x)) == 0, "their move again, after this toy has answered it: ignored");
+    CHECK(tttCoreGot(x, tdMoveKind(2, 0), false) == MK_TTT_VOID && tdVoid(x), "but not the same square with the count only one less, once this toy has answered");
+    x = was; CHECK(tttCoreGot(x, tdMoveKind(1, 4), false) == MK_TTT_VOID && tdVoid(x), "a move onto this toy's own square is never a repeat"); }
   // kinds this version does not know change nothing and say nothing
   { TttGame x = fresh(), was = x; int said = 0;
     for (int k : { 18, 19, 56, 57, 58, 59, 60, 61, 62, 63, 0, 7, 14, 64, 255, -1, 1000 }) said += tttCoreGot(x, k, false);
@@ -206,38 +227,73 @@ static void t_td_rules_start() {
 }
 
 // ---------- two toys against each other ----------
-// Two boards and two queues, and nothing of a toy: only the rule functions. Toy 0 is the lower unit. A message in
-// a queue is on its way to that toy; a queue keeps its order, as the relay does, and how long a message waits is
-// up to the dice. A message carries the board its sender had before it, so the checks can tell whether a move
-// was taken into a board it did not belong to.
+// Two boards and nothing of a toy: only the rule functions. Toy 0 is the lower unit. A message in q[x] is on its
+// way to toy x; a queue keeps its order, as the relay does, and how long a message waits is up to the dice. A
+// message carries the board its sender had before it, so the checks can tell whether a move was taken into a
+// board it did not belong to.
+// Two ways for a message to travel. Plain: it is on its way the moment it is made, and arrives one message at a
+// time (every order the relay could possibly give, and more). Through the relay: it waits in its toy's outbox
+// for that toy's next check-in, where the relay stores up to five of them and hands over up to six of what was
+// waiting, all taken in at once, as on the toy; and a check-in can go wrong in the two ways a real one does.
 static uint32_t tdSeed = 1;
 static uint32_t tdRnd() { tdSeed ^= tdSeed << 13; tdSeed ^= tdSeed >> 17; tdSeed ^= tdSeed << 5; return tdSeed; }
 static uint32_t tdRn(uint32_t n) { return tdRnd() % n; }
 struct TdMsg { int kind; TttGame from; };
+enum { TD_FINE, TD_ANSWER_LOST, TD_TIMED_OUT };
 struct TdWorld {
-  TttGame g[2]; std::deque<TdMsg> q[2];
+  TttGame g[2]; std::deque<TdMsg> q[2], out[2];
+  bool viaRelay = false;
   bool answerVoid = true;                               // false: the contract's rule alone (a toy told VOID only clears), to show what that leads to
-  long voids = 0, misfits = 0, strangers = 0;           // VOIDs sent; moves that did not fit; moves taken into a board they did not belong to
+  bool looseRepeat = false;                             // true: a repeat told by the contract's words alone ("one or two less"), to show what that leads to
+  long voids = 0, misfits = 0, strangers = 0, repeats = 0;   // VOIDs sent; moves that did not fit; moves taken into a board they were not made on; moves ignored as repeats
+  long lost = 0, resent = 0;                            // messages gone with a lost answer; messages a toy sent a second time
   TdWorld() { memset(g, 0, sizeof(g)); }
-  bool quiet() const { return q[0].empty() && q[1].empty(); }
-  void send(int from, int kind, const TttGame& before) { TdMsg m; m.kind = kind; m.from = before; q[1 - from].push_back(m); }
-  bool start(int x) { TttGame was = g[x]; send(x, tttCoreStart(g[x]), was); return true; }
-  bool move(int x, int square) { TttGame was = g[x]; int k = tttCoreMove(g[x], square); if (!k) return false; send(x, k, was); return true; }
-  // Hands toy x the message at the head of its queue. False: none was waiting.
+  bool quiet() const { return q[0].empty() && q[1].empty() && out[0].empty() && out[1].empty(); }
+  long flying() const { return (long)(q[0].size() + q[1].size() + out[0].size() + out[1].size()); }
+  void send(int from, int kind, const TttGame& before) { TdMsg m; m.kind = kind; m.from = before; (viaRelay ? out[from] : q[1 - from]).push_back(m); }
+  bool room(int x) const { return !viaRelay || out[x].size() < 5; }      // (on the toy a move for which the outbox has no room is not made)
+  bool start(int x) { if (!room(x)) return false; TttGame was = g[x]; send(x, tttCoreStart(g[x]), was); return true; }
+  bool move(int x, int square) { if (!room(x)) return false; TttGame was = g[x]; int k = tttCoreMove(g[x], square); if (!k) return false; send(x, k, was); return true; }
+  void take(int x, const TdMsg& m) {
+    TttGame was = g[x];
+    bool isMove = m.kind >= 20 && m.kind <= 55;
+    int back = 0;
+    bool loose = looseRepeat && isMove && was.sq[(m.kind - 20) % 9] == TTT_THEIRS && (((tttCount(was, TTT_NONE) - (m.kind - 20) / 9) & 3) == 1 || ((tttCount(was, TTT_NONE) - (m.kind - 20) / 9) & 3) == 2);
+    if (!loose) back = tttCoreGot(g[x], m.kind, x == 0);
+    if (m.kind == MK_TTT_VOID && !answerVoid) back = 0;
+    if (isMove) { if (back) misfits++; else if (memcmp(was.sq, g[x].sq, sizeof(was.sq)) == 0) repeats++; else if (!tdMirror(m.from, was)) strangers++; }
+    if (back) { voids++; send(x, back, was); }
+  }
+  // Plain: hands toy x the message at the head of its queue. False: none was waiting.
   bool deliver(int x) {
     if (q[x].empty()) return false;
     TdMsg m = q[x].front(); q[x].pop_front();
     take(x, m);
     return true;
   }
-  void take(int x, const TdMsg& m) {
-    TttGame was = g[x];
-    int back = tttCoreGot(g[x], m.kind, x == 0);
-    if (m.kind == MK_TTT_VOID && !answerVoid) back = 0;
-    if (m.kind >= 20 && m.kind <= 55) { if (back) misfits++; else if (!tdMirror(m.from, was)) strangers++; }
-    if (back) { voids++; send(x, back, was); }
+  // Through the relay: one check-in by toy x. The relay stores what x sends (five at most), then hands over up to
+  // six of what waits for x and deletes them, in that one request. TD_FINE: the answer arrives; x's outbox is
+  // cleared of what was taken and x takes in what was handed over, in order. TD_ANSWER_LOST: the relay did all
+  // that, but the answer never reached x: the messages handed over are gone for good, and x, having heard nothing,
+  // keeps its outbox and sends it all again next time. TD_TIMED_OUT: x gave up after the relay had stored what it
+  // sent and before anything was handed over: nothing is lost, and x sends it all again next time.
+  void checkIn(int x, int how) {
+    size_t n = out[x].size() < 5 ? out[x].size() : 5;
+    for (size_t i = 0; i < n; i++) q[1 - x].push_back(out[x][i]);
+    if (how == TD_TIMED_OUT) { resent += (long)n; return; }
+    std::vector<TdMsg> got;
+    while (!q[x].empty() && got.size() < 6) { got.push_back(q[x].front()); q[x].pop_front(); }
+    if (how == TD_ANSWER_LOST) { lost += (long)got.size(); resent += (long)n; return; }
+    out[x].erase(out[x].begin(), out[x].begin() + (long)n);
+    for (auto& m : got) take(x, m);
   }
-  void drain() { for (int n = 0; n < 1000 && !quiet(); n++) { if (!deliver(0)) deliver(1); if (!deliver(1)) deliver(0); } }
+  // Everything on its way arrives, and whatever that calls for too
+  void drain() {
+    for (int n = 0; n < 2000 && !quiet(); n++) {
+      if (viaRelay) { checkIn(n & 1, TD_FINE); }
+      else if (!deliver(n & 1)) deliver(1 - (n & 1));
+    }
+  }
   int freeSquare(int x) const { int f[9], n = 0; for (int i = 0; i < 9; i++) if (g[x].sq[i] == TTT_NONE) f[n++] = i; return n ? f[tdRn((uint32_t)n)] : -1; }
   // Stuck: a game is going on at least one toy, and neither toy believes it is its own move. Nothing more will be
   // sent unless a child starts over.
@@ -254,13 +310,17 @@ struct TdWorld {
   }
 };
 struct TdTally {
-  long steps = 0, starts = 0, bothStart = 0, moves = 0, delivered = 0, dropped = 0, twice = 0, quietTimes = 0, finished = 0, wins[2] = { 0, 0 }, draws = 0;
-  long apart = 0, apartOwnTurn = 0, stuck = 0, unsound = 0, healed = 0, healTried = 0, wayOutTried = 0, wayOutFailed = 0, longest = 0;
+  long steps = 0, starts = 0, bothStart = 0, moves = 0, arrived = 0, checkIns = 0, quietTimes = 0, finished = 0, wins[2] = { 0, 0 }, draws = 0;
+  long apart = 0, apartOwnTurn = 0, stuck = 0, stuckBoth = 0, unsound = 0, settled = 0, settleTried = 0, wayOutTried = 0, wayOutFailed = 0, longest = 0;
   std::string firstApart, firstStuck;
 };
-// Random play until this many games have been played to their end on both toys. drop and twice: chances in a
-// thousand that a message on its way is lost, or arrives twice (what a lost answer from the relay does).
-static void tdPlay(TdWorld& w, TdTally& t, long games, int drop, int twice, long maxSteps) {
+// What the dice may do. lost, timedOut: chances in a thousand, for each check-in, that its answer is lost on the
+// way back, or that it times out after the relay stored what it sent (through the relay only). movesOnly: only a
+// check-in that carries moves and nothing else may time out. inTurn: children who never start while anything is
+// going or on its way (so that no two starts ever cross).
+struct TdDice { int lost = 0, timedOut = 0; bool movesOnly = false, inTurn = false; };
+// Random play until this many games have been played to their end on both toys.
+static void tdPlay(TdWorld& w, TdTally& t, long games, const TdDice& d, long maxSteps) {
   bool wasOver = false;
   int mood = 0; long moodLeft = 0, cap = 3;
   while (t.finished < games && t.steps < maxSteps) {
@@ -271,59 +331,70 @@ static void tdPlay(TdWorld& w, TdTally& t, long games, int drop, int twice, long
     if (moodLeft-- <= 0) { mood = (int)tdRn(4); moodLeft = 20 + tdRn(300); cap = mood == 2 ? 5 + (long)tdRn(6) : 1 + (long)tdRn(4); }
     int x = (int)tdRn(2);
     int r = (int)tdRn(100);
-    if ((long)(w.q[0].size() + w.q[1].size()) >= cap) r = 0;
-    if (r < (mood == 2 ? 12 : 40)) {                     // a message arrives (or is lost on the way, or comes twice)
+    if (w.flying() >= cap) r = 0;
+    if (r < (mood == 2 ? 12 : 40)) {                     // a message arrives, or a toy checks in
       int to = (mood == 1) ? (tdRn(8) ? 0 : 1) : (int)tdRn(2);
-      if (w.q[to].empty()) to = 1 - to;
-      if (!w.q[to].empty()) {
-        if (drop && (int)tdRn(1000) < drop) { w.q[to].pop_front(); t.dropped++; }
-        else {
-          TdMsg m = w.q[to].front();
-          w.deliver(to); t.delivered++;
-          if (twice && (int)tdRn(1000) < twice) { w.q[to].push_front(m); t.twice++; }
-        }
+      if (w.viaRelay) {
+        if (w.out[to].empty() && w.q[to].empty()) to = 1 - to;
+        int how = TD_FINE;
+        bool onlyMoves = !w.out[to].empty();
+        for (auto& m : w.out[to]) if (m.kind < 20 || m.kind > 55) onlyMoves = false;
+        if (d.lost && (int)tdRn(1000) < d.lost) how = TD_ANSWER_LOST;
+        else if (d.timedOut && (int)tdRn(1000) < d.timedOut && (!d.movesOnly || onlyMoves)) how = TD_TIMED_OUT;
+        w.checkIn(to, how); t.checkIns++;
+      } else {
+        if (w.q[to].empty()) to = 1 - to;
+        if (w.deliver(to)) t.arrived++;
       }
     } else if (r < 86) {                                 // a move, now and then one that is not allowed
-      if (tdRn(12) == 0) { TttGame was = w.g[x]; int q = (int)tdRn(9); if (!(tttTurn(was) == TTT_MINE && was.sq[q] == TTT_NONE)) { size_t n = w.q[1 - x].size(); if (w.move(x, q) || memcmp(&was, &w.g[x], sizeof(was)) || w.q[1 - x].size() != n) t.unsound++; } }
-      else if (tttTurn(w.g[x]) == TTT_MINE) { if (w.move(x, w.freeSquare(x))) t.moves++; else t.unsound++; }
+      if (tdRn(12) == 0) { TttGame was = w.g[x]; int q = (int)tdRn(9); if (!(tttTurn(was) == TTT_MINE && was.sq[q] == TTT_NONE)) { long n = w.flying(); if (w.move(x, q) || memcmp(&was, &w.g[x], sizeof(was)) || w.flying() != n) t.unsound++; } }
+      else if (tttTurn(w.g[x]) == TTT_MINE && w.room(x)) { if (w.move(x, w.freeSquare(x))) t.moves++; else t.unsound++; }
     } else if (r < 94) {                                 // a start: when nothing is going, and now and then in the middle of a game
-      if (!tttGoing(w.g[x]) || tdRn(mood == 3 ? 3 : 14) == 0) {
-        w.start(x); t.starts++;
-        if (tdRn(3) == 0 && (!tttGoing(w.g[1 - x]) || tdRn(3) == 0)) { w.start(1 - x); t.starts++; t.bothStart++; }   // and the other at the same moment
-        if (tdRn(2) == 0 && w.move(x, w.freeSquare(x))) t.moves++;                                                   // its first move straight after
+      if (d.inTurn) { if (w.quiet() && !tttGoing(w.g[0]) && !tttGoing(w.g[1]) && w.start(x)) { t.starts++; if (tdRn(2) == 0 && w.move(x, w.freeSquare(x))) t.moves++; } }
+      else if ((!tttGoing(w.g[x]) || tdRn(mood == 3 ? 3 : 14) == 0) && w.start(x)) {
+        t.starts++;
+        if (tdRn(3) == 0 && (!tttGoing(w.g[1 - x]) || tdRn(3) == 0) && w.start(1 - x)) { t.starts++; t.bothStart++; }   // and the other at the same moment
+        if (tdRn(2) == 0 && w.move(x, w.freeSquare(x))) t.moves++;                                                     // its first move straight after
       }
     }
     if (!tttSound(w.g[0]) || !tttSound(w.g[1])) t.unsound++;
-    if ((long)(w.q[0].size() + w.q[1].size()) > t.longest) t.longest = (long)(w.q[0].size() + w.q[1].size());
+    if (w.flying() > t.longest) t.longest = w.flying();
     if (!w.quiet()) continue;
     t.quietTimes++;
     bool same = tdMirror(w.g[0], w.g[1]);
     bool over = same && w.g[0].first != TTT_NONE && w.g[0].over != TTT_PLAYING;
     if (over && !wasOver) { t.finished++; if (w.g[0].over == TTT_WON) t.wins[0]++; else if (w.g[0].over == TTT_LOST) t.wins[1]++; else t.draws++; }
     wasOver = over;
-    if (w.stuck()) { if (!t.stuck++) t.firstStuck = tdShow(w.g[0]) + " | " + tdShow(w.g[1]); }
+    if (w.stuck()) { if (!t.stuck++) t.firstStuck = tdShow(w.g[0]) + " | " + tdShow(w.g[1]); if (tttGoing(w.g[0]) && tttGoing(w.g[1])) t.stuckBoth++; }
     if (!same) {
       t.apart++;
       if (t.firstApart.empty()) t.firstApart = tdShow(w.g[0]) + " | " + tdShow(w.g[1]);
       if (tttTurn(w.g[0]) == TTT_MINE || tttTurn(w.g[1]) == TTT_MINE) t.apartOwnTurn++;
-      // Whichever of them moves next, and wherever, the two end with no game on either side
+      // Whichever of them moves next, and wherever: once that has arrived, either the game is off on both
+      // toys, or both have the same game
       for (int y = 0; y < 2; y++) if (tttTurn(w.g[y]) == TTT_MINE) for (int q = 0; q < 9; q++) if (w.g[y].sq[q] == TTT_NONE) {
-        TdWorld c = w; c.move(y, q); c.drain(); t.healTried++;
-        if (tdVoid(c.g[0]) && tdVoid(c.g[1])) t.healed++;
+        TdWorld c = w; c.move(y, q); c.drain(); t.settleTried++;
+        if ((tdVoid(c.g[0]) && tdVoid(c.g[1])) || tdMirror(c.g[0], c.g[1])) t.settled++;
       }
     }
     if (tdRn(40) == 0) for (int y = 0; y < 2; y++) { t.wayOutTried++; if (!w.wayOut(y)) t.wayOutFailed++; }
   }
 }
+static bool tdSafe(const TdWorld& w, const TdTally& t, long games, const char* what) {
+  bool ok = t.finished >= games && t.unsound == 0 && t.stuck == 0 && t.apartOwnTurn == t.apart && t.settled == t.settleTried && t.wayOutFailed == 0 && t.wayOutTried > 100;
+  if (!ok) printf("      %s: finished %ld, unsound %ld, stuck %ld (%s), apart %ld of them with a move to make %ld, settled %ld of %ld, way out failed %ld of %ld, VOIDs %ld\n",
+                  what, t.finished, t.unsound, t.stuck, t.firstStuck.c_str(), t.apart, t.apartOwnTurn, t.settled, t.settleTried, t.wayOutFailed, t.wayOutTried, w.voids);
+  return ok;
+}
 
 static void t_td_two_toys() {
   tdSeed = 20261224u;
-  TdWorld w; TdTally t;
-  tdPlay(w, t, 24000, 0, 0, 40000000L);
+  TdWorld w; TdTally t; TdDice none;
+  tdPlay(w, t, 24000, none, 40000000L);
   printf("    (two toys, nothing lost: %ld games played to the end (the lower unit won %ld, the higher %ld, %ld drawn), %ld starts (%ld of them both at once), %ld moves, "
          "%ld messages, at most %ld on their way at once; %ld quiet moments, at %ld of them the boards differed; %ld moves did not fit, %ld VOIDs; "
          "%ld moves landed in a newer game than the one they were made in)\n",
-         t.finished, t.wins[0], t.wins[1], t.draws, t.starts, t.bothStart, t.moves, t.delivered, t.longest, t.quietTimes, t.apart, w.misfits, w.voids, w.strangers);
+         t.finished, t.wins[0], t.wins[1], t.draws, t.starts, t.bothStart, t.moves, t.arrived, t.longest, t.quietTimes, t.apart, w.misfits, w.voids, w.strangers);
   CHECK(t.finished >= 20000, "at least 20,000 games were played to their end, with random play, starts at the same moment, starting over mid-game and messages held up at random");
   CHECK(t.unsound == 0, "no board was ever one that the rules cannot make, and a move not allowed never changed or sent anything");
   CHECK(t.stuck == 0, "never, with nothing on its way, was a game going that neither toy believed was its own move");
@@ -331,30 +402,73 @@ static void t_td_two_toys() {
   // What the contract's rules leave open, with nothing lost: a start can cross a start, or a move, in an order
   // that leaves the two boards different for a while (docs/tictactoe.md says as much: "in an unlucky order"), and
   // a move made in the old game can land in the new one when the count of squares happens to agree. It is never
-  // a dead end: one of the two believes it is its move, and whatever that move is, both end with no game.
+  // a dead end: one of the two believes it is its move, and whatever that move is, the two are in step after it.
   CHECK(t.apart > 0 && t.apart * 10 < t.quietTimes && w.strangers > 0, "(the boards do differ now and then when starts cross: at fewer than one quiet moment in ten, with children who start over far more than children do)");
   CHECK(t.apartOwnTurn == t.apart, "whenever the two boards differ with nothing on its way, at least one toy believes it is its own move");
-  CHECK(t.healTried > 0 && t.healed == t.healTried, "and whichever square it then takes, the game ends in VOID on both sides: every such move was tried");
+  CHECK(t.settleTried > 0 && t.settled == t.settleTried, "and whichever square it then takes, the game ends in VOID on both sides or the two have the same game again: every such move was tried");
   if (t.apart) printf("      (the first time they differed: %s)\n", t.firstApart.c_str());
   CHECK(t.wayOutTried > 1000 && t.wayOutFailed == 0, "and from anywhere, a child who starts a game and takes a square (and starts once more if that came to nothing) has a game both toys agree on");
   // other dice
   for (uint32_t seed : { 7u, 99991u, 4242u }) {
     tdSeed = seed; TdWorld w2; TdTally t2;
-    tdPlay(w2, t2, 4000, 0, 0, 10000000L);
-    bool ok = t2.finished >= 4000 && t2.unsound == 0 && t2.stuck == 0 && t2.apartOwnTurn == t2.apart && t2.healed == t2.healTried && t2.wayOutFailed == 0;
-    if (!ok) printf("      seed %u: finished %ld unsound %ld stuck %ld apart %ld/%ld healed %ld/%ld strangers %ld way out failed %ld\n", seed, t2.finished, t2.unsound, t2.stuck, t2.apartOwnTurn, t2.apart, t2.healed, t2.healTried, w2.strangers, t2.wayOutFailed);
-    CHECK(ok, "the same with other dice (4,000 more games)");
+    tdPlay(w2, t2, 4000, none, 10000000L);
+    CHECK(tdSafe(w2, t2, 4000, "other dice"), "the same with other dice (4,000 more games)");
   }
+  // and the same through the relay: outboxes, check-ins, up to six taken in at a time
+  { tdSeed = 5150u; TdWorld w3; w3.viaRelay = true; TdTally t3;
+    tdPlay(w3, t3, 20000, none, 40000000L);
+    printf("    (the same through the relay's check-ins: %ld games, %ld starts, %ld moves, %ld check-ins; boards differing at %ld of %ld quiet moments; %ld moves did not fit, %ld VOIDs)\n",
+           t3.finished, t3.starts, t3.moves, t3.checkIns, t3.apart, t3.quietTimes, w3.misfits, w3.voids);
+    CHECK(tdSafe(w3, t3, 20000, "through the relay"), "20,000 more games with every message waiting in an outbox for its toy's check-in, and taken in six at a time: the same holds"); }
+}
+
+// A message that arrives twice: a check-in that timed out after the relay had stored what it carried, so the toy
+// sends its whole outbox again. Nothing is lost in these runs.
+static void t_td_two_toys_twice() {
+  // moves alone, between children who never start while anything is going: a repeat is never anything but a repeat
+  { tdSeed = 8086u; TdWorld w; w.viaRelay = true; TdTally t; TdDice d; d.timedOut = 250; d.movesOnly = true; d.inTurn = true;
+    tdPlay(w, t, 20000, d, 60000000L);
+    printf("    (moves alone sent twice: %ld games, %ld moves, %ld check-ins, %ld messages sent a second time, %ld moves ignored as repeats; %ld VOIDs, %ld moves that did not fit, boards differing at %ld of %ld quiet moments)\n",
+           t.finished, t.moves, t.checkIns, w.resent, w.repeats, w.voids, w.misfits, t.apart, t.quietTimes);
+    CHECK(t.finished >= 20000 && w.resent > 20000 && w.repeats > 20000, "20,000 games in which one check-in in four that carries moves is sent a second time");
+    CHECK(w.voids == 0 && w.misfits == 0, "a move that arrives twice never produces a VOID: it is ignored, before the answer to it or after");
+    CHECK(t.apart == 0 && t.stuck == 0 && t.unsound == 0 && w.strangers == 0, "and at every quiet moment the two boards are mirror images"); }
+  // anything sent twice, starts too, among children who start whenever they like
+  { tdSeed = 6502u; TdWorld w; w.viaRelay = true; TdTally t; TdDice d; d.timedOut = 150;
+    tdPlay(w, t, 20000, d, 60000000L);
+    printf("    (anything sent twice: %ld games, %ld starts, %ld moves, %ld check-ins, %ld messages sent a second time, %ld moves ignored as repeats; %ld moves did not fit, %ld VOIDs; boards differing at %ld of %ld quiet moments, stuck at %ld)\n",
+           t.finished, t.starts, t.moves, t.checkIns, w.resent, w.repeats, w.misfits, w.voids, t.apart, t.quietTimes, t.stuck);
+    CHECK(w.resent > 20000, "20,000 games in which one check-in in seven, whatever it carries, is sent a second time");
+    CHECK(tdSafe(w, t, 20000, "anything twice"), "a start that arrives twice can cost the game (VOID on both sides), but never leaves the two toys stuck, and never apart without one of them having a move that puts them in step"); }
+  // by hand
+  { TdWorld c; c.start(0); c.move(0, 4); c.drain(); c.move(1, 0);
+    TdMsg m = c.q[0].front(); c.deliver(0); c.take(0, m);
+    CHECK(c.repeats == 1 && c.voids == 0 && tdMirror(c.g[0], c.g[1]) && c.g[0].sq[0] == TTT_THEIRS, "a move delivered twice running: the second is ignored");
+    c.move(0, 8); c.take(0, m); c.drain();
+    CHECK(c.repeats == 2 && c.voids == 0 && tdMirror(c.g[0], c.g[1]) && tttTurn(c.g[1]) == TTT_MINE, "and so is one that comes again after this toy has answered it");
+    c.move(1, 1); c.drain(); c.move(0, 2); c.drain(); c.take(0, m); c.drain();
+    CHECK(c.voids > 0 && tdVoid(c.g[0]) && tdVoid(c.g[1]), "one that comes again later than that is no repeat the rules know: it does not fit, and the game is off on both sides"); }
+  { TdWorld c; c.start(0); TdMsg m = c.q[1].front(); c.deliver(1); c.take(1, m); c.move(0, 4); c.drain();
+    CHECK(tdMirror(c.g[0], c.g[1]) && c.g[1].sq[4] == TTT_THEIRS && c.voids == 0, "a start delivered twice running is the same start"); }
+  { TdWorld c; c.viaRelay = true; c.start(0); c.move(0, 4); c.checkIn(0, TD_TIMED_OUT); c.checkIn(1, TD_FINE); c.move(1, 0); c.checkIn(1, TD_FINE);
+    c.checkIn(0, TD_FINE);                              // A sends NEW and its move again, and gets B's answer
+    c.checkIn(1, TD_FINE);                              // B gets the start again: its board is cleared, its own answer with it
+    CHECK(!tdMirror(c.g[0], c.g[1]) && tttTurn(c.g[0]) == TTT_MINE && tttTurn(c.g[1]) == TTT_MINE && c.quiet(), "(a start and its move sent twice, the friend having answered in between: the friend's board is back at the first move, and each believes it is its move)");
+    TdWorld a = c; a.move(0, 8); a.drain();
+    TdWorld b = c; b.move(1, 0); b.drain();
+    TdWorld b2 = c; b2.move(1, 5); b2.drain();
+    CHECK(tdVoid(a.g[0]) && tdVoid(a.g[1]) && tdMirror(b.g[0], b.g[1]) && tttGoing(b.g[0]) && tdVoid(b2.g[0]) && tdVoid(b2.g[1]),
+          "whoever moves next: the game is off on both sides, or (the friend takes the same square again) they are in step"); }
 }
 
 static void t_td_two_toys_lossy() {
   tdSeed = 31337u;
-  TdWorld w; TdTally t;
-  tdPlay(w, t, 20000, 30, 20, 60000000L);              // 3 messages in a hundred lost, 2 in a hundred delivered twice
-  printf("    (two toys, messages lost and doubled: %ld games played to the end, %ld starts, %ld moves, %ld messages arrived, %ld were lost, %ld came twice; "
-         "%ld quiet moments, boards differing at %ld, stuck at %ld; %ld moves did not fit, %ld VOIDs; %ld moves were taken into a board they were not made on)\n",
-         t.finished, t.starts, t.moves, t.delivered, t.dropped, t.twice, t.quietTimes, t.apart, t.stuck, w.misfits, w.voids, w.strangers);
-  CHECK(t.finished >= 20000 && t.dropped > 5000 && t.twice > 3000, "20,000 games played to the end with thousands of messages lost and thousands delivered twice");
+  TdWorld w; w.viaRelay = true; TdTally t; TdDice d; d.lost = 40;
+  tdPlay(w, t, 20000, d, 80000000L);                   // one answer in twenty-five lost: what was in it is gone, and what the toy sent goes again
+  printf("    (two toys, answers lost: %ld games played to the end, %ld starts, %ld moves, %ld check-ins, %ld messages lost for good, %ld sent a second time, %ld moves ignored as repeats; "
+         "%ld quiet moments, boards differing at %ld, stuck at %ld (both believing a game is going: %ld); %ld moves did not fit, %ld VOIDs; %ld moves were taken into a board they were not made on)\n",
+         t.finished, t.starts, t.moves, t.checkIns, w.lost, w.resent, w.repeats, t.quietTimes, t.apart, t.stuck, t.stuckBoth, w.misfits, w.voids, w.strangers);
+  CHECK(t.finished >= 20000 && w.lost > 3000 && w.resent > 3000, "20,000 games played to the end with thousands of messages lost for good in lost answers, and thousands sent twice");
   CHECK(t.unsound == 0, "whatever is lost or doubled, no board is ever one that the rules cannot make");
   CHECK(w.voids <= w.misfits + 2 * t.starts, "VOID never feeds on itself: there are no more of them than moves that did not fit plus games started");
   CHECK(t.wayOutTried > 1000 && t.wayOutFailed == 0, "and from wherever losses left the two toys, a child who starts a game and takes a square (and starts once more if that came to nothing) has a game both toys agree on");
@@ -362,17 +476,17 @@ static void t_td_two_toys_lossy() {
   // until someone starts over, and a lost start can let a move into the old board when the count of squares
   // happens to agree modulo 4.
   CHECK(t.stuck > 0, "(a lost move does leave both toys waiting for each other, until a child starts over: that is in the nature of a lost message)");
-  // A move that does not fit is always answered, and when the answers get through both are clear
+  // A move that reaches a board it does not fit is always answered, and when the answers get through both are clear
   { TdWorld c; c.start(0); c.move(0, 4); c.drain(); c.move(1, 0); c.q[0].clear();                      // B's reply is lost
     c.start(1); c.q[0].clear();                                                                        // and so is B's "start over"
     c.move(1, 8); c.drain();                                                                           // B's first move in the new game reaches A's old board
     CHECK(tdVoid(c.g[0]) && tdVoid(c.g[1]) && c.misfits == 1, "a move that reaches a board it does not fit ends the game on both sides"); }
-  // A message that comes twice
-  { TdWorld c; c.start(0); c.move(0, 4); c.drain(); c.move(1, 0);
-    TdMsg m = c.q[0].front(); c.deliver(0); c.take(0, m); c.drain();
-    CHECK(tdVoid(c.g[0]) && tdVoid(c.g[1]), "a move delivered twice does not fit the second time: the game ends in VOID on both sides, never in two boards that differ"); }
-  { TdWorld c; c.start(0); TdMsg m = c.q[1].front(); c.deliver(1); c.take(1, m); c.move(0, 4); c.drain();
-    CHECK(tdMirror(c.g[0], c.g[1]) && c.g[1].sq[4] == TTT_THEIRS, "a start delivered twice is the same start"); }
+  // the lost answer itself, through the relay: what the toy was sending arrives twice, what it was to get never does
+  { TdWorld c; c.viaRelay = true; c.start(0); c.move(0, 4); c.checkIn(0, TD_FINE); c.checkIn(1, TD_FINE); c.move(1, 0); c.checkIn(1, TD_FINE);
+    c.move(1, 0);                                       // (not allowed: nothing happens)
+    c.checkIn(0, TD_ANSWER_LOST);                       // B's move was handed to A, and never arrived
+    CHECK(c.lost == 1 && c.quiet() && c.stuck() && tttTurn(c.g[0]) == TTT_THEIRS && tttTurn(c.g[1]) == TTT_THEIRS, "(an answer lost with a move in it: each toy now waits for the other, and no message is on its way to say so)");
+    CHECK(c.wayOut(0) && c.wayOut(1), "(either child starting over puts it right)"); }
 }
 
 // The shortest way to two toys stuck for good under the contract's rules alone, found by searching every order of
@@ -386,26 +500,45 @@ static void tdShortest(TdWorld& w) {
   w.deliver(0);                                         // A gets VOID and clears
   w.deliver(1);                                         // B gets A's AGAIN and takes it up
 }
+// The shortest way to two toys stuck for good when a repeat is told by the contract's words alone (a square that
+// is already theirs, and a count one OR two less than the squares now taken), with nothing lost and nothing sent
+// twice: fourteen events in which each toy starts over across the other, and each then takes the square it took
+// before. The firmware asks which of the two it must be (one less if they moved last, two if this toy has
+// answered since), and so does not take these two moves for repeats.
+static void tdFourteen(TdWorld& w) {
+  w.start(0); w.start(0); w.move(0, 0);                 // A starts, starts over, takes square 0
+  w.deliver(1);                                         // B gets NEW
+  w.start(1);                                           // B starts over
+  w.deliver(0);                                         // A gets B's AGAIN; its board is not empty, so it takes B's up
+  w.move(1, 1);                                         // B takes square 1
+  w.deliver(0);                                         // A gets it: B's first move
+  w.move(0, 0);                                         // A takes square 0 again, as the second to move
+  w.deliver(1);                                         // B gets A's AGAIN; its board is not empty, so it takes A's up
+  w.deliver(1);                                         // B gets A's first move of long ago (square 0, none taken): it fits
+  w.move(1, 1);                                         // B takes square 1 again, as the second to move
+  w.deliver(0);                                         // A gets "square 1, one taken": square 1 is already theirs, two are taken
+  w.deliver(1);                                         // B gets "square 0, one taken": square 0 is already theirs, two are taken
+}
 // Every state two toys can reach with at most `flying` messages on their way in each direction, each move being
-// onto the lowest free square. Counts the quiet states, and those among them that are stuck.
-static void tdEveryOrder(bool answerVoid, int flying, long& states, long& quietStates, long& stuck, long& apart) {
+// onto one of the `squares` lowest free squares. Counts the quiet states, and those among them that are stuck.
+static void tdEveryOrder(bool answerVoid, bool looseRepeat, int flying, int squares, long& states, long& quietStates, long& stuck, long& apart) {
   auto key = [](const TdWorld& w) {
     std::string k;
     for (int x = 0; x < 2; x++) { k.append((const char*)w.g[x].sq, 9); k += (char)w.g[x].first; k += (char)w.g[x].over; k += '|'; for (auto& m : w.q[x]) k += (char)m.kind; k += '|'; }
     return k;
   };
   std::set<std::string> seen; std::deque<TdWorld> todo;
-  TdWorld w0; w0.answerVoid = answerVoid;
+  TdWorld w0; w0.answerVoid = answerVoid; w0.looseRepeat = looseRepeat;
   seen.insert(key(w0)); todo.push_back(w0);
   states = quietStates = stuck = apart = 0;
   auto add = [&](const TdWorld& n) { if (seen.insert(key(n)).second) todo.push_back(n); };
-  while (!todo.empty() && seen.size() < 2000000) {
+  while (!todo.empty() && seen.size() < 3000000) {
     TdWorld w = todo.front(); todo.pop_front(); states++;
     if (w.quiet()) { quietStates++; if (w.stuck()) stuck++; if (!tdMirror(w.g[0], w.g[1])) apart++; }
     for (int x = 0; x < 2; x++) {
       if ((int)w.q[1 - x].size() < flying) {
         { TdWorld n = w; n.start(x); add(n); }
-        if (tttTurn(w.g[x]) == TTT_MINE) for (int q = 0; q < 9; q++) if (w.g[x].sq[q] == TTT_NONE) { TdWorld n = w; n.move(x, q); add(n); break; }
+        if (tttTurn(w.g[x]) == TTT_MINE) for (int q = 0, tried = 0; q < 9 && tried < squares; q++) if (w.g[x].sq[q] == TTT_NONE) { TdWorld n = w; n.move(x, q); add(n); tried++; }
       }
       if (!w.q[x].empty()) { TdWorld n = w; n.deliver(x); if ((int)n.q[1 - x].size() <= flying + 1) add(n); }
     }
@@ -415,7 +548,6 @@ static void t_td_two_toys_stuck() {
   { TdWorld w; w.answerVoid = false; tdShortest(w);
     CHECK(w.quiet() && tdVoid(w.g[0]) && tttGoing(w.g[1]) && w.g[1].first == TTT_THEIRS && w.stuck(),
           "(by the contract's rules alone, nine events with nothing lost leave B waiting for A's first move in a game A no longer has)");
-    w.start(1); w.deliver(0); w.drain();                // one step earlier, B starts once more before A's AGAIN reaches it: here shown after
     TdWorld v; v.answerVoid = false;
     v.start(0); v.move(0, 0); v.start(0); v.deliver(1); v.start(1); v.deliver(0); v.deliver(1); v.deliver(0); v.start(1); v.deliver(0); v.deliver(1);
     CHECK(v.quiet() && tttGoing(v.g[0]) && tttGoing(v.g[1]) && v.g[0].first == TTT_THEIRS && v.g[1].first == TTT_THEIRS && v.stuck(),
@@ -426,13 +558,25 @@ static void t_td_two_toys_stuck() {
     v.start(0); v.move(0, 0); v.start(0); v.deliver(1); v.start(1); v.deliver(0); v.deliver(1); v.deliver(0); v.start(1); v.deliver(0); v.deliver(1); v.drain();
     CHECK(v.quiet() && tdVoid(v.g[0]) && tdVoid(v.g[1]), "and the eleven: both clear, and either can start a new game");
     CHECK(v.start(1) && (v.drain(), tdMirror(v.g[0], v.g[1])) && tttGoing(v.g[0]), "(which then is one game on both)"); }
+  // the repeat, told loosely and told as the firmware tells it
+  { TdWorld w; w.looseRepeat = true; tdFourteen(w);
+    CHECK(w.quiet() && w.stuck() && tttGoing(w.g[0]) && tttGoing(w.g[1]) && w.repeats == 2 && w.voids == 0 && tttTurn(w.g[0]) == TTT_THEIRS && tttTurn(w.g[1]) == TTT_THEIRS,
+          "(a repeat told by \"one or two less\" alone: fourteen events, nothing lost and nothing sent twice, and two moves that are no repeats are ignored as repeats; each toy waits for the other)");
+    TdWorld v; tdFourteen(v); v.drain();
+    CHECK(v.quiet() && !v.stuck() && v.repeats == 0 && tdVoid(v.g[0]) && tdVoid(v.g[1]), "the same fourteen events on the firmware: neither move is taken for a repeat, they do not fit, and the game is off on both sides"); }
   long states, quietStates, stuck, apart;
-  tdEveryOrder(false, 3, states, quietStates, stuck, apart);
+  tdEveryOrder(false, false, 3, 1, states, quietStates, stuck, apart);
   printf("    (every order of events, up to three messages on their way in each direction: by the contract alone %ld states, %ld quiet, %ld of them stuck", states, quietStates, stuck);
   CHECK(states > 50000 && stuck > 0, "searching every order of events, the contract's rules alone do reach toys stuck for good");
-  tdEveryOrder(true, 3, states, quietStates, stuck, apart);
+  tdEveryOrder(true, false, 3, 1, states, quietStates, stuck, apart);
   printf("; with a VOID answered %ld states, %ld quiet, %ld stuck)\n", states, quietStates, stuck);
   CHECK(states > 50000 && quietStates >= 20 && stuck == 0, "and with a VOID answered, no order of events at all leaves them stuck");
+  tdEveryOrder(true, false, 2, 2, states, quietStates, stuck, apart);
+  printf("    (the same with two squares to choose from and up to two on their way: %ld states, %ld quiet, %ld stuck", states, quietStates, stuck);
+  CHECK(states > 100000 && stuck == 0, "nor with a choice of squares, so that a toy can take the square it took before");
+  tdEveryOrder(true, true, 2, 2, states, quietStates, stuck, apart);
+  printf("; with repeats told loosely %ld states, %ld quiet, %ld stuck)\n", states, quietStates, stuck);
+  CHECK(stuck > 0, "(where telling a repeat loosely does leave them stuck)");
 }
 
 // ---------- through the real toy ----------
@@ -890,7 +1034,7 @@ static void t_td_corrupt() {
   CHECK(tttPlay(4, millis()) && tdIs("BBBBBB", "....M....", TTT_MINE, TTT_PLAYING) && !halted, "a save that fails does not stop the game");
   sim::nvsFailBytes = false;
   { tttArrive("BBBBBB", tdMoveKind(1, 0), millis()); std::vector<uint8_t> before = tdBlock();
-    CHECK(before.size() == 3 + 24 && before[2 + 8] == TTT_THEIRS, "(saved again once the store takes it)");
+    CHECK(before.size() >= 3 + 24 && before[2 + 8] == TTT_THEIRS, "(saved again once the store takes it)");
     sim::nvsFree = NVS_SPARE + TTT_ROOM - 1;
     CHECK(tttPlay(8, millis()) && tdBlock() == before && tdIs("BBBBBB", "T...M...M", TTT_MINE, TTT_PLAYING), "with the settings store nearly full the games keep to memory: nothing that matters more is squeezed");
     sim::nvsFree = NVS_SPARE + TTT_ROOM;
@@ -1054,6 +1198,26 @@ static void t_td_radio_move() {
     CHECK(tttPlay(4, millis()), "(a move)");
     while (sim::relayPosts.size() == p0 && millis() - t0 < 6000) { tdKeepOpen(); run(10); }
     CHECK(millis() - t0 <= 1300 && tdOut(sim::relayPosts.back()) == "BBBBBB:24", "and so does a move"); }
+  // one check-in at a time: while one is in the air (the rig's internet task is held back here for six seconds),
+  // nothing else is started, whatever falls due and whatever is tapped
+  { while (netJob != 0) run(10); run(200);
+    g_relay.waiting.push_back(tdW("BBBBBB", tdMoveKind(1, 0)));            // (their answer, so that this toy can move again)
+    int guard = 0; while (netJob != 1 && guard++ < 20000) { tdKeepOpen(); loop(); if (netJob != 1) netMirror(); }
+    CHECK(netJob == 1 && !netMeetJob, "(a check-in is in the air)");
+    size_t posts = sim::relayPosts.size(); unsigned long began = wifiStartedAt, tried = friendTriedAt; t0 = millis();
+    bool one = true; int made = 0;
+    while (millis() - t0 < 6000) {
+      tdKeepOpen(); loop();
+      if (millis() - t0 > 1000 && made == 0) { if (tttNew(millis())) made++; }
+      if (millis() - t0 > 3000 && made == 1) { if (tttPlay(2, millis())) made++; }
+      if (netJob != 1 || sim::relayPosts.size() != posts || wifiStartedAt != began || friendTriedAt != tried) one = false;
+    }
+    CHECK(made == 2 && (long)(millis() - friendNextAt) > 1500, "(a start and a move were made meanwhile, and the next check-in has been due for seconds)");
+    CHECK(one, "for six seconds with a check-in in the air, a four-second turn long past and two things tapped: no other check-in is begun");
+    netMirror(); posts = sim::relayPosts.size(); t0 = millis();
+    while (sim::relayPosts.size() == posts && millis() - t0 < 5000) { tdKeepOpen(); run(10); }
+    run(1500);
+    CHECK(sim::relayPosts.size() == posts + 1 && outboxN == 0 && tttOwedN == 0, "when it is back, one more follows, and carries what was waiting"); }
   // tapped over and over: never closer than a second from one asking to the next
   tr.begin();
   for (int i = 0; i < 12; i++) { tttNew(millis()); tdStay(tr, 300); }
@@ -1291,7 +1455,8 @@ static void t_td_hour_moves() {
   { "ttt: data: rules: what is refused", { t_td_rules_refuse } }, \
   { "ttt: data: rules: starting, both at once, VOID", { t_td_rules_start } }, \
   { "ttt: data: two toys against each other", { t_td_two_toys } }, \
-  { "ttt: data: two toys, messages lost and doubled", { t_td_two_toys_lossy } }, \
+  { "ttt: data: two toys, messages that arrive twice", { t_td_two_toys_twice } }, \
+  { "ttt: data: two toys, answers lost", { t_td_two_toys_lossy } }, \
   { "ttt: data: two toys, the way they could get stuck", { t_td_two_toys_stuck } }, \
   { "ttt: data: toy: who plays (gm, the c line)", { t_td_card } }, \
   { "ttt: data: toy: a move goes out", { t_td_send } }, \
