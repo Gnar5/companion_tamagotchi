@@ -103,3 +103,49 @@ static void t_vrev_stay() {
   { "visits: review: switched off at a friend's house", { t_vrev_off } }, \
   { "meet: review: the sign, and the quiet between looks", { t_vrev_sign } }, \
   { "meet: review: twenty minutes at the most", { t_vrev_stay } },
+
+// (v0.11.21) The clock that came late: at start-up the weather and the relay answered but the internet clock did not
+// answer in its five seconds. It used to stay in demo mode until the next full visit, twenty minutes on.
+static void t_v1121_late_clock() {
+  vdRelay(); onBattery();
+  sim::ntpWorks = false;                                  // the clock does not answer in time at start-up
+  bootLive(12); quiet(); run(2000);
+  CHECK(haveWx && !timeOK && demoMode && !userDemo, "(started with the weather but no clock: demo mode)");
+  size_t posts0 = sim::relayPosts.size();
+  run(3UL * 60000UL);
+  CHECK(sim::relayPosts.size() >= posts0 + 2 && demoMode && !timeOK, "while the clock still does not answer it stays as it is, and goes on visiting the relay each minute");
+  sim::ntpWorks = true;                                   // now it would answer
+  run(75000UL);
+  CHECK(timeOK && !demoMode && !fastClock && !autoWeather, "the clock answers: live within one visit for waves, not twenty minutes later");
+  CHECK(said("Clock set."), "and it says so once on the serial line");
+  CHECK(weather == pickWeather(), "with the real weather it already had");
+}
+// The answer that arrives by itself after the five seconds (the usual case on a board): found at the next visit
+static void t_v1121_arrived() {
+  vdRelay(); onBattery();
+  sim::ntpWorks = false;
+  bootLive(12); quiet(); run(2000);
+  CHECK(haveWx && !timeOK && demoMode, "(started with the weather but no clock)");
+  sim::clockSet = true;                                   // the answer came in by itself a moment later; nobody asked again
+  run(75000UL);
+  CHECK(timeOK && !demoMode, "found at the next visit: live");
+}
+// Demo mode switched on by hand is left alone, and a toy with a clock asks nothing extra
+static void t_v1121_by_hand() {
+  vdRelay(); onBattery();
+  sim::ntpWorks = false;
+  bootLive(12); quiet(); run(2000);
+  userDemo = true;                                        // (as key x leaves it)
+  sim::ntpWorks = true; run(75000UL);
+  CHECK(timeOK && demoMode, "demo mode chosen by hand stays, clock or no clock");
+}
+
+#undef VISITS_REVIEW_TESTS
+#define VISITS_REVIEW_TESTS \
+  { "visits: review: a request says this toy's own values", { t_vrev_self } }, \
+  { "visits: review: the door is not behind its own creature", { t_vrev_door } }, \
+  { "visits: review: a visit that cannot be queued", { t_vrev_full } }, \
+  { "visits: review: switched off at a friend's house", { t_vrev_off } }, \
+  { "meet: review: the sign, and the quiet between looks", { t_vrev_sign } }, \
+  { "meet: review: twenty minutes at the most", { t_vrev_stay } }, \
+  { "v0.11.21: the clock that came late", { t_v1121_late_clock, t_v1121_arrived, t_v1121_by_hand } },

@@ -258,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.20"
+#define FW_VERSION      "0.11.21"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -7847,6 +7847,26 @@ void resyncClock() {
   if (clockFixS > 2 || clockFixS < -2) { wantClockNote = true; Serial.printf("Clock re-synced: it was off by %ld s.\n", -clockFixS); }
 }
 
+// (v0.11.21) The clock that came late. At start-up the toy waits five seconds for the internet clock, and until now, if
+// the answer took longer than that, it did not look again until its next full visit to the internet: twenty minutes of
+// demo mode with the weather already fetched and the relay answering every minute (seen on a real unit, Dec 24). The
+// answer usually does arrive a moment later, while the weather is being fetched. So it is looked for again at the end of
+// every visit, and a toy that still has no clock asks again on each one-minute visit for waves, for two seconds at most.
+bool clockArrived() {
+  if (timeOK) return true;
+  if (time(nullptr) <= 1700000000) return false;
+  timeOK = true; lastClockSyncAt = millis(); wantTimeAway = true;
+  Serial.println("Clock set.");
+  return true;
+}
+void clockAskAgain() {
+  if (clockArrived()) return;
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  unsigned long start = millis();
+  while (time(nullptr) <= 1700000000 && millis() - start < 2000) delay(100);
+  clockArrived();
+}
+
 void wifiOff() {
   WiFi.disconnect(false);      // keep the saved network
   WiFi.mode(WIFI_OFF);
@@ -8210,7 +8230,7 @@ void friendSync() {
 
 // Call while WiFi is connected. Returns true if the weather came through.
 bool refreshFromInternet() {
-  if (netFriendsOnly) { friendSync(); return relayStatus == 200; }   // a quick visit just for waves
+  if (netFriendsOnly) { if (!timeOK) clockAskAgain(); friendSync(); return relayStatus == 200; }   // a quick visit just for waves (v0.11.21: and for the clock, if it has none yet)
   if (wantHttpsTest) { wantHttpsTest = false; httpsTest(); }
   if (!timeOK) { syncClock(); if (timeOK) lastClockSyncAt = millis(); }
   else resyncClock();
@@ -8223,6 +8243,7 @@ bool refreshFromInternet() {
     if (otaState == 0) otaInstallNow = false;        // nothing newer: key U has nothing to install
   }
   friendSync();
+  clockArrived();                                    // (v0.11.21) it may have come in while the rest was being fetched
   return ok;
 }
 
@@ -8272,6 +8293,10 @@ void netTick(unsigned long now) {
     applyNetResults();
     if (netFriendsOnly) {                        // a visit just for waves: the weather schedule is untouched
       netFriendsOnly = false;                    // (friendResults has already set when the next one is)
+      if (timeOK && haveWx && demoMode && !userDemo) {   // (v0.11.21) the clock came late and the weather is already here: go live now
+        demoMode = false; autoWeather = false; fastClock = false;
+        setWeather(pickWeather());
+      }
       return;
     }
     if (ok) netFails = 0; else netFails++;
