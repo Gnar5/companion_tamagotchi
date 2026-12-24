@@ -4009,6 +4009,7 @@ void tttLostTrack(const char* from, unsigned long now);
 unsigned long tttNextAsk(unsigned long now);
 unsigned long tttAfterMove(unsigned long now);
 unsigned long tttRetryMs();
+extern uint8_t tttFails;
 
 // One thing for the friend now selected goes in the queue and in the ledger, and the relay is called at once.
 // False: the queue is full, and it said so. (Shared by the things to send and, since v0.11.20, by visits.)
@@ -4106,6 +4107,7 @@ void friendResults(unsigned long now) {
   if (netFriendN >= 0) {
     if (friendFails > 0 && netFriendsOnly) fetchNow = true;     // back in reach: the weather and the clock straight after
     friendFails = 0; friendAskAt = 0;
+    tttFails = 0;
     friendNextAt = outboxN ? now : now + FRIEND_CHECK_S * 1000UL;
     if (!outboxN && tttWantsRadio()) friendNextAt = tttNextAsk(now);      // (v0.11.22) the board is open: again in a few seconds
     else if (outboxN && !outboxWaves()) friendNextAt = tttAfterMove(now); // only game messages are waiting: at once, but a second apart
@@ -6865,8 +6867,10 @@ void tttSent(int n) {
 // starts with no games, which costs a game and nothing more.
 #define TTT_SAVE_GAME 24
 #define TTT_SAVE_MAX (3 + TTT_MAX * TTT_SAVE_GAME + TTT_OWED_MAX * 8)
+#define TTT_ROOM 12                // entries the settings store must have to spare before the games may be written (the block is 9 at its largest)
 void tttSave() {
   if (noSaves) return;
+  if (prefs.freeEntries() < NVS_SPARE + TTT_ROOM) return;                  // nearly full: the games keep to memory, like the diary (the settings that matter more are not squeezed)
   uint8_t buf[TTT_SAVE_MAX];
   size_t n = 0;
   buf[n++] = TTT_SAVE_VER;

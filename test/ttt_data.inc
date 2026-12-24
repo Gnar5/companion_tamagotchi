@@ -874,10 +874,18 @@ static void t_td_corrupt() {
   friendSel = 0;
   CHECK(tttN == 0 && tttNew(millis()) && tdIs("BBBBBB", ".........", TTT_MINE, TTT_PLAYING), "after a block it could not believe, a game can be started as on a new toy");
   { std::vector<uint8_t> b = tdBlock(); CHECK(b.size() == 3 + 24 + 8 && b[0] == 1 && b[1] == 1, "and the store then holds a good block again"); }
-  // the store full: the game goes on in memory
+  // the store failing, or nearly full: the game goes on in memory
   sim::nvsFailBytes = true;
-  CHECK(tttPlay(4, millis()) && tdIs("BBBBBB", "....M....", TTT_MINE, TTT_PLAYING) && !halted, "a save that fails (the store full) does not stop the game");
+  CHECK(tttPlay(4, millis()) && tdIs("BBBBBB", "....M....", TTT_MINE, TTT_PLAYING) && !halted, "a save that fails does not stop the game");
   sim::nvsFailBytes = false;
+  { tttArrive("BBBBBB", tdMoveKind(1, 0), millis()); std::vector<uint8_t> before = tdBlock();
+    CHECK(before.size() == 3 + 24 && before[2 + 8] == TTT_THEIRS, "(saved again once the store takes it)");
+    sim::nvsFree = NVS_SPARE + TTT_ROOM - 1;
+    CHECK(tttPlay(8, millis()) && tdBlock() == before && tdIs("BBBBBB", "T...M...M", TTT_MINE, TTT_PLAYING), "with the settings store nearly full the games keep to memory: nothing that matters more is squeezed");
+    sim::nvsFree = NVS_SPARE + TTT_ROOM;
+    tttArrive("BBBBBB", tdMoveKind(3, 1), millis());
+    CHECK(tdBlock() != before && tdBlock()[2 + 8 + 8] == TTT_MINE, "and are written again as soon as there is room");
+    sim::nvsFree = 400; }
 }
 // A unit that starts up with a block it cannot believe
 static void t_td_corrupt_boot_1() {
@@ -1117,6 +1125,15 @@ static void t_td_radio_fail() {
   CHECK(tr.n == 0, "and the next not for two minutes: the usual waits, from their beginning");
   tr.go(5000);
   CHECK(tr.n == 1 && friendFails == 3 && tdRadioOff(), "(then it comes)");
+  // a failure after a good answer starts the short waits from their beginning again
+  g_relay.status = 200; tdOpen(0); tr.begin(); tdStay(tr, 20000);
+  CHECK(friendFails == 0 && tdTimes(tr.text).size() >= 3, "(open again, the relay answering)");
+  g_relay.status = 500; tr.begin(); tdStay(tr, 26000);
+  { std::vector<long> f = tdTimes(tr.text);
+    bool again = f.size() == 3 && f[1] - f[0] >= 8800 && f[1] - f[0] <= 9300 && f[2] - f[1] >= 12800 && f[2] - f[1] <= 13300;
+    if (!again) printf("      %s\n", tr.text.c_str());
+    CHECK(again, "after a good answer the next failure is followed by 8 seconds again, then 12"); }
+  tdShut(); run(1000);
 }
 static void t_td_radio_nowifi() {
   tdBoot();
