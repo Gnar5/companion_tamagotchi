@@ -6820,7 +6820,7 @@ void tttLayout() {
 // or above.
 void tttFace(int kind, int pal, float x, float y, float size, float grow, bool shut) {
   // Where the middle of each kind's face is from the point it stands on, and how much it is enlarged in a 40-pixel square
-  static const float FACE[PK_COUNT][3] = { { 11.5f, -22.0f, 1.9f }, { 1.0f, -22.5f, 1.5f }, { 8.0f, -14.6f, 1.1f }, { 4.0f, -24.4f, 1.45f } };
+  static const float FACE[PK_COUNT][3] = { { 11.0f, -21.5f, 1.7f }, { 1.5f, -22.5f, 1.4f }, { 8.5f, -14.2f, 1.05f }, { 4.5f, -23.6f, 1.3f } };
   float keepDay = dayAmt; Weather keepWx = weather; int keepKind = petKind; uint8_t keepPal = petPal;
   dayAmt = 1; weather = W_CLEAR; petKind = (kind < 0 ? 0 : kind) % PK_COUNT; petPal = (uint8_t)((pal < 0 ? 0 : pal) % PAL_COUNT);
   float s = FACE[petKind][2] * size / 40.0f * grow;
@@ -6832,34 +6832,52 @@ void tttFace(int kind, int pal, float x, float y, float size, float grow, bool s
   scaleOff();
   dayAmt = keepDay; weather = keepWx; petKind = keepKind; petPal = keepPal;
 }
-// A square's tile, size across with its top left corner at x, y: empty, its own (honey round cream) or the friend's
-// (blue round pale blue), so the two can be told apart even when both creatures are of one kind and color
-void tttTile(float x, float y, float size, int who, Col empty) {
-  float r = size * 0.22f, in = size > 30 ? 3 : 2;
-  if (who == TTT_NONE) { fRR(x, y, size, size, r, empty); return; }
-  fRR(x, y, size, size, r, who == TTT_MINE ? C_HONEY : TTT_BLUE);
-  fRR(x + in, y + in, size - 2 * in, size - 2 * in, r - 2, who == TTT_MINE ? C_CREAM : TTT_SKY);
-}
-// The part of the line through three in a row that crosses one square (kind: 0 across, 1 down, 2 from the top left
-// to the bottom right, 3 from the top right to the bottom left)
-void tttBand(float x, float y, int kind) {
-  const float W = TTT_CELL - 1, h = 5;
-  if (kind == 0) fRect(x, y + 19, TTT_CELL, 6, C_BERRY);
-  else if (kind == 1) fRect(x + 19, y, 6, TTT_CELL, C_BERRY);
-  else {
-    float a = kind == 2 ? x : x + W, b = kind == 2 ? x + W : x, d = kind == 2 ? 1 : -1;      // a: the side it starts on at the top; b: where it ends at the bottom
-    fTri(a, y, a + d * h, y, b, y + W - h, C_BERRY); fTri(a, y, b, y + W - h, b, y + W, C_BERRY);
-    fTri(a, y, b, y + W, b - d * h, y + W, C_BERRY); fTri(a, y, b - d * h, y + W, a, y + h, C_BERRY);
+// A tile is a little window with a rim: honey round cream for this toy's own squares, blue round pale blue for the
+// friend's, so the two can be told apart even when both creatures are of one kind and color. The rim is drawn from
+// straight strips and quarter rings (and not as one rounded box inside another), because its lower half is drawn a
+// second time, over the face: that is what cuts the rest of the creature off at the window's edge.
+static inline int tttRound(int size) { return size * 9 / 40; }       // how round a tile's corners are
+static inline int tttRimW(int size) { return size > 30 ? 3 : 2; }    // and how wide its rim
+void tttRim(int x, int y, int size, Col c, bool lowerOnly) {
+  int r = tttRound(size), in = tttRimW(size), x1 = x + size - 1, y1 = y + size - 1;
+  if (!lowerOnly) {
+    fRect(x + r, y, size - 2 * r, in, c);
+    fArc(x + r, y + r, r - in, r, 180, 270, c); fArc(x1 - r, y + r, r - in, r, 270, 360, c);
   }
+  fRect(x, y + r, in, size - 2 * r, c); fRect(x1 - in + 1, y + r, in, size - 2 * r, c);
+  fRect(x + r, y1 - in + 1, size - 2 * r, in, c);
+  fArc(x + r, y1 - r, r - in, r, 90, 180, c); fArc(x1 - r, y1 - r, r - in, r, 0, 90, c);
+}
+// One square, or one piece waiting beside the board: its tile, size across with its top left corner at x, y, and on
+// it the face of whoever took it (who: TTT_NONE for an empty one, which is a plain tile of the color given).
+// up: how far the face has hopped; grow: 1, or how far it has popped in. After it, the two pixels round the tile
+// are the background's again on the left, on the right and underneath; what hangs out further is the caller's.
+void tttSquare(int x, int y, int size, int who, int kind, int pal, float up, float grow, bool shut, Col empty) {
+  int r = tttRound(size), in = tttRimW(size), x1 = x + size - 1, y1 = y + size - 1;
+  if (who != TTT_MINE && who != TTT_THEIRS) { fRR(x, y, size, size, r, empty); return; }
+  Col rim = who == TTT_MINE ? C_HONEY : TTT_BLUE;
+  fRR(x + in - 1, y + in - 1, size - 2 * in + 2, size - 2 * in + 2, r - in + 1, who == TTT_MINE ? C_CREAM : TTT_SKY);
+  tttRim(x, y, size, rim, false);
+  tttFace(kind, pal, x + size / 2.0f, y + size / 2.0f - up, size, grow, shut);
+  fRect(x - 2, y, 2, size + 2, TTT_BG); fRect(x1 + 1, y, 2, size + 2, TTT_BG); fRect(x - 2, y1 + 1, size + 4, 2, TTT_BG);
+  fArc(x + r, y1 - r, r, r + 4, 90, 180, TTT_BG); fArc(x1 - r, y1 - r, r, r + 4, 0, 90, TTT_BG);   // outside the two lower corners
+  tttRim(x, y, size, rim, true);
+}
+// A thick straight line from one point to another (the line through three in a row is made of these)
+void tttBar(float x0, float y0, float x1, float y1, float half, Col c) {
+  float dx = x1 - x0, dy = y1 - y0, len = sqrtf(dx * dx + dy * dy);
+  if (len < 0.5f) return;
+  float nx = -dy / len * half, ny = dx / len * half;
+  fTri(x0 + nx, y0 + ny, x1 + nx, y1 + ny, x1 - nx, y1 - ny, c);
+  fTri(x0 + nx, y0 + ny, x1 - nx, y1 - ny, x0 - nx, y0 - ny, c);
 }
 // A piece waiting at the side of the board: a tile with a face on it, size across, its middle at cx, cy. What hangs
 // out of it (see tttFace) is painted over from clearX to its left edge, and below it.
-void tttPiece(bool mine, int kind, int pal, float cx, float cy, float size, bool shut, float clearX) {
-  float x = cx - size / 2.0f, y = cy - size / 2.0f;
-  tttTile(x, y, size, mine ? TTT_MINE : TTT_THEIRS, TTT_BG);
-  tttFace(kind, pal, cx, cy, size, 1, shut);
-  fRect(clearX, y - 2, x - clearX, size + 42, TTT_BG);
-  fRect(clearX, y + size, x + size + 1 - clearX, 40, TTT_BG);
+void tttPiece(bool mine, int kind, int pal, float cx, float cy, int size, bool shut, float clearX) {
+  int x = ri(cx - size / 2.0f), y = ri(cy - size / 2.0f);
+  tttSquare(x, y, size, mine ? TTT_MINE : TTT_THEIRS, kind, pal, 0, 1, shut, TTT_BG);
+  fRect(clearX, y - 2, x - 2 - clearX, size + 44, TTT_BG);
+  fRect(clearX, y + size + 2, x + size + 2 - clearX, 42, TTT_BG);
 }
 void tttBackButton(const Target& t) {                    // the way back: a grey button with an arrow
   float cx = t.x + t.w / 2.0f, cy = t.y + t.h / 2.0f;
@@ -6882,10 +6900,8 @@ void tttAgainButton(const Target& t, float left, bool calling) {
     else if (deg > 1) fArc(cx, cy, 0, 21, 270, 270 + deg, C_WHITE);
   }
   fCirc(cx, cy, armed ? 18 : r, face);
-  fArc(cx, cy, 7, 11, 300, 360, mark); fArc(cx, cy, 7, 11, 0, 230, mark);      // the arrow goes round by the right and the bottom,
-  float a = 230 * PI / 180.0f, px = cx + cosf(a) * 9, py = cy + sinf(a) * 9;    // and ends in its head at the upper left
-  float tx = -sinf(a), ty = cosf(a);
-  fTri(px + tx * 8, py + ty * 8, px + cosf(a) * 6 - tx, py + sinf(a) * 6 - ty, px - cosf(a) * 6 - tx, py - sinf(a) * 6 - ty, mark);
+  fArc(cx, cy, 7, 11, 0, 270, mark);                                           // the arrow goes round by the bottom and the left
+  fTri(cx - 1, cy - 16, cx - 1, cy - 2, cx + 8, cy - 9, mark);                 // to the top, where its head points on round
 }
 
 void drawTtt(unsigned long now) {
@@ -6898,69 +6914,67 @@ void drawTtt(unsigned long now) {
   int turn = tttMove(g), over = tttEnded(g);
   bool show = tttEndAt != 0;                             // the game ended here just now: the little show
   float since = show ? (now - tttEndAt) / 1000.0f : 99.0f;
-  // Three in a row, and which way the line through them runs
-  int line[3] = { -1, -1, -1 }, lineKind = -1;
+  // Three in a row: which squares, in order along the line
+  int line[3] = { -1, -1, -1 };
   bool lined = false;
   if (g && (over == TTT_WON || over == TTT_LOST)) {
     int who = tttLine(*g, line);
     lined = who == TTT_MINE || who == TTT_THEIRS;
     for (int i = 0; i < 3; i++) if (line[i] < 0 || line[i] > 8) lined = false;
     if (lined) {
-      int lo = line[0], hi = line[0];
-      for (int i = 1; i < 3; i++) { if (line[i] < lo) lo = line[i]; if (line[i] > hi) hi = line[i]; }
-      int mid = line[0] + line[1] + line[2] - lo - hi;
-      if (hi - mid != mid - lo) lineKind = -1;
-      else if (mid - lo == 1 && lo % 3 == 0) lineKind = 0;
-      else if (mid - lo == 3) lineKind = 1;
-      else if (lo == 0 && mid == 4) lineKind = 2;
-      else if (lo == 2 && mid == 4) lineKind = 3;
+      for (int i = 0; i < 2; i++) for (int j = i + 1; j < 3; j++) if (line[j] < line[i]) { int t = line[i]; line[i] = line[j]; line[j] = t; }
+      int step = line[1] - line[0];                      // 1 across, 3 down, 4 and 2 the two slanted ones: anything else is no line at all
+      bool straight = line[2] - line[1] == step && ((step == 1 && line[0] % 3 == 0) || step == 3 || (step == 4 && line[0] == 0) || (step == 2 && line[0] == 2));
+      if (!straight) lined = false;
     }
   }
   // Whose move it is, without a word: that one's piece waits large at its side of the board (its own on the left,
   // bouncing: "put me down"; the friend's on the right, with three dots that light in turn: "thinking"), and the
   // other's is small and still. No game, or the last one over: its own bounces, since a tap starts a new one.
-  bool myGo = turn == TTT_MINE || (turn == TTT_NONE && over == TTT_PLAYING) || (over != TTT_PLAYING && since > 3.0f);
+  bool rested = over != TTT_PLAYING && since > 3.0f;     // the game is over and its show is too
+  bool myGo = turn == TTT_MINE || (turn == TTT_NONE && over == TTT_PLAYING) || rested;
   bool theirGo = turn == TTT_THEIRS;
-  float mySize = 28, theirSize = 28, myUp = 0, theirUp = 0;
-  if (over == TTT_WON) { mySize = 34; theirSize = 26; if (since < 2.4f) myUp = fabsf(sinf(since * 9)) * 5; }
-  else if (over == TTT_LOST) { theirSize = 34; mySize = 28; }
-  else if (over == TTT_DRAW) { if (since < 1.6f) { myUp = sinf(since * 8) * 2.5f; theirUp = -myUp; } }   // a shrug: one up, one down, and back
-  else if (theirGo) { theirSize = 34; mySize = 26; }
-  else { mySize = 34; theirSize = 26; }
-  if (myGo && over != TTT_WON) { mySize = 34; myUp = fabsf(sinf(nowS * 5)) * 4; }
-  float shake = tttNoAt ? sinf((now - tttNoAt) * 0.045f) * 3 * (1 - (now - tttNoAt) / 360.0f) : 0;   // "not yet": the board shakes its head
-  if (tttNoAt) theirUp = fabsf(sinf((now - tttNoAt) * 0.0175f)) * 4;                                 // and the friend's piece hops: "it is my go"
-  const float myX = 34, theirX = 205, sideY = 112;
+  int mySize = 34, theirSize = 26;
+  float myUp = 0, theirUp = 0;
+  if (theirGo || (over == TTT_LOST && !rested)) { mySize = 26; theirSize = 34; }
+  if (over == TTT_DRAW && !rested) { mySize = theirSize = 30; if (since < 1.6f) { myUp = sinf(since * 8) * 2.5f; theirUp = -myUp; } }   // a shrug: one up, one down, and back
+  if (over == TTT_WON && since < 2.4f) myUp = fabsf(sinf(since * 9)) * 5;
+  else if (myGo && over != TTT_WON) myUp = fabsf(sinf(nowS * 5)) * 4;
+  unsigned long no = tttNoAt ? now - tttNoAt : 0;        // "not yet": the board shakes its head, and the friend's piece hops ("it is my go")
+  int ox = tttNoAt && no < 360 ? ri(sinf(no * 0.045f) * 3 * (1 - no / 360.0f)) : 0;
+  if (tttNoAt && no < 360) theirUp = fabsf(sinf(no * 0.0175f)) * 4;
+  const float myX = 33, theirX = 206, sideY = 112;
   // The friend's piece first: what hangs out of it lies under the board, which is painted next
   tttPiece(false, f.pet, f.pal, theirX, sideY - theirUp, theirSize, fmodf(nowS * 0.9f + 2.1f, 4.3f) < 0.14f, 180);
   // The board: nine tiles. Each square is painted whole before its face, the rows from the top and each row from
   // the right, so that what hangs out of a face (to its left and below) is painted over by the squares that follow.
-  int ox = ri(shake);
-  bool inviting = myGo && !(over != TTT_PLAYING);
+  bool inviting = myGo && over == TTT_PLAYING;
   for (int row = 0; row < 3; row++) for (int col = 2; col >= 0; col--) {
     int q = row * 3 + col, who = tttSq(g, q);
-    float x = TTT_X + col * TTT_CELL + ox, y = TTT_Y + row * TTT_CELL;
+    int x = TTT_X + col * TTT_CELL + ox, y = TTT_Y + row * TTT_CELL;
     fRect(x, y, TTT_CELL, TTT_CELL, TTT_BG);
     // An empty square is a little lighter when a tap on it would do something, and a glint runs over them in turn
     Col empty = inviting ? ((int)(nowS * 4) % 9 == q ? Col{ 112, 122, 176 } : Col{ 78, 86, 134 }) : Col{ 58, 64, 104 };
-    tttTile(x + 2, y + 2, TTT_CELL - 4, who, empty);
-    bool inLine = lined && (line[0] == q || line[1] == q || line[2] == q);
-    if (inLine && lineKind >= 0) tttBand(x, y, lineKind);
-    if (who == TTT_NONE) continue;
     float grow = 1, up = 0;
-    if (tttPopAt && tttPopSq == q) {                     // popping in: from small to a little too big, and back
+    if (tttPopAt && tttPopSq == q && now - tttPopAt < 320) {           // popping in: from small to a little too big, and back
       float t = (now - tttPopAt) / 320.0f;
       grow = t < 0.6f ? 0.4f + 0.72f * (t / 0.6f) : 1.12f - 0.12f * ((t - 0.6f) / 0.4f);
     }
-    if (inLine && show && since < 2.4f) {                // the three hop, one after another
-      int nth = line[0] == q ? 0 : line[1] == q ? 1 : 2;
-      up = fabsf(sinf(since * 9 - nth * 0.7f)) * 5;
-    }
+    if (lined && show && since < 2.4f)                   // the three hop, one after another
+      for (int i = 0; i < 3; i++) if (line[i] == q) up = fabsf(sinf(since * 9 - i * 0.7f)) * 5;
     const bool mine = who == TTT_MINE;
-    tttFace(mine ? petKind : (int)f.pet, mine ? (int)petPal : (int)f.pal, x + TTT_CELL / 2.0f, y + TTT_CELL / 2.0f - up, TTT_CELL - 4, grow, fmodf(nowS * 0.9f + q * 0.7f, 4.3f) < 0.14f);
+    tttSquare(x + 2, y + 2, TTT_CELL - 4, who, mine ? petKind : (int)f.pet, mine ? (int)petPal : (int)f.pal, up, grow, fmodf(nowS * 0.9f + q * 0.7f, 4.3f) < 0.14f, empty);
   }
   fRect(0, TTT_Y - 4, TTT_X + ox, 3 * TTT_CELL + 8, TTT_BG);         // what hung out of the left column,
   fRect(0, TTT_Y + 3 * TTT_CELL, WORLD, 44, TTT_BG);                 // and under the bottom row
+  if (lined) {                                           // the line through the three: it runs behind the faces, from window to window
+    float cx[3], cy[3];
+    for (int i = 0; i < 3; i++) { cx[i] = TTT_X + (line[i] % 3) * TTT_CELL + ox + 21.5f; cy[i] = TTT_Y + (line[i] / 3) * TTT_CELL + 21.5f; }
+    float ux = (cx[2] - cx[0]) / 88.0f, uy = (cy[2] - cy[0]) / 88.0f;  // one square's worth of the way along it
+    for (int i = 0; i < 2; i++) tttBar(cx[i] + ux * 15, cy[i] + uy * 15, cx[i + 1] - ux * 15, cy[i + 1] - uy * 15, 3, C_BERRY);
+      tttBar(cx[0] - ux * 18, cy[0] - uy * 18, cx[0] - ux * 14, cy[0] - uy * 14, 3, C_BERRY);
+      tttBar(cx[2] + ux * 14, cy[2] + uy * 14, cx[2] + ux * 18, cy[2] + uy * 18, 3, C_BERRY);
+  }
   // Its own piece, on the left
   tttPiece(true, petKind, petPal, myX, sideY - myUp, mySize, now < blinkUntil, 0);
   if (theirGo) {                                         // the friend is thinking: three dots over its piece, lit one after another
@@ -6968,20 +6982,20 @@ void drawTtt(unsigned long now) {
     for (int i = 0; i < 3; i++) fCirc(theirX - 8 + i * 8, sideY - theirSize / 2.0f - 8, 2.5f, i < on ? C_CREAM : Col{ 78, 86, 134 });
   }
   if (over == TTT_LOST && show && since < 2.2f) {        // a pat on the back for the one who lost: a hand, twice
-    float py = sideY - mySize / 2.0f - 9 + fabsf(sinf(since * 6)) * 5;
-    scaleOn(myX + 4, py, 1.6f); drawMsgIcon(MK_WAVE, myX + 4, py); scaleOff();
+    float py = sideY - mySize / 2.0f - 12 + fabsf(sinf(since * 6)) * 5;
+    scaleOn(myX + 4, py, 1.8f); drawMsgIcon(MK_WAVE, myX + 4, py); scaleOff();
   }
   if (over == TTT_WON) {                                 // the one who won wears a little crown
-    float cy = sideY - myUp - mySize / 2.0f - 3;
-    fRect(myX - 8, cy - 3, 16, 5, C_HONEY);
-    for (int i = -1; i <= 1; i++) fTri(myX + i * 6 - 3, cy - 2, myX + i * 6 + 3, cy - 2, myX + i * 6, cy - 8, C_HONEY);
+    float ty = sideY - myUp - mySize / 2.0f - 3;
+    fRect(myX - 8, ty - 3, 16, 5, C_HONEY);
+    for (int i = -1; i <= 1; i++) fTri(myX + i * 6 - 3, ty - 2, myX + i * 6 + 3, ty - 2, myX + i * 6, ty - 8, C_HONEY);
   }
   for (int i = 0; i < targetN; i++) {
     const Target& t = targets[i];
     if (t.id == TT_BACK) tttBackButton(t);
     else if (t.id == TT_AGAIN) {
       float left = tttArmAt && now - tttArmAt < TTT_AGAIN_MS ? 1.0f - (now - tttArmAt) / (float)TTT_AGAIN_MS : 0;
-      tttAgainButton(t, left, over != TTT_PLAYING && since > 3.0f);
+      tttAgainButton(t, left, rested);
     }
   }
 }
