@@ -4006,7 +4006,7 @@ extern volatile int netTttN;
 extern char netTttLost[MAX_FRIENDS][8];                // friends with a game message in that answer that there was no room to keep
 extern volatile int netTttLostN;
 int outboxWaves();
-void tttSent(int n);
+void tttSent(int n, unsigned long now);
 bool tttFlush();
 void tttLostTrack(const char* from, unsigned long now);
 unsigned long tttNextAsk(unsigned long now);
@@ -4087,7 +4087,7 @@ void friendResults(unsigned long now) {
       for (int i = sent; i < outboxN; i++) outbox[i - sent] = outbox[i];
       outboxN -= sent;
       msgSent(waves);
-      tttSent(sent - waves);
+      tttSent(sent - waves, now);
       if (waves) {
         char n[16]; snprintf(n, sizeof(n), "%d", waves); logLine("waves out", n);
         if (!outboxWaves()) friendNoteSet("Sent!", 2500);
@@ -6613,13 +6613,20 @@ bool tttOpen = false;              // the board is on the glass. Set and cleared
 // (Every function here that takes a game is announced by hand, in the very words of its first line. The Arduino
 // build writes an announcement of its own, near the top of the sketch, for any function that has none, and up
 // there it does not yet know what a TttGame is. tttFor, tttTurn and tttLine are announced with the type itself.)
+// What a toy remembers beside a game, for telling what a move that does not fit is (in memory only; it is not saved).
+//   crossed: this toy has just ignored the friend's start because its own stands (both started at once), so the
+//            first move of the start that lost may already be on its way here.
+//   had:     the kind of the last move taken from the friend, for knowing a late copy of it (0: none).
+struct TttNote { uint8_t crossed, had; };
 int tttCount(const TttGame& g, int who);
 bool tttGoing(const TttGame& g);
 uint8_t tttJudge(const TttGame& g);
 void tttClear(TttGame& g, uint8_t first);
 int tttCoreStart(TttGame& g);
+int tttCoreStart(TttGame& g, TttNote& note);
 int tttCoreMove(TttGame& g, int square);
 int tttCoreGot(TttGame& g, int kind, bool lower);
+int tttCoreGot(TttGame& g, TttNote& note, int kind, bool lower);
 bool tttSound(const TttGame& g);
 void tttChanged(TttGame& g, const TttGame& was);
 
@@ -6670,6 +6677,12 @@ int tttCoreStart(TttGame& g) {
   tttClear(g, TTT_MINE);
   return kind;
 }
+// The same for a toy that keeps a note beside the game: starting again, it no longer waits for the first move of
+// a start it ignored. (What it last took from the friend it still remembers: a late copy of that can yet arrive.)
+int tttCoreStart(TttGame& g, TttNote& note) {
+  note.crossed = 0;
+  return tttCoreStart(g);
+}
 // This toy takes a square. Returns the kind to send, or 0 when it may not (no game going, not its turn, the square
 // taken, no such square), and then nothing has changed.
 int tttCoreMove(TttGame& g, int square) {
@@ -6693,26 +6706,52 @@ int tttCoreMove(TttGame& g, int square) {
 // that start on one side only. So: a toy told "it is off" while it has a game going says "it is off" back, which
 // wipes whatever the other side took up in the meantime, and both are clear. It cannot go back and forth for long:
 // an answer is only made by a toy that had a game going, and only a child's start makes one go.
-int tttCoreGot(TttGame& g, int kind, bool lower) {
+//
+// Two more things are told with the note kept beside the game, both about a move that does not fit and yet is no
+// sign that the boards have come apart:
+//  - Both tapped at once. With no game, the first tap sends the start and the first move together. This toy, the
+//    lower unit, keeps its own start and ignores the friend's; the friend's first move is already on its way, and
+//    without this it would not fit here, the game would be called off on both toys, and the two children would
+//    tap again and have the same thing happen. So after ignoring a "new", one move that does not fit and says no
+//    square was taken before it is dropped without a word. The friend, taking up this toy's start, has cleared
+//    that move off its own board, so the two are in step.
+//  - A late copy. A toy sends its last move again while it waits (see tttAgainTick), and a copy can reach a friend
+//    who has the move already and has since started a new game. A move that does not fit, and is the very move
+//    last taken from that friend, is such a copy: dropped without a word. (A copy on the board it was made for is
+//    told by the repeat test below, and one that fits a new board is taken, as any move made in an old game and
+//    landing in a new one is: the next move then puts the two in step or calls the game off.)
+int tttCoreGot(TttGame& g, TttNote& note, int kind, bool lower) {
   if (kind == MK_TTT_NEW || kind == MK_TTT_AGAIN) {
     // Did we both start at once? For "new": I move first, they have taken nothing, and it is still going. For
     // "start over": I move first and my board is empty.
     bool both = g.first == TTT_MINE && g.over == TTT_PLAYING &&
                 (kind == MK_TTT_NEW ? tttCount(g, TTT_THEIRS) == 0 : tttCount(g, TTT_NONE) == 0);
-    if (both && lower) return 0;                         // mine stands: theirs is ignored, and they will take up mine
+    note.had = 0;                                        // (nothing sent before their start can still be on its way)
+    if (both && lower) {                                 // mine stands: theirs is ignored, and they will take up mine
+      // Their first move may be on its way already, and is expected, after a "new" only. A toy sends "new" when
+      // it has no game going, so it cannot have had my start yet: it will take mine up, and that move with it.
+      // "Start over" does not say as much: the friend may have had my start (an empty board) and started over on
+      // purpose, to move first, and then its move stands on its board; dropped here without a word, it would leave
+      // the friend waiting on a move this toy never took, and nothing the friend could tap would mend it.
+      note.crossed = kind == MK_TTT_NEW;
+      return 0;
+    }
+    note.crossed = 0;
     tttClear(g, TTT_THEIRS);
     return 0;
   }
   if (kind == MK_TTT_VOID) {
     bool was = tttGoing(g);
+    note.crossed = 0; note.had = 0;
     tttClear(g, TTT_NONE);
     return was ? MK_TTT_VOID : 0;                        // (see above: said back once, by a toy that had a game going)
   }
   if (kind >= MK_TTT_MOVE && kind < MK_TTT_MOVE + 36) {
     int s = (kind - MK_TTT_MOVE) / 9, q = (kind - MK_TTT_MOVE) % 9;
     // First, is it a repeat? The same message can arrive twice (a toy whose check-in timed out sends its outbox
-    // again). A move for a square that is already theirs, saying one or two squares fewer than are taken now
-    // (modulo 4), is a move this toy already has, before or after its own answer to it: nothing changes.
+    // again, and a toy that waits sends its last move again). A move for a square that is already theirs, saying
+    // one or two squares fewer than are taken now (modulo 4), is a move this toy already has, before or after its
+    // own answer to it: nothing changes.
     // Which of the two it must be is known, and is asked: one fewer if they moved last, two if this toy has
     // answered since. (Asked loosely, "one or two", two toys that start over across each other and then each
     // take the square they took before swallow each other's moves as repeats, and each waits for the other for
@@ -6726,12 +6765,24 @@ int tttCoreGot(TttGame& g, int kind, bool lower) {
     if (tttTurn(g) == TTT_THEIRS && g.sq[q] == TTT_NONE && (tttCount(g, TTT_NONE) & 3) == s) {
       g.sq[q] = TTT_THEIRS;
       g.over = tttJudge(g);
+      note.crossed = 0; note.had = (uint8_t)kind;
       return 0;
     }
+    if (note.had == kind) return 0;                      // a late copy of the move last taken from them
+    // The first move of the start that lost: once. (Only once, and it is not remembered as a move this toy has:
+    // should that start of mine never reach the friend, the friend's toy sends its move again, that copy does not
+    // fit here, and the VOID it gets is what puts the two right.)
+    if (note.crossed && s == 0) { note.crossed = 0; return 0; }
+    note.crossed = 0; note.had = 0;
     tttClear(g, TTT_NONE);                               // our two boards have come apart: mine is off, and they are told
     return MK_TTT_VOID;
   }
   return 0;                                              // a game kind this version does not know: dropped quietly
+}
+// The rules with nothing remembered beside the game (each message judged on the board alone)
+int tttCoreGot(TttGame& g, int kind, bool lower) {
+  TttNote none = { 0, 0 };
+  return tttCoreGot(g, none, kind, lower);
 }
 // Is this a game kind this version knows what to do with?
 bool tttKnown(int kind) { return kind == MK_TTT_NEW || kind == MK_TTT_AGAIN || kind == MK_TTT_VOID || (kind >= MK_TTT_MOVE && kind < MK_TTT_MOVE + 36); }
@@ -6764,6 +6815,15 @@ uint8_t tttFails = 0;              // askings in a row that failed while the boa
 #define TTT_START_MS  10000UL
 uint8_t tttStarts = TTT_STARTS;    // how many starts may be made right now
 unsigned long tttStartAt = 0;      // when that count was last added to
+// Beside each game, in memory only (a restart forgets it, which costs nothing but a move not sent again):
+//   note    what the rules remember for telling a move that does not fit (see TttNote)
+//   again   the kind of this toy's last move while it may still be sent again (0: none): see tttAgainTick
+//   sends   how many of its three turns to be sent again have come
+//   gone    the relay has taken the move itself; at: when
+struct TttSide { TttNote note; uint8_t again, sends; bool gone; unsigned long at; };
+TttSide tttSide[TTT_MAX];
+#define TTT_AGAIN_N 3
+const unsigned long TTT_AGAIN_MS[TTT_AGAIN_N] = { 15000UL, 45000UL, 120000UL };   // after the move went: a first time, a second, and a last
 bool tttWanted = false;            // the radio was being kept for the board at the last look (tttWatch)
 unsigned long tttRadioSince = 0;        // since when the board has been on the glass (0: it is not)
 
@@ -6803,8 +6863,10 @@ unsigned long tttRetryMs() {
   if (tttFails < 200) tttFails++;
   return TTT_POLL_MS * ((tttFails < 3 ? tttFails : 3) + 1UL);
 }
-// Called by netTick on every loop: has the board just opened or shut?
+void tttAgainTick(unsigned long now);
+// Called by netTick on every loop: has the board just opened or shut? (And is a move due to be sent again?)
 void tttWatch(unsigned long now) {
+  tttAgainTick(now);
   bool up = TTT_ON && tttOpen && ui == UI_TTT;
   if (up && !tttRadioSince) tttRadioSince = now ? now : 1;
   if (!up) tttRadioSince = 0;
@@ -6874,13 +6936,51 @@ void tttSendVoid(const char* who, unsigned long now) {
   }
   tttSend(who, MK_TTT_VOID, now);
 }
-// The relay has taken the first n game messages that were in the outbox: they are no longer owed
-void tttSent(int n) {
+// The relay has taken the first n game messages that were in the outbox: they are no longer owed. If one of them
+// is the last move of a game, the count to sending it again begins now.
+void tttSent(int n, unsigned long now) {
   if (n > tttQueued) n = tttQueued;
   if (n <= 0) return;
+  for (int i = 0; i < n; i++) {
+    TttGame* g = tttFor(tttOwed[i].who, false);
+    if (!g) continue;
+    TttSide& sd = tttSide[g - ttt];
+    if (sd.again && sd.again == tttOwed[i].kind && !sd.gone) { sd.gone = true; sd.at = now; }
+  }
   for (int i = n; i < tttOwedN; i++) tttOwed[i - n] = tttOwed[i];
   tttOwedN -= n; tttQueued -= n;
   tttSave();
+}
+// The last move again, while the friend is waited for. An answer from the relay that is lost on its way takes the
+// messages in it with it for good, and then each toy waits for the other: this one for the friend's answer, the
+// friend for a move it never got. No child would know to start over. So when this toy's move has gone to the
+// relay and nothing has come of the friend since, the same move goes again after 15 seconds, after 45, and a last
+// time after 2 minutes. A friend that has the move ignores it (the repeat test, or a late copy); one that does
+// not takes it, and it fits, because nothing else has changed on that board. The move that ends a game is sent
+// again like any other: the friend may never have seen how it ended.
+// It rides the next ordinary visit to the relay, whenever that is: nothing is hurried and the radio is not kept
+// for it. A turn that falls when the outbox has no room, when a copy is still waiting to go, or when the friend
+// is no longer in the list, is let pass. Anything that changes the game ends it: the friend's next move, a start
+// by either, a VOID, this toy's own next move (which is then the one sent again). A move of the friend's that is
+// only a repeat changes nothing and ends nothing: the friend may be sending again because it lacks this very move.
+void tttAgainTick(unsigned long now) {
+  for (int i = 0; i < tttN; i++) {
+    TttSide& sd = tttSide[i];
+    if (!sd.again || !sd.gone || sd.sends >= TTT_AGAIN_N) continue;
+    if ((long)(now - (sd.at + TTT_AGAIN_MS[sd.sends])) < 0) continue;
+    sd.sends++;                                          // this turn has come, whether or not it can be taken
+    bool listed = false;
+    for (int f = 0; f < friendN && !listed; f++) listed = strcmp(friends[f].id, ttt[i].id) == 0 && tttOffered(f);
+    bool waiting = false;
+    for (int o = 0; o < tttOwedN && !waiting; o++) waiting = tttOwed[o].kind == sd.again && strcmp(tttOwed[o].who, ttt[i].id) == 0;
+    if (!listed || waiting || !tttRoom()) continue;
+    memset(&tttOwed[tttOwedN], 0, sizeof(tttOwed[0]));
+    strlcpy(tttOwed[tttOwedN].who, ttt[i].id, sizeof(tttOwed[0].who));
+    tttOwed[tttOwedN].kind = sd.again;
+    tttOwedN++;
+    tttFlush();                                          // (into the outbox, and no more: see above)
+    tttSave();
+  }
 }
 
 // What is saved (the settings store, key "ttt", written when a game or what is owed changes; nothing is written
@@ -6947,7 +7047,7 @@ bool tttSound(const TttGame& g) {
 // after outboxFromLedger(), which has put back the waves that were owed.
 void tttLoad() {
   tttN = 0; tttOwedN = 0; tttQueued = 0; tttStamp = 0;
-  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed));
+  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed)); memset(tttSide, 0, sizeof(tttSide));
   if (!TTT_ON) return;
   if (!prefs.isKey("ttt")) return;                       // (nothing saved yet: no game has been played on this toy)
   size_t have = prefs.getBytesLength("ttt");
@@ -6985,7 +7085,7 @@ void tttLoad() {
 // The gift-wrap reset has just emptied the settings store: the games go with it
 void tttWipe() {
   tttN = 0; tttOwedN = 0; tttQueued = 0; tttStamp = 0;
-  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed));
+  memset(ttt, 0, sizeof(ttt)); memset(tttOwed, 0, sizeof(tttOwed)); memset(tttSide, 0, sizeof(tttSide));
 }
 
 bool tttOffered(int friendIdx) {
@@ -7010,6 +7110,7 @@ TttGame* tttFor(const char* id, bool make) {
     if (at < 0) return nullptr;                          // (cannot be: at most one record is the one on the glass)
   }
   memset(&ttt[at], 0, sizeof(ttt[0]));
+  memset(&tttSide[at], 0, sizeof(tttSide[0]));           // (what was remembered beside the game that stood here goes with it)
   strlcpy(ttt[at].id, id, sizeof(ttt[0].id));
   ttt[at].stamp = ++tttStamp;
   return &ttt[at];
@@ -7029,6 +7130,7 @@ bool tttLower(const char* id) {
 void tttChanged(TttGame& g, const TttGame& was) {
   g.fresh = 1;
   g.stamp = ++tttStamp;
+  tttSide[&g - ttt].again = 0;                           // whatever move was being sent again: no longer (tttPlay names the new one)
   if (tttGoing(was) && g.first != TTT_NONE && g.over != TTT_PLAYING) happened(EV_TTT, g.over, g.id);
   tttSave();
 }
@@ -7041,6 +7143,8 @@ bool tttPlay(int square, unsigned long now) {
   if (!kind) return false;
   tttSend(g->id, kind, now);
   tttChanged(*g, was);
+  TttSide& sd = tttSide[g - ttt];
+  sd.again = (uint8_t)kind; sd.sends = 0; sd.gone = false;                 // sent again, should nothing come of the friend (tttAgainTick)
   return true;
 }
 bool tttNew(unsigned long now) {
@@ -7052,7 +7156,7 @@ bool tttNew(unsigned long now) {
   if (!g) return false;
   tttStarts--;
   TttGame was = *g;
-  tttSend(g->id, tttCoreStart(*g), now);
+  tttSend(g->id, tttCoreStart(*g, tttSide[g - ttt].note), now);
   tttChanged(*g, was);
   return true;
 }
@@ -7069,7 +7173,7 @@ void tttArrive(const char* from, int kind, unsigned long now) {
     return;
   }
   TttGame was = *g;
-  int back = tttCoreGot(*g, kind, tttLower(from));
+  int back = tttCoreGot(*g, tttSide[g - ttt].note, kind, tttLower(from));
   if (back) tttSendVoid(from, now);
   if (memcmp(was.sq, g->sq, sizeof(was.sq)) != 0 || was.first != g->first || was.over != g->over) tttChanged(*g, was);
   else if (back) tttSave();
@@ -7084,6 +7188,7 @@ void tttLostTrack(const char* from, unsigned long now) {
   if (!known) return;
   TttGame* g = tttFor(from, false);
   tttSendVoid(from, now);
+  if (g) memset(&tttSide[g - ttt].note, 0, sizeof(TttNote));
   if (g && g->first != TTT_NONE) { TttGame was = *g; tttClear(*g, TTT_NONE); tttChanged(*g, was); }
   else tttSave();
 }
