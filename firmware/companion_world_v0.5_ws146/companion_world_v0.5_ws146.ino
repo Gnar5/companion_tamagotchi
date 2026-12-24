@@ -258,7 +258,7 @@
 #include <driver/gpio.h>         // holding pins steady and waking on a pin during naps
 
 #ifndef FW_VERSION
-#define FW_VERSION      "0.11.21"
+#define FW_VERSION      "0.11.92"
 #endif
 
 // Where published updates live: the "ota" branch of the project's GitHub repository
@@ -363,7 +363,7 @@ const char* HAT_LABEL[] = { "Holidays", "Flower", "Party", "Crown", "Spinner" };
 const char* PET_LABEL[] = { "Dinosaur", "Sasquatch", "Axolotl", "Kitten" };
 enum FxKind { FX_HEART, FX_STAR, FX_CRUMB, FX_CONFETTI, FX_PUFF, FX_STINK };
 struct Fx { bool on; uint8_t kind; float x, y, vx, vy, life, span; Col c; };
-enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT, UI_MEET };   // (v0.11.20) UI_VISIT: at a friend's house; UI_MEET: the meeting place
+enum UiMode { UI_WORLD, UI_MENU, UI_STATUS, UI_LOOK, UI_HOUSE, UI_FRIENDS, UI_THREAD, UI_SEND, UI_VISIT, UI_MEET, UI_TTT };   // (v0.11.22) UI_TTT: the tic-tac-toe board;   // (v0.11.20) UI_VISIT: at a friend's house; UI_MEET: the meeting place
 struct Btn { int x, y, w, h; };
 struct Target { int16_t x, y, w, h; uint8_t id; };   // something on the screen that answers a tap: its box and which one it is
 struct Treat { bool on, landed, bolt; float x, y, vy; unsigned long at; };
@@ -380,7 +380,7 @@ enum Play { PLAY_PET, PLAY_FETCH, PLAY_DANCE, PLAY_GAME, PLAY_SNACK, PLAY_KINDS,
 // (v0.11.1) Kinds of moment. They are saved in the diary by number: add new ones at the end, never reorder.
 enum { EV_NONE, EV_MET, EV_BOOP, EV_PET, EV_SNACK, EV_GAME, EV_BEST, EV_BALL, EV_HIDE, EV_HOUSE, EV_DANCE, EV_DIZZY, EV_GRUMPY, EV_TRICK,
        EV_MSG_IN, EV_MSG_OUT, EV_WOKE, EV_MORNING, EV_BED, EV_CHARGE, EV_LEVEL, EV_WX, EV_NAMED, EV_UPDATE, EV_BIRTHDAY, EV_GOTCHA,
-       EV_HOLIDAY, EV_FRIEND, EV_VISIT_OUT, EV_VISIT_IN, EV_KINDS };   // new kinds go on the end: the diary keeps them by number
+       EV_HOLIDAY, EV_FRIEND, EV_VISIT_OUT, EV_VISIT_IN, EV_TTT, EV_KINDS };   // new kinds go on the end: the diary keeps them by number
 #define DIARY_VER     1          // raise it, and carry the old blocks over, whenever a block's layout changes
 #define DIARY_KINDS   40         // room for kinds of moment that do not exist yet
 #define DIARY_DAYS    60
@@ -716,7 +716,8 @@ void enterHouse(unsigned long now);
 const char* relayUrl = RELAY_URL;      // where the relay is (empty = friends off)
 struct Friend { char id[8]; uint8_t pet, pal; char name[17]; char pname[13];   // name: its owner's; pname: its own
                 // Its house card (v0.11.20), from the relay's "c" line: card = 1 once one has come. Without one its house cannot be visited.
-                uint8_t card, scene, lv, hat; uint16_t best; };
+                uint8_t card, scene, lv, hat; uint16_t best;
+                uint8_t games; };                      // (v0.11.22) 1: it can play tic-tac-toe (the sixth number on its "c" line)
 struct WaveMsg { char who[8]; uint8_t kind; uint32_t age; char tune[200]; char react[46]; bool again; };   // kind: see MsgKind; age: seconds since sent;
                                                                                               // tune: a song's "title|hz:ms,..."; react: what it says about it
 #define MAX_FRIENDS 12
@@ -3850,6 +3851,44 @@ void updateMeet(float dt, unsigned long now);
 void drawMeet(unsigned long now);
 void meetTap(float x, float y, unsigned long now);
 bool meetSync();                                       // one POST /meet; runs on the internet task, WiFi already up
+
+// Tic-tac-toe (v0.11.22): a game with one friend at a time, a square per turn. A move travels as a message of its own
+// kind, so a game goes on across naps and power-offs; while the board is open the toy asks the relay every few seconds.
+// The contract is docs/tictactoe.md.
+#define TTT_ON 1                                       // 0 takes away every way to the board
+#define MK_TTT_NEW   15                                // "a new game with you, and I go first" (sent when no game with you is under way)
+#define MK_TTT_AGAIN 16                                // the same, sent when one is under way: "let us start over"
+#define MK_TTT_VOID  17                                // "I have lost track of our game: it is off" (a move arrived that does not fit my board)
+#define MK_TTT_MOVE  20                                // + 9 * (squares taken before this move, modulo 4) + the square 0..8: kinds 20..55
+inline int tttMoveKind(int taken, int square) { return MK_TTT_MOVE + 9 * (taken & 3) + square; }
+inline bool isTtt(int k) { return k >= 15 && k <= 63; }   // 15 to 63 are kept for games: one this version does not know is dropped quietly, never shown as a wave
+#define TTT_MAX 6                                      // games kept, one for each friend played with (the least recently touched makes room)
+enum TttSquare : uint8_t { TTT_NONE, TTT_MINE, TTT_THEIRS };
+enum TttOver : uint8_t { TTT_PLAYING, TTT_WON, TTT_LOST, TTT_DRAW };
+struct TttGame { char id[8];                           // the friend's unit
+                 uint8_t sq[9];                        // a TttSquare each, rows from the top, left to right
+                 uint8_t first;                        // who moved first in this game: TTT_MINE or TTT_THEIRS
+                 uint8_t over;                         // a TttOver
+                 uint8_t fresh;                        // 1: something happened in it that has not been looked at yet
+                 uint32_t stamp; };                    // a count that goes up with everything that happens in any game: the lowest makes room
+extern TttGame ttt[TTT_MAX];
+extern int tttN;
+// Part A (rules and messages)
+TttGame* tttFor(const char* id, bool make);            // the game with that friend; make: start an empty record if there is none
+int tttTurn(const TttGame& g);                         // whose move: TTT_MINE, TTT_THEIRS, or TTT_NONE once it is over or not begun
+int tttLine(const TttGame& g, int out[3]);             // 0, or who has three in a row (TTT_MINE / TTT_THEIRS) and which squares
+bool tttOffered(int friendIdx);                        // that friend can play (it has a card and says it plays)
+bool tttPlay(int square, unsigned long now);           // my move in the game with the friend now selected; false: not allowed, nothing sent
+bool tttNew(unsigned long now);                        // a new game with the friend now selected, and I go first; false: could not be sent
+void tttArrive(const char* from, int kind, unsigned long now);   // a game message came in
+int tttWaiting();                                      // how many games are waiting for my move and have not been looked at
+bool tttWantsRadio();                                  // the board is open: ask the relay every few seconds
+// Part B (the board on the glass)
+void enterTtt(unsigned long now);                      // from the friend's page, or from the world's "your move" picture
+void leaveTtt(unsigned long now);
+void updateTtt(float dt, unsigned long now);
+void drawTtt(unsigned long now);
+void tttTap(float x, float y, unsigned long now);
 const char* MSG_NAME[MK_COUNT]  = { "wave", "heart", "fart", "flowers", "ball", "snack", "song" };
 const char* MSG_LABEL[MK_COUNT] = { "Wave", "Love", "Fart", "Flowers", "Ball", "Snack", "Song" };
 const char* MSG_GOT[MK_COUNT]   = { "waved hi!", "sent a heart!", "sent a fart!", "sent flowers!", "sent a ball!", "sent a snack!", "sent a song!" };
@@ -4073,7 +4112,7 @@ unsigned long ownRemarkAt = 0, ownTryAt = 0, ownSoonAt = 0;
 bool travelNap = TRAVEL_NAP_DEFAULT;       // see "Naps"; key V
 const char* const EV_NAME[EV_KINDS] = { "", "met", "boop", "petting", "snack", "hop game", "best score", "ball", "hide and seek", "house visit",
   "dance", "dizzy", "grumpy", "trick", "message in", "message out", "woke from a nap", "morning", "bedtime", "plugged in", "level", "weather",
-  "named", "update", "birthday", "gotcha day", "holiday", "friend", "went visiting", "had a visitor" };
+  "named", "update", "birthday", "gotcha day", "holiday", "friend", "went visiting", "had a visitor", "tic-tac-toe" };
 
 uint32_t diaryTime(bool& guess) {
   guess = !timeOK;
@@ -6500,6 +6539,31 @@ bool meetSignTap(float x, float y, unsigned long now) {
 }
 // ---- MEETING PLACE, part C: end ----
 
+// ---- TIC-TAC-TOE, part A (rules and messages): begin ----
+TttGame ttt[TTT_MAX];
+int tttN = 0;
+TttGame* tttFor(const char* id, bool make) { (void)id; (void)make; return nullptr; }
+int tttTurn(const TttGame& g) { (void)g; return TTT_NONE; }
+int tttLine(const TttGame& g, int out[3]) { (void)g; (void)out; return 0; }
+bool tttOffered(int friendIdx) { (void)friendIdx; return false; }
+bool tttPlay(int square, unsigned long now) { (void)square; (void)now; return false; }
+bool tttNew(unsigned long now) { (void)now; return false; }
+void tttArrive(const char* from, int kind, unsigned long now) { (void)from; (void)kind; (void)now; }
+int tttWaiting() { return 0; }
+bool tttWantsRadio() { return false; }
+// ---- TIC-TAC-TOE, part A (rules and messages): end ----
+
+// (Between the two parts of tic-tac-toe. Nothing goes here: it keeps the two blocks apart, so that two people can
+// work on them at the same time.)
+
+// ---- TIC-TAC-TOE, part B (the board): begin ----
+void enterTtt(unsigned long now) { (void)now; }
+void leaveTtt(unsigned long now) { (void)now; ui = UI_WORLD; }
+void updateTtt(float dt, unsigned long now) { (void)dt; (void)now; }
+void drawTtt(unsigned long now) { (void)now; }
+void tttTap(float x, float y, unsigned long now) { (void)x; (void)y; leaveTtt(now); }
+// ---- TIC-TAC-TOE, part B (the board): end ----
+
 void batteryText(char* out, size_t n);        // defined further down, with the battery code
 void savePowerNote();
 
@@ -6680,12 +6744,12 @@ void drawCards(unsigned long now) {
 // them to 30 a second). Serial key P prints the figures and starts them over. Nothing else reads them.
 // (v0.11.13) And for each of them, where that time went: the loop's marks (see paceMark), added up piece by piece and
 // printed as averages in milliseconds. The picture in which the figures are printed or started over is left out.
-#define PACE_SLOTS 11                  // the ten screens, and "a card moving"
+#define PACE_SLOTS 12                  // the eleven screens, and "a card moving"
 struct Pace { uint32_t n, sum, unsent, rows, nOn, sumOn; uint16_t worst; uint64_t part[PP_COUNT]; };   // (nOn, sumOn: the pictures drawn with the WiFi radio on)
 Pace pace[PACE_SLOTS];
 bool paceSkip = false;                 // this picture is not to be counted
-static const char* const SCREEN_NAME[10] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send",
-                                              "a friend's house", "the meeting place" };
+static const char* const SCREEN_NAME[11] = { "the world", "the menu", "the status card", "Character", "inside the house", "Friends", "the mail", "the things to send",
+                                              "a friend's house", "the meeting place", "the game board" };
 // (v0.11.13) The bench's touch tally: what the touch chip said and what was made of it, counted since P was last
 // pressed; and, with serial key 3, every touch printed as it happens. These only count and print: nothing is
 // decided by them. A finished touch is exactly one of a tap, a swipe, a long press or petting.
@@ -6750,6 +6814,7 @@ void onTap(float x, float y, unsigned long now) {
   if (ui == UI_SEND) { sendTap(x, y, now); return; }
   if (ui == UI_VISIT) { visitTap(x, y, now); return; }
   if (ui == UI_MEET) { meetTap(x, y, now); return; }
+  if (ui == UI_TTT) { tttTap(x, y, now); return; }
   if (ui == UI_HOUSE) { houseTap(x, y, now); return; }
   if (gameOn) return;                                                  // the jump already happened on touch-down
   if (nubShown() && y > 204 && fabsf(x - 120) < 30) {                  // the nub: the menu, without the hold
@@ -6945,7 +7010,7 @@ void updateTouch(unsigned long now) {
     tp.lastSeen = now; lastTouchAt = now;
     if (!tp.down) {
       touchTally.downs++;
-      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
+      if (touchLogOn) Serial.printf("Touch: finger down at %d,%d (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 11 ? ui : 0]);
       tp.down = true; tp.t0 = now; tp.x0 = wx; tp.y0 = wy; tp.path = 0;
       tp.stroked = false; tp.longFired = false; tp.lastStroke = now;
       tp.onPet = onCreature(wx, wy, 40);
@@ -6981,7 +7046,7 @@ void updateTouch(unsigned long now) {
     }
   } else if (r == -1 && !tp.down) {                   // so quick we only saw the finger leave: a tap
     touchTally.quick++;
-    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 10 ? ui : 0]);
+    if (touchLogOn) Serial.printf("Touch: a tap at %d,%d so quick that only the lift was seen (%s)\n", (int)wx, (int)wy, SCREEN_NAME[ui < 11 ? ui : 0]);
     friendTrySoon(now, true);
     lastTouchAt = now;
     if (!(petAsleep() && (ui == UI_HOUSE || overHouse(wx, wy)))) stayUp(now);
@@ -8907,6 +8972,7 @@ void loop() {
   if (ui == UI_HOUSE) updateRoom(dt, now);
   if (ui == UI_VISIT) updateVisit(dt, now);
   if (ui == UI_MEET) updateMeet(dt, now);
+  if (ui == UI_TTT) updateTtt(dt, now);
   waveTick(dt, now);
   talkTick(now);
   diaryTick(now);
@@ -8918,6 +8984,7 @@ void loop() {
   if (ui == UI_HOUSE) { drawRoom(now); updateFx(dt); paceMark(PP_SCENE); }
   else if (ui == UI_VISIT) { drawVisit(now); updateFx(dt); paceMark(PP_SCENE); }
   else if (ui == UI_MEET) { drawMeet(now); updateFx(dt); paceMark(PP_SCENE); }
+  else if (ui == UI_TTT) { drawTtt(now); updateFx(dt); paceMark(PP_SCENE); }
   else {
   hidden = hideOn && worldHidden(now);
   drawOff = hidden;                                      // then the world is worked out but not painted
